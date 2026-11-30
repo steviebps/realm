@@ -51,8 +51,10 @@ any of these:
 - **`v2.0.0` or later.** `go.mod` must already read
   `module github.com/steviebps/realm/vN`. If it doesn't, stop: `go get`
   would refuse the tag.
-- **A tag on an older major's release branch.** Plan with the user what it
-  does to `latest`. See "Major versions 2 and up".
+- **A release of an older line** (a fix for 1.x after 2.0). The user picks
+  the release branch. Run every step against that branch's head instead of
+  `origin/master`. The workflow keeps `latest` on the newest release (see
+  the table under "Major versions 2 and up").
 
 Tag an rc first ("Prereleases") if the release pipeline changed. This exits
 non-zero when it did:

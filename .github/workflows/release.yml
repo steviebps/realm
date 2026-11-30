@@ -6,7 +6,9 @@ name: release
 #   - the container image, ghcr.io/<owner>/realm
 #   - the TypeScript SDK on npm, @steviebps/realm-sdk (when the repository
 #     variable NPM_PUBLISH is "true")
-# See docs/RELEASING.md.
+# Only the newest release moves what users get by default ("Latest" on
+# GitHub, the cask, the latest image and npm tags), so an older line can
+# keep releasing. See docs/RELEASING.md.
 
 on:
   push:
@@ -28,8 +30,17 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       prerelease: ${{ steps.v.outputs.prerelease }}
+      # Whether this is the highest release (not prerelease) of all, and of
+      # its major version. A release of an older line (v1.4.3 after v2.0.0)
+      # must not move what the newest release owns: the GitHub release
+      # marked latest, the Homebrew cask, and the latest image and npm tags.
+      newest: ${{ steps.v.outputs.newest }}
+      newest_in_major: ${{ steps.v.outputs.newest_in_major }}
+      npm_tag: ${{ steps.v.outputs.npm_tag }}
     steps:
       - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -37,8 +48,29 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          [[ "$version" == *-* ]] && pre=true || pre=false
-          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+          major="${version%%.*}"
+          newest=false newest_in_major=false
+          if [[ "$version" == *-* ]]; then
+            pre=true npm_tag=next
+          else
+            pre=false
+            releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" \
+              -q '.[].ref | ltrimstr("refs/tags/")' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+            highest() { { printf '%s\n' "$releases" | grep -E "^$1" || true; echo "$GITHUB_REF_NAME"; } | sort -V | tail -1; }
+            [[ "$(highest v)" == "$GITHUB_REF_NAME" ]] && newest=true
+            [[ "$(highest "v$major\\.")" == "$GITHUB_REF_NAME" ]] && newest_in_major=true
+            if $newest; then npm_tag=latest
+            elif $newest_in_major; then npm_tag="latest-$major"
+            else npm_tag=backport
+            fi
+          fi
+          {
+            echo "prerelease=$pre"
+            echo "newest=$newest"
+            echo "newest_in_major=$newest_in_major"
+            echo "npm_tag=$npm_tag"
+          } >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_REF_NAME: prerelease=$pre newest=$newest newest_in_major=$newest_in_major npm_tag=$npm_tag"
 
   binaries:
     needs: [ci, version]
@@ -66,6 +98,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # fine-grained token with contents:write on steviebps/homebrew-realm only
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          # only the newest release is marked latest and updates the cask
+          REALM_NEWEST: ${{ needs.version.outputs.newest }}
 
   image:
     needs: [ci, version]
@@ -85,12 +119,14 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository_owner }}/realm
-          # 1.2.3, 1.2, 1 (not 0), and latest; the action gives a
+          # 1.2.3, 1.2, 1 (not 0, and only from the newest of its major),
+          # and latest (only from the newest release); the action gives a
           # prerelease only its own tag (1.2.3-rc.1)
+          flavor: latest=${{ needs.version.outputs.newest }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref_name, 'v0.') }}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref_name, 'v0.') && needs.version.outputs.newest_in_major == 'true' }}
       - uses: docker/build-push-action@v7
         with:
           context: .
@@ -128,4 +164,4 @@ jobs:
       - name: Set the version from the tag
         run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version
       - name: Publish
-        run: npm publish --access public --tag "${{ needs.version.outputs.prerelease == 'true' && 'next' || 'latest' }}"
+        run: npm publish --access public --tag "${{ needs.version.outputs.npm_tag }}"

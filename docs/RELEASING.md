@@ -83,10 +83,20 @@ Each artifact handles a new major version differently:
 To ship fixes to an older major after a new one is out, branch from its
 last tag (`release/v1` from `v1.4.2`), cherry-pick the fixes, and tag
 `v1.4.3` on that branch. The release workflow runs on any version tag.
-Such a release still moves the Homebrew cask, the image's `latest`, and
-npm's `latest` back to 1.x. So for those, set the npm job's dist-tag to
-`v1-latest` (or skip the npm job), and fix up `latest` afterwards. Plan
-this before you need it: this pipeline is built around one release line.
+
+The workflow compares the tag with the repository's other release tags
+(prereleases aside), so an older line's release never takes over what
+belongs to the newest one:
+
+| Published | Newest release | Newest of its major (`v1.4.3` after `v2.0.0`) | Older within its major (`v1.4.3` after `v1.5.0`) |
+|---|---|---|---|
+| GitHub release marked "Latest" | yes | no | no |
+| Homebrew cask | updated | not updated | not updated |
+| Image tags | `1.2.3`, `1.2`, `1`, `latest` | `1.4.3`, `1.4`, `1` | `1.4.3`, `1.4` |
+| npm dist-tag | `latest` | `latest-1` | `backport` |
+
+Users of an older major install it with `npm install @steviebps/realm-sdk@latest-1`,
+or `@^1`.
 
 ## Cut a release
 
@@ -110,6 +120,7 @@ Tag `v0.3.0-rc.1` (any `-suffix`) to try a release first. A prerelease:
 - is marked as a prerelease on GitHub,
 - does not update the Homebrew cask,
 - gets only its own image tag (`0.3.0-rc.1`): not `0.3` or `latest`,
+- is not marked as the latest release on GitHub,
 - is published to npm under the `next` dist-tag, so `npm install` keeps
   getting the latest release.
 
