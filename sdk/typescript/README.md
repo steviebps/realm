@@ -695,9 +695,13 @@ refuse to read, such as a rollout percentage above 100, a `semverGte` bound
 that isn't a version, or a schedule that ends before it starts: the client
 keeps its last chamber and reports a `RealmError` naming the flag. With
 `pathTemplate`, only that chamber's view is refused, and its path keeps the
-view the client held. Both SDKs refuse the same chambers, and accept what a
-newer server may send: a flag of an unknown type, or a clause with an unknown
-operator, is read but never served or matched.
+view the client held; it is reported to `onError`, as is a view the server
+could not build (once, until every view is built again). Both SDKs refuse the
+same chambers, and accept what a newer server may send: a flag of an unknown
+type, or a clause with an unknown operator, is read but never served or
+matched. Field names must be spelled as documented (`type`, not `Type`):
+unlike the Go SDK, this SDK doesn't match them in another case, which only a
+chamber built by hand, not one from a realm server, can tell.
 
 **Reading.** Getters never throw. A missing flag, a flag of another type, or a
 flag of a type this SDK version doesn't know returns your fallback. Context

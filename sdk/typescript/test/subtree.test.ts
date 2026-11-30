@@ -326,6 +326,39 @@ describe('ServerClient with a path template', () => {
     expect(c.chamberPath(ctx('t-3'))).toBe('/prod/tenants/');
   });
 
+  it('reports the views a read could not build, once until every view is built again', async () => {
+    const bad: Entry = {
+      path: '/prod/tenants/t-2/',
+      rules: { bad: { type: 'boolean', value: false, targeting: [{ value: true, rollout: { percentage: 150 } }] } },
+    };
+    const broken: Entry = { path: '/prod/tenants/t-1/', error: 'could not parse' };
+    let chambers: Entry[] = [view('/prod/tenants/'), broken, bad];
+    const realm = fakeRealm(() => ({ chambers }));
+    const onError = vi.fn();
+    const c = client(realm.fetch, { onError });
+    await c.start();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(RealmError);
+    expect(onError.mock.calls[0]?.[0].message).toBe(
+      'the chamber view of /prod/tenants/t-1/ and 1 more in the subtree was not built (the server could not build it: could not parse); keeping the last ones received for them',
+    );
+
+    // the same views again: not reported again
+    let polls = realm.requests.length;
+    await vi.waitFor(() => expect(realm.requests.length).toBeGreaterThan(polls + 1));
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // every view built, then one not again: reported again
+    chambers = [view('/prod/tenants/')];
+    polls = realm.requests.length;
+    await vi.waitFor(() => expect(realm.requests.length).toBeGreaterThan(polls + 1));
+    chambers = [view('/prod/tenants/'), bad];
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+    expect(onError.mock.calls[1]?.[0].message).toMatch(
+      /^the chamber view of \/prod\/tenants\/t-2\/ in the subtree was not built \(its rules cannot be read: flag "bad": .*rollout percentage 150/,
+    );
+  });
+
   it.each([
     ['a chamber', { rules: {} }, true],
     ['an entry without a path', { chambers: [{ path: '/prod/tenants/', rules: {} }, { rules: {} }] }, true],
@@ -464,10 +497,11 @@ describe('ServerClient with a path template', () => {
     expect(realm.streams).toHaveLength(1);
   });
 
-  it('keeps the view held for an error entry in the stream', async () => {
+  it('keeps the view held for an error entry in the stream, and reports it', async () => {
     shortestWaits();
     const realm = fakeRealm(() => ({ chambers: [view('/prod/tenants/'), view('/prod/tenants/t-1/', 2, true)] }));
-    const c = client(realm.fetch, { streaming: true });
+    const onError = vi.fn();
+    const c = client(realm.fetch, { streaming: true, onError });
     await c.start();
     await vi.waitFor(() => expect(realm.streams).toHaveLength(1));
     realm.stream().snapshot([view('/prod/tenants/'), { path: '/prod/tenants/t-1/', error: 'could not parse' }]);
@@ -476,6 +510,12 @@ describe('ServerClient with a path template', () => {
     await vi.waitFor(() => expect(c.chamberPath(ctx('t-9'))).toBe('/prod/tenants/t-9/'));
     expect(c.bool('beta', ctx('t-1'), false)).toBe(true);
     expect(c.revision(ctx('t-1'))).toBe(2);
+    // reported, as the Go SDK logs it
+    expect(onError).toHaveBeenCalledWith(
+      new RealmError(
+        'the chamber view of /prod/tenants/t-1/ was not built (the server could not build it: could not parse); keeping the last one received',
+      ),
+    );
   });
 
   it('reports events that are not subtree events, keeping the views', async () => {
