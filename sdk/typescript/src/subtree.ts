@@ -7,6 +7,12 @@ import { NotSubtreeError, parseRevision, RealmError, type Feed } from './transpo
 import type { Chamber } from './types.js';
 import { checkChamber } from './validate.js';
 
+/** A view of a subtree that could not be built, at path, and why. */
+export interface Unbuilt {
+  readonly path: string;
+  readonly error: string;
+}
+
 /** The inherited view of one chamber of a subtree, as the server built it. */
 export interface View {
   /** The chamber's canonical path, such as `/prod/tenants/t-42/`. */
@@ -48,14 +54,19 @@ export class Subtree implements Feed {
 
   // Called with each view the subtree starts holding.
   readonly #onView: ((view: View) => void) | undefined;
+  // Called after each read with the views it could not build.
+  readonly #onUnbuilt: ((unbuilt: Unbuilt[]) => void) | undefined;
 
   /**
    * root is the subtree's path (canonical), which every read must hold a
-   * view of; onView is called with each view the subtree starts holding.
+   * view of; onView is called with each view the subtree starts holding,
+   * and onUnbuilt after each read with the views it could not build (none
+   * when it built every one).
    */
-  constructor(root: string, onView?: (view: View) => void) {
+  constructor(root: string, onView?: (view: View) => void, onUnbuilt?: (unbuilt: Unbuilt[]) => void) {
     this.#root = root;
     this.#onView = onView;
+    this.#onUnbuilt = onUnbuilt;
   }
 
   /** Whether a whole subtree has arrived from the server. */
@@ -82,22 +93,18 @@ export class Subtree implements Feed {
   set(data: unknown): void {
     if (!isRecord(data) || !Array.isArray(data.chambers)) throw notSubtree();
     const entries = new Map<string, View | undefined>();
+    const unbuilt: Unbuilt[] = [];
     for (const item of data.chambers) {
       const path = entryPath(item);
       if (path === undefined) throw notSubtree('an entry has no "path"');
       const revision = isRecord(item) ? revisionOf(item.revision) : undefined;
-      let view: View | undefined;
-      try {
-        view = entryView(item, path, revision);
-      } catch (e) {
-        // A view whose rules hold a flag that cannot be read is not built,
-        // and keeps the one held, as one the server could not build does.
-        if (!isRecord(item) || !isRecord(item.rules)) throw e;
-      }
-      entries.set(path, view);
+      const view = entryView(item, path, revision);
+      if (typeof view === 'string') unbuilt.push({ path, error: view });
+      entries.set(path, typeof view === 'string' ? undefined : view);
     }
     if (!entries.has(this.#root)) throw notSubtree(`it holds no view of its root ${this.#root}`);
     this.#replace(entries, true);
+    this.#onUnbuilt?.(unbuilt);
   }
 
   /** Starts a new event stream, which first sends the whole subtree. */
@@ -111,19 +118,26 @@ export class Subtree implements Feed {
    * Receives an event of a subtree stream. It returns true for one that
    * brings the views up to date: `synced`, and each change after the
    * stream's first `synced`. It throws for an event it cannot use, keeping
-   * the view held for its path.
+   * the view held for its path: one that is not JSON or names no path, or
+   * a view that could not be built.
    */
   event(name: string, raw: string, revision: number | undefined): boolean {
     switch (name) {
       case 'chamber': {
         const { path, data } = this.#read(raw);
-        let view: View | undefined;
+        let view: View | string;
         try {
           view = entryView(data, path, revision);
         } catch (e) {
           // Its path stays as it was.
           this.#sent(path, undefined);
           throw e;
+        }
+        if (typeof view === 'string') {
+          // Its path stays as it was, and the stream reports why, as the Go
+          // SDK logs it.
+          this.#sent(path, undefined);
+          throw new RealmError(`the chamber view of ${path} was not built (${view}); keeping the last one received`);
         }
         this.#sent(path, view);
         if (this.#batch) return false;
@@ -267,16 +281,21 @@ function entryPath(entry: unknown): string | undefined {
 }
 
 // entryView returns the view in a subtree entry, at path and revision, or
-// undefined for an entry the server could not build (one with an `error`).
-// It throws for an entry with neither, and for rules holding a flag the Go
-// SDK would refuse to read (see checkChamber), which it does not build
-// either.
-function entryView(entry: unknown, path: string, revision: number | undefined): View | undefined {
+// why it could not be built: the server could not build it (the entry has
+// an `error`), or its rules hold a flag the Go SDK would refuse to read (see
+// checkChamber), which it does not build either. It throws for an entry
+// with neither rules nor an error.
+function entryView(entry: unknown, path: string, revision: number | undefined): View | string {
   if (isRecord(entry) && isRecord(entry.rules)) {
-    const chamber = checkChamber({ rules: entry.rules } as unknown as Chamber);
+    const chamber = { rules: entry.rules } as unknown as Chamber;
+    try {
+      checkChamber(chamber);
+    } catch (e) {
+      return `its rules cannot be read: ${(e as Error).message}`;
+    }
     return { path, chamber, revision, raw: JSON.stringify(entry.rules) };
   }
-  if (isRecord(entry) && typeof entry.error === 'string') return undefined;
+  if (isRecord(entry) && typeof entry.error === 'string') return `the server could not build it: ${entry.error}`;
   throw new RealmError(`the server did not return a chamber for ${path}`);
 }
 

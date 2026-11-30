@@ -50,9 +50,13 @@ chamber. A flag of an unknown type and a clause with an unknown operator are
 not errors: they are kept as they were read and never served or matched, so
 older SDKs survive newer servers. The TypeScript SDK refuses exactly the same
 chambers (`sdk/typescript/src/validate.ts`); `sdk/conformance/evaluation.json`
-lists them under `refused`, and both SDKs' tests run it. Writes
-(`ParseChamber`) refuse more: unknown fields, types, operators, and
-lifecycles, and constraint violations.
+lists them under `refused`, and both SDKs' tests run it. Both read a null
+among a clause's values as `""`. One difference remains, which a realm
+server never shows: `encoding/json` matches field names in any case
+(`"Type"` for `type`), and TypeScript matches them exactly; the server
+writes every chamber with the names as documented, so only a chamber built
+by hand reads differently. Writes (`ParseChamber`) refuse more: unknown
+fields, types, operators, and lifecycles, and constraint violations.
 
 The design rationale is in [design/targeting.md](design/targeting.md).
 

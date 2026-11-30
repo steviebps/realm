@@ -12,6 +12,7 @@ import {
 } from './evaluate.js';
 import { Evaluations, type Meter } from './metrics.js';
 import { ChamberSource, SubtreeSource, type Source, type Target } from './source.js';
+import type { Unbuilt } from './subtree.js';
 import { parseTemplate } from './template.js';
 import { pollingInterval, RealmError, Transport, type ClientOptions, type Following } from './transport.js';
 import type { Chamber, EvaluatedFlags, EvaluationContext, FlagType, InitialState } from './types.js';
@@ -96,13 +97,18 @@ export class ServerClient {
   #running: { controller: AbortController; following: Following } | undefined;
   // The flags reported as unsupported (see #noteUnsupported), once each.
   readonly #unsupported = new Set<string>();
+  // The views of the subtree the last read could not build (see
+  // #noteUnbuilt), as a key: '' when it built every one.
+  #unbuilt = '';
 
   constructor(options: ServerClientOptions) {
     this.#options = options;
     const note = (path: string, chamber: Chamber) => this.#noteUnsupported(path, chamber);
     if (options.pathTemplate !== undefined) {
       if (options.path !== undefined) throw new TypeError('the path and pathTemplate options cannot be combined');
-      this.#source = new SubtreeSource(parseTemplate(options.pathTemplate), note);
+      this.#source = new SubtreeSource(parseTemplate(options.pathTemplate), note, (unbuilt) =>
+        this.#noteUnbuilt(unbuilt),
+      );
     } else {
       this.#source = new ChamberSource(options.path, note);
     }
@@ -341,6 +347,24 @@ export class ServerClient {
     this.#transport.report(
       new RealmError(
         `these flags in ${path} use flag types or targeting operators this version of the realm SDK does not support: ${fresh.join(', ')}; a flag of an unknown type returns the caller's fallback, and a rule with an unknown operator never matches; upgrade the SDK`,
+      ),
+    );
+  }
+
+  // noteUnbuilt reports the views of the subtree a read could not build,
+  // which keep the last ones received for their paths, as the Go SDK logs
+  // them; a read that cannot build the same ones is not reported again
+  // until a read builds every view.
+  #noteUnbuilt(unbuilt: Unbuilt[]): void {
+    const key = unbuilt.map((u) => `${u.path}\n${u.error}`).join('\n');
+    if (key === this.#unbuilt) return;
+    this.#unbuilt = key;
+    const [first] = unbuilt;
+    if (!first) return;
+    const others = unbuilt.length > 1 ? ` and ${unbuilt.length - 1} more` : '';
+    this.#transport.report(
+      new RealmError(
+        `the chamber view of ${first.path}${others} in the subtree was not built (${first.error}); keeping the last ones received for them`,
       ),
     );
   }

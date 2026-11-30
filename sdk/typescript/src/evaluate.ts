@@ -124,11 +124,12 @@ export function clauseMatches(
   if (v === undefined) return false;
   switch (clause.op) {
     case 'in':
-      return clause.values.includes(v);
+      return hasValue(clause.values, v);
     case 'notIn':
-      return !clause.values.includes(v);
+      return !hasValue(clause.values, v);
     case 'startsWith':
-      return clause.values.some((want) => v.startsWith(want));
+      // a null value is "", as in Go, which every attribute starts with
+      return clause.values.some((want) => v.startsWith(want ?? ''));
     case 'semverGte':
     case 'semverLte': {
       const have = parseVersion(v);
@@ -139,6 +140,12 @@ export function clauseMatches(
     default:
       return false;
   }
+}
+
+// hasValue reports whether values holds v. A null value (which reads
+// accept, though the server never writes one) is "", as the Go SDK reads it.
+function hasValue(values: readonly (string | null)[], v: string): boolean {
+  return values.includes(v) || (v === '' && values.includes(null));
 }
 
 // Parsed semver bounds, so evaluation parses each clause's once, as the Go

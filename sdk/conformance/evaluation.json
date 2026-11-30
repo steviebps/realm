@@ -1377,6 +1377,114 @@
           }
         }
       ]
+    },
+    {
+      "name": "a null clause value reads as an empty string, as Go reads it (the server never writes one)",
+      "chamber": {
+        "rules": {
+          "in": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "attribute": "tenantId",
+                    "op": "in",
+                    "values": [
+                      null
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "notIn": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "attribute": "tenantId",
+                    "op": "notIn",
+                    "values": [
+                      "acme",
+                      null
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "startsWith": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "attribute": "tenantId",
+                    "op": "startsWith",
+                    "values": [
+                      null
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "contexts": [
+        {
+          "context": {
+            "attributes": {
+              "tenantId": ""
+            }
+          },
+          "expect": {
+            "in": true,
+            "notIn": false,
+            "startsWith": true
+          }
+        },
+        {
+          "context": {
+            "attributes": {
+              "tenantId": "globex"
+            }
+          },
+          "expect": {
+            "in": false,
+            "notIn": true,
+            "startsWith": true
+          }
+        },
+        {
+          "context": {
+            "attributes": {
+              "tenantId": "acme"
+            }
+          },
+          "expect": {
+            "in": false,
+            "notIn": false,
+            "startsWith": true
+          }
+        },
+        {
+          "context": {},
+          "expect": {
+            "in": false,
+            "notIn": false,
+            "startsWith": false
+          }
+        }
+      ]
     }
   ],
   "refused": [

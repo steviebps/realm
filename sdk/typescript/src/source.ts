@@ -6,7 +6,7 @@
 
 import { canonicalPath } from './path.js';
 import { isRecord, Snapshot } from './snapshot.js';
-import { Subtree } from './subtree.js';
+import { Subtree, type Unbuilt } from './subtree.js';
 import { resolve, type PathTemplate } from './template.js';
 import { eventFeed, RealmError, type Feed } from './transport.js';
 import type { Chamber, EvaluationContext } from './types.js';
@@ -88,11 +88,19 @@ export class SubtreeSource implements Source {
   readonly #subtree: Subtree;
   readonly feed: Feed;
 
-  /** onChamber is called with each view of the subtree received. */
-  constructor(template: PathTemplate, onChamber?: OnChamber) {
+  /**
+   * onChamber is called with each view of the subtree received, and
+   * onUnbuilt after each read with the views it could not build (see
+   * Subtree).
+   */
+  constructor(template: PathTemplate, onChamber?: OnChamber, onUnbuilt?: (unbuilt: Unbuilt[]) => void) {
     this.#template = template;
     this.readPath = template.root;
-    this.feed = this.#subtree = new Subtree(template.root, onChamber && ((v) => onChamber(v.path, v.chamber)));
+    this.feed = this.#subtree = new Subtree(
+      template.root,
+      onChamber && ((v) => onChamber(v.path, v.chamber)),
+      onUnbuilt,
+    );
   }
 
   loaded(): boolean {

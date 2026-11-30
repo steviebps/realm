@@ -6,7 +6,15 @@
 // run. Like Go's reads (and unlike the server's writes), it accepts what a
 // newer server may send: a flag of a type this SDK does not know is not
 // read (it cannot be served), a clause with an operator it does not know is
-// not read (it never matches), and fields it does not know are ignored.
+// not read (it never matches), and fields it does not know are ignored. A
+// null among a clause's values is read as "", as Go reads it (see hasValue
+// in evaluate.ts).
+//
+// One difference remains: field names are matched exactly, where Go's
+// encoding/json also matches them in another case ("Type" for "type"), so a
+// chamber spelling a field so is read differently by the two SDKs. The
+// server writes every chamber it stores with the names as documented, so
+// only a chamber built by hand can tell the difference.
 
 import { canonical, parse } from './semver.js';
 import { isRecord } from './snapshot.js';
