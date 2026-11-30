@@ -10,6 +10,7 @@ import { Subtree } from './subtree.js';
 import { resolve, type PathTemplate } from './template.js';
 import { eventFeed, RealmError, type Feed } from './transport.js';
 import type { Chamber, EvaluationContext } from './types.js';
+import { checkChamber } from './validate.js';
 
 /** The chamber a context is evaluated against. */
 export interface Target {
@@ -109,10 +110,11 @@ export class SubtreeSource implements Source {
   }
 }
 
-// asChamber returns data as a chamber, or throws when it is not one: a
+// asChamber returns data as a chamber, or throws when it is not one (a
 // gateway or maintenance page in front of the server may answer with other
-// JSON.
+// JSON), or holds a flag the Go SDK would refuse to read (see checkChamber):
+// either way, the last chamber is kept.
 function asChamber(data: unknown): Chamber {
   if (!isRecord(data) || !isRecord(data.rules)) throw new RealmError('the server did not return a chamber');
-  return data as unknown as Chamber;
+  return checkChamber(data as unknown as Chamber);
 }

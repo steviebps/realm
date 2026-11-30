@@ -11,10 +11,10 @@ import type {
   EvaluationContext,
   Flag,
   FlagType,
-  Operator,
   Rollout,
   Schedule,
 } from './types.js';
+import { checkChamber, isFlagType, isOperator, scheduleBounds } from './validate.js';
 
 /** The attribute name under which `EvaluationContext.key` is exposed. */
 export const KEY_ATTRIBUTE = 'key';
@@ -133,9 +133,7 @@ export function clauseMatches(
     case 'semverLte': {
       const have = parseVersion(v);
       if (!have) return false;
-      const bound = semverBound(clause);
-      // a valid version is greater than an invalid bound, as in Go
-      const cmp = bound ? compareParsed(have, bound) : 1;
+      const cmp = compareParsed(have, semverBound(clause));
       return clause.op === 'semverGte' ? cmp >= 0 : cmp <= 0;
     }
     default:
@@ -143,18 +141,18 @@ export function clauseMatches(
   }
 }
 
-// Parsed semver bounds (null for an invalid one), so evaluation parses each
-// clause's once, as the Go SDK parses it when it decodes the clause.
-// Chambers are not mutated once received.
-const semverBounds = new WeakMap<Clause, Parsed | null>();
+// Parsed semver bounds, so evaluation parses each clause's once, as the Go
+// SDK parses it when it decodes the clause. Chambers are not mutated once
+// received, and their bounds are valid (see checkChamber).
+const semverBounds = new WeakMap<Clause, Parsed>();
 
-function semverBound(clause: Clause): Parsed | undefined {
+function semverBound(clause: Clause): Parsed {
   let bound = semverBounds.get(clause);
   if (bound === undefined) {
-    bound = parse(canonical(clause.values[0] ?? '')) ?? null;
+    bound = parse(canonical(clause.values[0]!))!;
     semverBounds.set(clause, bound);
   }
-  return bound ?? undefined;
+  return bound;
 }
 
 // The version parseVersion parsed last: usually the process-wide one, which
@@ -181,24 +179,13 @@ function rolloutIncludes(
   return bucket(rollout.seed || flagKey, v) < rollout.percentage;
 }
 
-// Parsed schedule bounds in milliseconds, so evaluation parses each schedule
-// once rather than on every call. Chambers are not mutated once received.
-const scheduleBounds = new WeakMap<Schedule, readonly [number, number]>();
-
 // scheduleIncludes reports whether now (milliseconds since the epoch) falls
 // within the schedule: at or after its start and before its end. No schedule
 // includes every time.
 function scheduleIncludes(schedule: Schedule | undefined, now: number): boolean {
   if (!schedule) return true;
-  let bounds = scheduleBounds.get(schedule);
-  if (!bounds) {
-    bounds = [
-      schedule.start === undefined ? -Infinity : Date.parse(schedule.start),
-      schedule.end === undefined ? Infinity : Date.parse(schedule.end),
-    ];
-    scheduleBounds.set(schedule, bounds);
-  }
-  return now >= bounds[0] && now < bounds[1];
+  const [start, end] = scheduleBounds(schedule);
+  return now >= start && now < end;
 }
 
 /**
@@ -245,8 +232,9 @@ export function ruleName(flag: Flag, index: number): string {
  * Resolves every flag in the chamber for context, evaluating every schedule at
  * the same instant, now (the current time by default). A flag of a type this
  * SDK does not know (from a newer server) is left out, as the Go SDK leaves
- * it out, and so is one too malformed to evaluate, rather than failing every
- * flag; getters return their fallbacks for both.
+ * it out; getters return their fallbacks for it. It throws a RealmError for
+ * a chamber holding a flag the Go SDK would refuse to read (a rollout
+ * percentage above 100, say), as a client refuses one from the server.
  */
 export function evaluateChamber(
   chamber: Chamber,
@@ -255,19 +243,12 @@ export function evaluateChamber(
   now: number = Date.now(),
 ): EvaluatedFlags {
   const flags: EvaluatedFlags = {};
-  for (const [key, flag] of Object.entries(chamber.rules ?? {})) {
+  for (const [key, flag] of Object.entries(checkChamber(chamber).rules ?? {})) {
     if (!flag || !isFlagType(flag.type)) continue;
-    try {
-      flags[key] = { type: flag.type, value: ruleValue(flag, servingRule(key, flag, context, defaults, now)) };
-    } catch {
-      // malformed: left out
-    }
+    flags[key] = { type: flag.type, value: ruleValue(flag, servingRule(key, flag, context, defaults, now)) };
   }
   return flags;
 }
-
-const flagTypes: ReadonlySet<unknown> = new Set<FlagType>(['string', 'number', 'boolean', 'custom']);
-const operators: ReadonlySet<unknown> = new Set<Operator>(['in', 'notIn', 'startsWith', 'semverGte', 'semverLte']);
 
 /**
  * The keys, sorted, of the flags in chamber this SDK cannot fully evaluate,
@@ -280,16 +261,11 @@ export function unsupportedFlags(chamber: Chamber): string[] {
   for (const [key, flag] of Object.entries(chamber.rules ?? {})) {
     if (!flag) continue;
     const unknownOperator = (flag.targeting ?? []).some((rule) =>
-      (rule?.clauses ?? []).some((clause) => !operators.has(clause?.op)),
+      (rule.clauses ?? []).some((clause) => !isOperator(clause.op)),
     );
     if (!isFlagType(flag.type) || unknownOperator) keys.push(key);
   }
   return keys.sort();
-}
-
-/** Reports whether type is one of the flag types this SDK knows. */
-export function isFlagType(type: unknown): type is FlagType {
-  return flagTypes.has(type);
 }
 
 /** Reports whether a flag of type, serving value, serves the wanted type. */

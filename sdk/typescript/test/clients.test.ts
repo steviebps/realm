@@ -507,6 +507,42 @@ describe('a server answering without data', () => {
     },
   );
 
+  // one flag the Go SDK would refuse to read refuses the whole chamber
+  const refused = {
+    rules: {
+      beta: { type: 'boolean', value: false },
+      bad: { type: 'boolean', value: false, targeting: [{ value: true, rollout: { percentage: 150 } }] },
+    },
+  };
+
+  it.each([false, true])('keeps the last chamber when one arrives that cannot be read (streaming: %s)', async (streaming) => {
+    const realm = await setup();
+    realm.publish(betaOn);
+    const onError = vi.fn();
+    const client = new ServerClient({ address: realm.address, streaming, pollingInterval: 10, onError });
+    cleanup.push(() => client.stop());
+    await client.start();
+    if (streaming) await vi.waitFor(() => expect(realm.streams.size).toBe(1));
+
+    realm.publish(refused);
+    await vi.waitFor(() => expect(onError).toHaveBeenCalled());
+    const err = onError.mock.calls[0]?.[0] as Error;
+    expect(err).toBeInstanceOf(RealmError);
+    expect(err.message).toMatch(/flag "bad": .*rollout percentage 150/);
+    expect(client.bool('beta', {}, false)).toBe(true);
+    expect(client.allFlags()).toEqual({ beta: { type: 'boolean', value: true } });
+  });
+
+  it('rejects a first load of a chamber that cannot be read', async () => {
+    const realm = await setup();
+    realm.publish(refused);
+    const client = new ServerClient({ address: realm.address, onError: () => {} });
+    cleanup.push(() => client.stop());
+    await expect(client.start()).rejects.toThrow('flag "bad"');
+    expect(client.isReady()).toBe(false);
+    expect(client.bool('beta', {}, true)).toBe(true);
+  });
+
   it('rejects a first load without a chamber, and getters return their fallbacks', async () => {
     const realm = await setup();
     realm.intercept((_req, res) => answer(res, 200, '{}'));
@@ -533,17 +569,6 @@ describe('a server answering without data', () => {
     expect(client.isReady()).toBe(true);
     expect(client.bool('beta', false)).toBe(true);
     expect(client.allFlags()).toEqual({ beta: { type: 'boolean', value: true } });
-  });
-
-  it('returns fallbacks for flags of a shape it does not expect', async () => {
-    const realm = await setup();
-    realm.publish({ rules: { beta: { type: 'boolean', value: true, targeting: { not: 'a list' } }, other: 5 } });
-    const client = new ServerClient({ address: realm.address, streaming: false });
-    cleanup.push(() => client.stop());
-    await client.start();
-    expect(client.bool('beta', {}, false)).toBe(false);
-    expect(client.bool('other', {}, false)).toBe(false);
-    expect(client.allFlags()).toEqual({});
   });
 });
 

@@ -276,11 +276,7 @@ export class ServerClient {
     // as the evaluation endpoint does: no process-wide attributes
     const target = this.#source.pick(normalized, {});
     if (!target) return state;
-    try {
-      state.flags = this.#evaluate(target.chamber, normalized, {});
-    } catch {
-      return state; // a chamber of a shape this SDK does not expect
-    }
+    state.flags = this.#evaluate(target.chamber, normalized, {});
     state.path = target.path;
     if (target.revision !== undefined) state.revision = target.revision;
     return state;
@@ -288,7 +284,7 @@ export class ServerClient {
 
   // evaluate returns every flag's value in chamber for context, with defaults
   // filling in for the attributes it does not set. Custom values are copies.
-  // It throws for a chamber of a shape this SDK does not expect. It counts
+  // It counts
   // nothing: a page gets these values, and a browser's are counted where
   // they are served (the server's evaluation endpoint).
   #evaluate(chamber: Chamber | undefined, context: EvaluationContext, defaults: Record<string, string>): EvaluatedFlags {
@@ -298,19 +294,15 @@ export class ServerClient {
     return flags;
   }
 
-  // all returns every flag's value in target for context, or none when it
-  // has a shape this SDK does not expect.
+  // all returns every flag's value in target for context.
   #all(target: Target | undefined, context: EvaluationContext | undefined): EvaluatedFlags {
-    try {
-      return this.#evaluate(target?.chamber, context ?? {}, this.#defaults);
-    } catch {
-      return {};
-    }
+    return this.#evaluate(target?.chamber, context ?? {}, this.#defaults);
   }
 
   // typed returns the value of flag in target for context when it has type
-  // want (a copy, with copy), counting it, and otherwise fallback. It never
-  // throws: a flag of a shape this SDK does not expect returns fallback too.
+  // want (a copy, with copy), counting it, and otherwise fallback. The
+  // chambers it reads were checked when they arrived (see checkChamber), so
+  // a flag of a type this SDK does not know is the only one it cannot serve.
   #typed<T>(
     target: Target | undefined,
     key: string,
@@ -319,18 +311,14 @@ export class ServerClient {
     fallback: T,
     copy = false,
   ): T {
-    try {
-      const rules = target?.chamber.rules;
-      const flag = rules && Object.hasOwn(rules, key) ? rules[key] : undefined;
-      if (!target || !flag) return fallback;
-      const rule = servingRule(key, flag, context ?? {}, this.#defaults);
-      const value = ruleValue(flag, rule);
-      if (!hasType(flag.type, value, want)) return fallback;
-      this.#evaluations?.count(target.path, key, flag, rule);
-      return (copy ? copyValue(value) : value) as T;
-    } catch {
-      return fallback;
-    }
+    const rules = target?.chamber.rules;
+    const flag = rules && Object.hasOwn(rules, key) ? rules[key] : undefined;
+    if (!target || !flag) return fallback;
+    const rule = servingRule(key, flag, context ?? {}, this.#defaults);
+    const value = ruleValue(flag, rule);
+    if (!hasType(flag.type, value, want)) return fallback;
+    this.#evaluations?.count(target.path, key, flag, rule);
+    return (copy ? copyValue(value) : value) as T;
   }
 
   // target returns the chamber context is evaluated against, with the

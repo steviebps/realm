@@ -1,4 +1,4 @@
-import { isFlagType } from './evaluate.js';
+import { isFlagType } from './validate.js';
 import { sha1 } from './sha1.js';
 import type { EvaluatedFlags, EvaluationContext } from './types.js';
 

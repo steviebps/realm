@@ -1,5 +1,5 @@
 {
-  "description": "Evaluation cases shared by the Go SDK (pkg/conformance_test.go) and the TypeScript SDK. Every implementation must produce exactly these results. A context's \"rules\", when present, names the targeting rule that serves each flag, as realm.flag.evaluations reports it.",
+  "description": "Evaluation cases shared by the Go SDK (pkg/conformance_test.go) and the TypeScript SDK. Every implementation must produce exactly these results. A context's \"rules\", when present, names the targeting rule that serves each flag, as realm.flag.evaluations reports it. Every implementation must also refuse to read each chamber in \"refused\", as the Go SDK's json.Unmarshal into a Chamber does: one flag it cannot read refuses the whole chamber.",
   "buckets": [
     {
       "seed": "beta",
@@ -1262,6 +1262,979 @@
           }
         }
       ]
+    },
+    {
+      "name": "lenient reads: what a newer server may send, and what a read accepts",
+      "chamber": {
+        "rules": {
+          "custom-null": {
+            "type": "custom",
+            "value": {
+              "theme": "light"
+            },
+            "targeting": [
+              {
+                "value": null,
+                "clauses": [
+                  {
+                    "attribute": "tenantId",
+                    "op": "in",
+                    "values": [
+                      "acme"
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "no-operator": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "attribute": "tenantId",
+                    "values": [
+                      "acme"
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "future-clause": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "attribute": "tenantId",
+                    "op": "matchesRegex",
+                    "values": [
+                      {
+                        "pattern": "^a"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "no-percentage": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "rollout": {
+                  "bucketBy": "tenantId"
+                }
+              }
+            ]
+          },
+          "removed": null
+        }
+      },
+      "contexts": [
+        {
+          "context": {
+            "key": "u1",
+            "attributes": {
+              "tenantId": "acme"
+            }
+          },
+          "expect": {
+            "custom-null": null,
+            "no-operator": false,
+            "future-clause": false,
+            "no-percentage": false
+          },
+          "rules": {
+            "custom-null": "#1",
+            "no-operator": "default",
+            "future-clause": "default",
+            "no-percentage": "default"
+          }
+        },
+        {
+          "context": {
+            "key": "u1",
+            "attributes": {
+              "tenantId": "globex"
+            }
+          },
+          "expect": {
+            "custom-null": {
+              "theme": "light"
+            },
+            "no-operator": false,
+            "future-clause": false,
+            "no-percentage": false
+          }
+        }
+      ]
+    }
+  ],
+  "refused": [
+    {
+      "name": "a rollout percentage above 100",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "rollout": {
+                  "percentage": 150
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a rollout percentage below 0",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "rollout": {
+                  "percentage": -1
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a rollout percentage that is not a number",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "rollout": {
+                  "percentage": "50"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a clause without values",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "attribute": "tenantId",
+                    "op": "notIn",
+                    "values": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a clause with null values",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "attribute": "tenantId",
+                    "op": "in",
+                    "values": null
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a clause without an attribute",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "op": "in",
+                    "values": [
+                      "acme"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a clause with a value that is not a string",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "attribute": "tenantId",
+                    "op": "in",
+                    "values": [
+                      5
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a semver clause with two values",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "attribute": "version",
+                    "op": "semverGte",
+                    "values": [
+                      "1.0.0",
+                      "2.0.0"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a semver clause with an invalid bound",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "attribute": "version",
+                    "op": "semverLte",
+                    "values": [
+                      "1.2.x"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a semver clause with an empty bound",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  {
+                    "attribute": "version",
+                    "op": "semverGte",
+                    "values": [
+                      ""
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a null clause",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  null
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a clause that is not an object",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": [
+                  "tenantId"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "clauses that are not an array",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "clauses": {
+                  "attribute": "tenantId",
+                  "op": "in",
+                  "values": [
+                    "acme"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a schedule without bounds",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {}
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a schedule that ends before it starts",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "start": "2026-11-04T17:00:00Z",
+                  "end": "2026-11-04T14:00:00Z"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a schedule that ends as it starts",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "start": "2026-11-04T17:00:00Z",
+                  "end": "2026-11-04T17:00:00Z"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a schedule bound that is a date, not a time",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "start": "2026-11-04"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a schedule bound without a time zone",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "start": "2026-11-04T17:00:00"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a schedule bound on a day that does not exist",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "start": "2026-02-29T00:00:00Z"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a schedule bound at hour 24",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "end": "2026-11-04T24:00:00Z"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a schedule bound more precise than a millisecond",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "start": "2026-11-04T17:00:00.0001Z"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a schedule bound that is not a string",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "start": 1793638800
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a default value of another type",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": "true"
+          }
+        }
+      }
+    },
+    {
+      "name": "a number flag with a string value",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "number",
+            "value": "1"
+          }
+        }
+      }
+    },
+    {
+      "name": "a null default value",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "string",
+            "value": null
+          }
+        }
+      }
+    },
+    {
+      "name": "a missing default value",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "a null default value of a custom flag",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "custom",
+            "value": null
+          }
+        }
+      }
+    },
+    {
+      "name": "a targeting value of another type",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": "yes"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a null targeting value",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a targeting rule without a value",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "clauses": []
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a null targeting rule",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              null
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "targeting that is not an array",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": {
+              "value": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "targeting rule ids that are not unique",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "id": "beta",
+                "value": true
+              },
+              {
+                "id": "beta",
+                "value": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a paused targeting value of another type",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "pausedTargeting": [
+              {
+                "value": "yes"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a removed field: overrides",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "overrides": []
+          }
+        }
+      }
+    },
+    {
+      "name": "a removed field: a flag-level rollout",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "rollout": {
+              "percentage": 50
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a description that is not a string",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "description": 5
+          }
+        }
+      }
+    },
+    {
+      "name": "sealed that is not a boolean",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "sealed": "yes"
+          }
+        }
+      }
+    },
+    {
+      "name": "a type that is not a string",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": 5,
+            "value": true
+          }
+        }
+      }
+    },
+    {
+      "name": "a flag that is not an object",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": "on"
+        }
+      }
     }
   ]
 }

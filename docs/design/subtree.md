@@ -39,7 +39,9 @@ that path returns) of the root and of every chamber below it:
   The response carries no revision header.
 - **A view that cannot be built** (this chamber or one above it cannot be
   parsed) has an entry with `path` and `error` instead of `rules`, and the
-  response carries on. Clients keep any view they already hold for that path.
+  response carries on. Clients keep any view they already hold for that path,
+  and so they do for a view whose rules hold a flag they cannot read (see
+  `refused` in `sdk/conformance/evaluation.json`).
 - **Written as read.** The server writes entries as it reads them, without
   holding the whole subtree in memory. A failure partway through ends the
   body early, and the client sees JSON that does not parse, which it treats

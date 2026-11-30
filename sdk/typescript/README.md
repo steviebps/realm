@@ -690,7 +690,14 @@ retries:
 - in a browser, within a second of the `online` event.
 
 A response that isn't one realm sends, such as a gateway's error page, counts
-as a failed refresh too.
+as a failed refresh too. So does a chamber holding a flag the Go SDK would
+refuse to read, such as a rollout percentage above 100, a `semverGte` bound
+that isn't a version, or a schedule that ends before it starts: the client
+keeps its last chamber and reports a `RealmError` naming the flag. With
+`pathTemplate`, only that chamber's view is refused, and its path keeps the
+view the client held. Both SDKs refuse the same chambers, and accept what a
+newer server may send: a flag of an unknown type, or a clause with an unknown
+operator, is read but never served or matched.
 
 **Reading.** Getters never throw. A missing flag, a flag of another type, or a
 flag of a type this SDK version doesn't know returns your fallback. Context
