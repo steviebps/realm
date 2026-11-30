@@ -4,9 +4,10 @@
 // chooses one when it is constructed; nothing else in it depends on which. The
 // Go SDK has the same seam (pkg/snapshot.go).
 
+import { canonicalPath } from './path.js';
 import { isRecord, Snapshot } from './snapshot.js';
 import { Subtree } from './subtree.js';
-import { resolvePath, type PathTemplate } from './template.js';
+import { resolve, type PathTemplate } from './template.js';
 import { eventFeed, RealmError, type Feed } from './transport.js';
 import type { Chamber, EvaluationContext } from './types.js';
 
@@ -47,10 +48,12 @@ export class ChamberSource implements Source {
     (raw, revision) => this.#chamber.setRaw(raw, revision),
   );
 
+  // The target pick last returned, reused while the chamber is unchanged.
+  #target: Target | undefined;
+
   /** path is the chamber's, as given to the client; it is made canonical. */
   constructor(path: string | undefined) {
-    const segments = (path ?? '/').split('/').filter((s) => s !== '');
-    this.readPath = segments.length === 0 ? '/' : `/${segments.join('/')}/`;
+    this.readPath = canonicalPath(path ?? '/');
   }
 
   loaded(): boolean {
@@ -63,7 +66,10 @@ export class ChamberSource implements Source {
 
   pick(): Target | undefined {
     if (!this.loaded()) return undefined;
-    return { path: this.readPath, chamber: this.#chamber.value, revision: this.#chamber.revision };
+    const { value: chamber, revision } = this.#chamber;
+    const held = this.#target;
+    if (held?.chamber === chamber && held.revision === revision) return held;
+    return (this.#target = { path: this.readPath, chamber, revision });
   }
 }
 
@@ -71,12 +77,13 @@ export class ChamberSource implements Source {
 export class SubtreeSource implements Source {
   readonly readPath: string;
   readonly #template: PathTemplate;
-  readonly #subtree = new Subtree();
-  readonly feed: Feed = this.#subtree;
+  readonly #subtree: Subtree;
+  readonly feed: Feed;
 
   constructor(template: PathTemplate) {
     this.#template = template;
     this.readPath = template.root;
+    this.feed = this.#subtree = new Subtree(template.root);
   }
 
   loaded(): boolean {
@@ -89,9 +96,8 @@ export class SubtreeSource implements Source {
 
   pick(context: EvaluationContext, defaults: Record<string, string>): Target | undefined {
     const subtree = this.#subtree;
-    const path = resolvePath(this.#template, (p) => subtree.get(p) !== undefined, context, defaults);
-    const view = path === undefined ? undefined : subtree.get(path);
-    return path === undefined || !view ? undefined : { path, chamber: view.chamber, revision: view.revision };
+    // a View is a Target
+    return resolve(this.#template, (p) => subtree.get(p), context, defaults)?.view;
   }
 }
 

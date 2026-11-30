@@ -121,8 +121,8 @@ type ChamberEntry struct {
 	// revision is the server's storage revision of the chamber; 0 when
 	// unknown.
 	revision uint64
-	// path is the canonical path of the chamber the view belongs to, in a
-	// subtree snapshot (see WithPathTemplate); empty otherwise.
+	// path is the canonical path of the chamber the view belongs to; empty
+	// for a view not made by a Realm.
 	path string
 	// evaluations counts the flags the view serves; nil for a view not made
 	// by a Realm, which counts nothing.

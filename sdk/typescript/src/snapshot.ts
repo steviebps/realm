@@ -1,4 +1,30 @@
 /**
+ * Listeners to notify of a change. A listener that throws is reported to
+ * console.error; it neither stops the others nor reaches the notifier, which
+ * may be reading an event stream.
+ */
+export class Listeners {
+  readonly #listeners = new Set<() => void>();
+
+  /** Calls listener on every change. Returns a function that unsubscribes. */
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** Calls every listener. */
+  notify(): void {
+    for (const listener of this.#listeners) {
+      try {
+        listener();
+      } catch (e) {
+        console.error('[realm] a subscriber threw', e);
+      }
+    }
+  }
+}
+
+/**
  * Holds a client's latest data and notifies listeners when it changes. Data
  * is compared by its JSON text, so an unchanged payload (after a reconnect or
  * a poll) is neither parsed nor reported. Data that fails the check (a
@@ -9,7 +35,7 @@ export class Snapshot<T> {
   #revision: number | undefined;
   #raw = '';
   readonly #check: (data: unknown) => T;
-  readonly #listeners = new Set<() => void>();
+  readonly #listeners = new Listeners();
 
   /** check returns data as a T, or throws when it is not one. */
   constructor(initial: T, check: (data: unknown) => T) {
@@ -59,25 +85,14 @@ export class Snapshot<T> {
     return this.setRaw(JSON.stringify(value), revision, () => value);
   }
 
-  /**
-   * Calls every listener. A listener that throws is reported to
-   * console.error; it neither stops the others nor reaches the caller, which
-   * may be reading an event stream.
-   */
+  /** Calls every listener (see Listeners). */
   notify(): void {
-    for (const listener of this.#listeners) {
-      try {
-        listener();
-      } catch (e) {
-        console.error('[realm] a subscriber threw', e);
-      }
-    }
+    this.#listeners.notify();
   }
 
   /** Calls listener on every change. Returns a function that unsubscribes. */
   subscribe(listener: () => void): () => void {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
+    return this.#listeners.subscribe(listener);
   }
 }
 

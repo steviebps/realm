@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/steviebps/realm/client"
 	"github.com/steviebps/realm/helper/logging"
+	"github.com/steviebps/realm/utils"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -20,7 +21,7 @@ import (
 type Realm struct {
 	attributes map[string]string
 	// semver caches the canonical form of the "version" attribute for the
-	// views of a subtree snapshot.
+	// views realm builds.
 	semver semverCache
 	// lifecycle guards started, ctx, and cancel.
 	lifecycle sync.Mutex
@@ -276,7 +277,7 @@ func NewRealm(options ...RealmOption) (*Realm, error) {
 	if template != nil {
 		rlm.snap = &subtreeSnapshot{rlm: rlm, template: template}
 	} else {
-		rlm.snap = &chamberSnapshot{rlm: rlm, path: cfg.path}
+		rlm.snap = &chamberSnapshot{rlm: rlm, path: utils.CanonicalPath(cfg.path)}
 	}
 	return rlm, nil
 }
@@ -416,10 +417,18 @@ func chamberFromContext(ctx context.Context) *ChamberEntry {
 // the current chamber, or with a template the view the context's
 // EvaluationContext resolves to.
 func (rlm *Realm) chamberFromContext(ctx context.Context) *ChamberEntry {
+	c, _ := rlm.read(ctx)
+	return c
+}
+
+// read returns the view flag reads with ctx use (see chamberFromContext),
+// and ctx's EvaluationContext.
+func (rlm *Realm) read(ctx context.Context) (*ChamberEntry, EvaluationContext) {
+	ec := evaluationFromContext(ctx)
 	if c := chamberFromContext(ctx); c != nil {
-		return c
+		return c, ec
 	}
-	return rlm.pick(evaluationFromContext(ctx))
+	return rlm.pick(ec), ec
 }
 
 // NewContext pins the current chamber snapshot to ctx, so every flag read
@@ -432,7 +441,8 @@ func (rlm *Realm) NewContext(ctx context.Context) context.Context {
 // ChamberPath returns the path of the chamber flag reads with ctx use: with
 // WithPathTemplate, the path of the view pinned to ctx (see
 // NewContextWithEvaluation) or that its evaluation context resolves to, and
-// otherwise the path given to WithPath. It is "" when there is no chamber
+// otherwise the canonical form of the path given to WithPath ("prod/x" →
+// "/prod/x/"). It is "" when there is no chamber
 // (before the first load, say), when flag reads return ErrChamberEmpty.
 //
 // A placeholder filled from a mistyped or missing attribute falls back to a
@@ -490,41 +500,41 @@ func evaluationFromContext(ctx context.Context) EvaluationContext {
 // Bool retrieves a bool by the key of the rule.
 // Returns the default value if it does not exist and an error if the chamber is empty or could not be converted
 func (rlm *Realm) Bool(ctx context.Context, ruleKey string, defaultValue bool) (bool, error) {
-	c := rlm.chamberFromContext(ctx)
+	c, ec := rlm.read(ctx)
 	if c == nil {
 		return defaultValue, ErrChamberEmpty
 	}
-	return c.BoolValueFor(ruleKey, evaluationFromContext(ctx), defaultValue)
+	return c.BoolValueFor(ruleKey, ec, defaultValue)
 }
 
 // String retrieves a string by the key of the rule.
 // Returns the default value if it does not exist and an error if the chamber is empty or could not be converted
 func (rlm *Realm) String(ctx context.Context, ruleKey string, defaultValue string) (string, error) {
-	c := rlm.chamberFromContext(ctx)
+	c, ec := rlm.read(ctx)
 	if c == nil {
 		return defaultValue, ErrChamberEmpty
 	}
-	return c.StringValueFor(ruleKey, evaluationFromContext(ctx), defaultValue)
+	return c.StringValueFor(ruleKey, ec, defaultValue)
 }
 
 // Float64 retrieves a float64 by the key of the rule.
 // Returns the default value if it does not exist and an error if the chamber is empty or could not be converted
 func (rlm *Realm) Float64(ctx context.Context, ruleKey string, defaultValue float64) (float64, error) {
-	c := rlm.chamberFromContext(ctx)
+	c, ec := rlm.read(ctx)
 	if c == nil {
 		return defaultValue, ErrChamberEmpty
 	}
-	return c.Float64ValueFor(ruleKey, evaluationFromContext(ctx), defaultValue)
+	return c.Float64ValueFor(ruleKey, ec, defaultValue)
 }
 
 // CustomValue retrieves an arbitrary value by the key of the rule
 // and unmarshals the value into the custom value v
 func (rlm *Realm) CustomValue(ctx context.Context, ruleKey string, v any) error {
-	c := rlm.chamberFromContext(ctx)
+	c, ec := rlm.read(ctx)
 	if c == nil {
 		return ErrChamberEmpty
 	}
-	err := c.CustomValueFor(ruleKey, evaluationFromContext(ctx), v)
+	err := c.CustomValueFor(ruleKey, ec, v)
 	if err != nil {
 		return fmt.Errorf("could not convert custom rule %q: %w", ruleKey, err)
 	}

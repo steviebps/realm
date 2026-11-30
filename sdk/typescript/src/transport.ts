@@ -1,3 +1,4 @@
+import { canonicalPath } from './path.js';
 import { isRecord } from './snapshot.js';
 import { readEvents } from './sse.js';
 
@@ -131,12 +132,25 @@ export class RealmError extends Error {
   }
 }
 
+/**
+ * An answer to a subtree read or watch that is not a subtree: the server
+ * likely predates subtree reads. It is retried after minutes, as a refused
+ * key is.
+ */
+export class NotSubtreeError extends RealmError {}
+
+// The constants below match the Go SDK's (pkg/refresh.go, pkg/realm.go).
+
+// The backoff after a transient failure: from a second, doubling up to 30.
 const initialBackoff = 1_000;
 const maxBackoff = 30_000;
-// The longest backoff after a refusal (401 or 403: a bad or revoked key) or a
-// 404 (no such chamber), which retrying soon would not fix. It also bounds
-// the wait a Retry-After header can ask for.
-const maxRefusedBackoff = 5 * 60_000;
+// The backoff after a refusal (401 or 403: a bad or revoked key), a 404 (no
+// such chamber), or a server that does not serve subtrees, which retrying
+// soon would not fix: from a minute, doubling up to five.
+const initialSlowBackoff = 60_000;
+const maxSlowBackoff = 5 * 60_000;
+// The longest wait a Retry-After header can ask for.
+const maxRetryAfter = 5 * 60_000;
 // The server sends a heartbeat every 30 seconds.
 const idleTimeout = 75_000;
 const defaultRequestTimeout = 10_000;
@@ -144,13 +158,17 @@ const defaultRequestTimeout = 10_000;
 // delivering an event is helped by polling until it delivers one again.
 const fallbackAttempts = 3;
 const fallbackDelay = 60_000;
+// How often to try the stream again after the server answered a watch with
+// the data itself (it does not stream).
+const streamRetryAfterFallback = 5 * 60_000;
 
 // The state the refresh loops of one follow share.
 interface FollowState {
   // Whether the first load has settled.
   settled: boolean;
-  // Whether data has reached the sink.
+  // Whether data has reached the sink, and when it last did.
   loaded: boolean;
+  refreshed: number;
   // Why the latest refresh failed, unless one has succeeded since.
   failure: Error | undefined;
 }
@@ -195,17 +213,16 @@ export class Transport {
       this.#onError = (e) => console.warn('[realm]', e.message);
       this.#onRecover = () => console.info('[realm] recovered: refreshing works again');
     }
-    this.#path = (options.path ?? '/')
+    // canonical, with each segment escaped: "/prod/x%3Fy/"
+    this.#path = canonicalPath(options.path ?? '/')
       .split('/')
-      .filter((s) => s !== '')
       .map(encodeURIComponent)
       .join('/');
   }
 
   /** The URL of route for this chamber, with an optional query such as `?watch=true`. */
   url(route: 'chambers' | 'evaluate', query = ''): string {
-    const path = this.#path === '' ? '' : this.#path + '/';
-    return new URL(`/v1/${route}/${path}${query}`, this.#base).toString();
+    return new URL(`/v1/${route}${this.#path}${query}`, this.#base).toString();
   }
 
   #init(init: RequestInit, accept: string, signal?: AbortSignal): RequestInit {
@@ -243,6 +260,7 @@ export class Transport {
     const last: Record<Loop, string | undefined> = { requests: undefined, stream: undefined };
     const current = () => {
       state.loaded = true;
+      state.refreshed = Date.now();
       state.failure = undefined;
     };
     return {
@@ -315,7 +333,7 @@ export class Transport {
     interval: number,
     signal: AbortSignal,
   ): Following {
-    const state: FollowState = { settled: false, loaded: false, failure: undefined };
+    const state: FollowState = { settled: false, loaded: false, refreshed: 0, failure: undefined };
     const started = this.#follow(route, init, feed, streaming, interval, signal, state);
     return {
       started,
@@ -347,6 +365,7 @@ export class Transport {
     try {
       await load(signal);
       state.loaded = true;
+      state.refreshed = Date.now();
     } catch (e) {
       failure = asError(e);
       // reported as any refresh's failure is (started rejects with it too),
@@ -372,9 +391,12 @@ export class Transport {
   // backoff and jitter, waiting at least as long as a 503's Retry-After asks;
   // after failure (why the first load failed), it backs off before the first
   // attempt too. In a browser, coming back online cuts a backoff short. An
-  // event that cannot be used is reported, leaving the stream open. While the
-  // stream goes several attempts in a row without delivering an event, it
-  // runs poll as well, until one arrives.
+  // event that cannot be used is reported, leaving the stream open, unless it
+  // shows the server does not stream subtrees (a NotSubtreeError), which ends
+  // the stream. While the stream goes several attempts in a row without
+  // delivering an event, it runs poll as well, until one arrives. A server
+  // that answers a watch with the data itself does not stream: the data is
+  // applied, and it polls, trying the stream again every few minutes.
   async #watch(
     route: 'chambers' | 'evaluate',
     init: RequestInit,
@@ -395,55 +417,72 @@ export class Transport {
     // How many attempts in a row have applied no event, and since when.
     let failures = 0;
     let failingSince = Date.now();
+    const startPolling = () => {
+      if (polling) return;
+      polling = new AbortController();
+      poll(polling.signal).catch((e: unknown) => this.report(asError(e)));
+    };
     if (failure) await sleep(backoff.next(failure), signal, true);
     while (!signal.aborted) {
       let applied = false;
+      let streams = true;
       let error: Error | undefined;
       // The deadline covers connecting; once the headers arrive, the idle
       // timeout watches the stream instead.
       const d = deadline(this.#timeout, signal);
       try {
         let res: Response;
+        // A watch's answer that is not an event stream, read in full.
+        let answer: unknown;
         try {
           const query = feed.query ? `?${feed.query}&watch=true` : '?watch=true';
           res = await this.#fetch(this.url(route, query), this.#init(init, 'text/event-stream', d.signal));
           if (!res.ok) throw await errorFrom(res);
+          if (!isEventStream(res)) {
+            // A server that predates streaming ignores ?watch=true and
+            // answers with the data. Anything else (a proxy's sign-in page,
+            // say) is closed: an unread body holds its connection open, and
+            // a browser has only six per server over HTTP/1.1.
+            if (res.headers.get('Content-Type')?.includes('json')) answer = await res.json().catch(() => undefined);
+            else res.body?.cancel().catch(() => {});
+          }
         } catch (e) {
           throw d.expired() ? d.error() : e;
         } finally {
           d.clear();
         }
-        if (!res.headers.get('Content-Type')?.startsWith('text/event-stream') || !res.body) {
-          // Close it: an unread body holds its connection open, and a browser
-          // has only six per server over HTTP/1.1.
-          res.body?.cancel().catch(() => {});
-          throw new RealmError('the server did not return an event stream', res.status);
+        if (!isEventStream(res)) {
+          streams = !this.#answered(answer, res, feed, signal);
+          if (streams) throw new RealmError('the server did not return an event stream', res.status);
+          monitor.refreshed();
+        } else {
+          feed.open?.();
+          await readEvents(
+            res.body!,
+            (ev) => {
+              if (signal.aborted) return;
+              try {
+                if (!feed.event(ev.event, ev.data, parseRevision(ev.id))) return;
+              } catch (e) {
+                if (e instanceof NotSubtreeError) throw e;
+                // The stream stays open, and the last data in use.
+                const notJSON = e instanceof SyntaxError;
+                monitor.failed(
+                  notJSON ? new RealmError('the server sent an event that is not JSON') : asError(e),
+                  'stream',
+                );
+                return;
+              }
+              monitor.succeeded();
+              if (applied) return;
+              applied = true;
+              failures = 0;
+              backoff.reset();
+              stopPolling();
+            },
+            idleTimeout,
+          );
         }
-        feed.open?.();
-        await readEvents(
-          res.body,
-          (ev) => {
-            if (signal.aborted) return;
-            try {
-              if (!feed.event(ev.event, ev.data, parseRevision(ev.id))) return;
-            } catch (e) {
-              // The stream stays open, and the last data in use.
-              const notJSON = e instanceof SyntaxError;
-              monitor.failed(
-                notJSON ? new RealmError('the server sent an event that is not JSON') : asError(e),
-                'stream',
-              );
-              return;
-            }
-            monitor.succeeded();
-            if (applied) return;
-            applied = true;
-            failures = 0;
-            backoff.reset();
-            stopPolling();
-          },
-          idleTimeout,
-        );
       } catch (e) {
         if (signal.aborted) return;
         error = asError(e);
@@ -452,16 +491,31 @@ export class Transport {
         d.dispose();
       }
       if (signal.aborted) return;
+      if (!streams) {
+        startPolling();
+        await sleep(jitter(streamRetryAfterFallback), signal, false);
+        continue;
+      }
       if (applied) {
         failingSince = Date.now();
       } else {
         failures++;
-        if (!polling && (failures >= fallbackAttempts || Date.now() - failingSince >= fallbackDelay)) {
-          polling = new AbortController();
-          poll(polling.signal).catch((e: unknown) => this.report(asError(e)));
-        }
+        if (failures >= fallbackAttempts || Date.now() - failingSince >= fallbackDelay) startPolling();
       }
       await sleep(backoff.next(error), signal, true);
+    }
+  }
+
+  // answered applies body, a watch's answer that is not an event stream, to
+  // feed when it is the data a request would return (the server predates
+  // streaming), reporting whether it was.
+  #answered(body: unknown, res: Response, feed: Feed, signal: AbortSignal): boolean {
+    if (!isRecord(body) || signal.aborted) return false;
+    try {
+      feed.set(body.data, parseRevision(res.headers.get(revisionHeader)));
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -471,7 +525,9 @@ export class Transport {
   // retries sooner, with backoff. As a failing stream's fallback it is not
   // the main refresh: the stream retries on its own, so once the feed has
   // data, polling keeps to the interval, and its successes keep the data
-  // current without counting as the stream's recovery.
+  // current without counting as the stream's recovery. Its first poll comes
+  // once the data is a minute (or the interval, if shorter) old, as in the Go
+  // SDK, rather than a whole interval after the stream went down.
   async #poll(
     load: (signal: AbortSignal) => Promise<void>,
     interval: number,
@@ -484,8 +540,10 @@ export class Transport {
     const backoff = new Backoff();
     let error = failure;
     let retrying = !state.loaded;
+    let wait = main || retrying ? undefined : state.refreshed + Math.min(fallbackDelay, interval) - Date.now();
     while (!signal.aborted) {
-      await sleep(retrying ? backoff.next(error, interval) : jitter(interval), signal, retrying);
+      await sleep(wait ?? (retrying ? backoff.next(error, interval) : jitter(interval)), signal, retrying);
+      wait = undefined;
       if (signal.aborted) return;
       try {
         await load(signal);
@@ -507,36 +565,53 @@ export class Transport {
 }
 
 /**
- * Capped exponential backoff with jitter, as in the Go SDK, so that clients
- * retrying after the same outage spread out instead of arriving together:
- * each delay is a random value in [d/2, d) for the current step d, which
- * doubles from a second up to 30 seconds or, after a refusal (401 or 403) or
- * a 404, which retrying soon would not fix, up to five minutes. A delay is
- * never shorter than the wait a Retry-After header asked for.
+ * Capped exponential backoff with jitter, as in the Go SDK (retryPolicy), so
+ * that clients retrying after the same outage spread out instead of arriving
+ * together: each delay is a random value in [d/2, d) for the current step d.
+ * After a transient failure, d doubles from a second up to 30 seconds, and a
+ * delay is never shorter than the wait a Retry-After header asked for. After
+ * a refusal (401 or 403), a 404, or a server that does not serve subtrees,
+ * which retrying soon would not fix, d doubles from a minute up to five,
+ * on a step of its own.
  */
 export class Backoff {
-  #step = initialBackoff;
+  #fast = initialBackoff;
+  #slow = initialSlowBackoff;
 
   /**
-   * The delay before retrying after error (the latest failure, if any): at
-   * most cap milliseconds, unless Retry-After asks for more.
+   * The delay before retrying after error (the latest failure, if any). A
+   * transient failure's is at most cap milliseconds, unless Retry-After asks
+   * for more.
    */
   next(error?: Error, cap = Infinity): number {
-    const d = Math.min(this.#step, refused(error) ? maxRefusedBackoff : maxBackoff, cap);
-    this.#step = Math.min(this.#step * 2, maxRefusedBackoff);
+    if (slow(error)) {
+      const d = this.#slow;
+      this.#slow = Math.min(d * 2, maxSlowBackoff);
+      return spread(d);
+    }
+    const d = Math.min(this.#fast, cap);
+    this.#fast = Math.min(this.#fast * 2, maxBackoff);
     const retryAfter = error instanceof RealmError ? (error.retryAfter ?? 0) : 0;
-    return Math.max(d / 2 + Math.random() * (d / 2), retryAfter);
+    return Math.max(spread(d), retryAfter);
   }
 
-  /** Starts over from the shortest delay, after a success. */
+  /** Starts over from the shortest delays, after a success. */
   reset(): void {
-    this.#step = initialBackoff;
+    this.#fast = initialBackoff;
+    this.#slow = initialSlowBackoff;
   }
 }
 
-// refused reports whether error is one that retrying soon would not fix: the
-// server refused the key (401 or 403) or has no such chamber (404).
-function refused(error: Error | undefined): boolean {
+// spread returns a random delay in [d/2, d).
+function spread(d: number): number {
+  return d / 2 + Math.random() * (d / 2);
+}
+
+// slow reports whether error is one that retrying soon would not fix: the
+// server refused the key (401 or 403), has no such chamber (404), or does
+// not serve subtrees.
+function slow(error: Error | undefined): boolean {
+  if (error instanceof NotSubtreeError) return true;
   const status = error instanceof RealmError ? error.status : undefined;
   return status === 401 || status === 403 || status === 404;
 }
@@ -558,6 +633,11 @@ export function pollingInterval(interval: number | undefined, fallback: number):
   return typeof interval === 'number' && interval > 0 ? interval : fallback;
 }
 
+// isEventStream reports whether res is an event stream.
+function isEventStream(res: Response): boolean {
+  return !!res.body && !!res.headers.get('Content-Type')?.startsWith('text/event-stream');
+}
+
 async function errorFrom(res: Response, body?: unknown): Promise<RealmError> {
   if (body === undefined) body = await res.json().catch(() => undefined);
   const errors = isRecord(body) ? body.errors : undefined;
@@ -567,13 +647,13 @@ async function errorFrom(res: Response, body?: unknown): Promise<RealmError> {
 
 // retryAfter returns how long, in milliseconds, a 429 or 503 response asks
 // clients to wait before retrying (its Retry-After header, in seconds or as a
-// date), at most maxRefusedBackoff, or undefined when it does not ask.
+// date), at most maxRetryAfter, or undefined when it does not ask.
 function retryAfter(res: Response): number | undefined {
   if (res.status !== 429 && res.status !== 503) return undefined;
   const value = res.headers.get('Retry-After')?.trim();
   if (!value) return undefined;
   const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
-  return Number.isNaN(ms) ? undefined : Math.min(Math.max(ms, 0), maxRefusedBackoff);
+  return Number.isNaN(ms) ? undefined : Math.min(Math.max(ms, 0), maxRetryAfter);
 }
 
 export function asError(e: unknown): Error {

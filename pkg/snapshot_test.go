@@ -38,7 +38,7 @@ func TestUnsupportedFlagsLoggedOnce(t *testing.T) {
 	snap := rlm.snap.(*chamberSnapshot)
 	ctx := context.Background()
 	for _, ch := range []*Chamber{future, plain, future, both} {
-		snap.set(ctx, ch, 0)
+		snap.set(ctx, ch, 0, nil)
 	}
 	warnings := strings.Count(logs.String(), "does not support")
 	if warnings != 2 {

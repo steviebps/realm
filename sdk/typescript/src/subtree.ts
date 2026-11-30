@@ -1,12 +1,15 @@
 // The chambers of a subtree, as `GET /v1/chambers/<root>?subtree=true` and
 // its event stream serve them (see docs/design/subtree.md).
 
-import { isRecord } from './snapshot.js';
-import { parseRevision, RealmError, type Feed } from './transport.js';
+import { canonicalPath } from './path.js';
+import { isRecord, Listeners } from './snapshot.js';
+import { NotSubtreeError, parseRevision, RealmError, type Feed } from './transport.js';
 import type { Chamber } from './types.js';
 
 /** The inherited view of one chamber of a subtree, as the server built it. */
 export interface View {
+  /** The chamber's canonical path, such as `/prod/tenants/t-42/`. */
+  readonly path: string;
   readonly chamber: Chamber;
   /** The server's revision of the view (see parseRevision), if it reported one. */
   readonly revision: number | undefined;
@@ -21,13 +24,15 @@ export interface View {
  * view, then `synced`, then each change. A view the server could not build
  * (an entry with an `error`) keeps the one held for its path, if any. Data
  * that is not a subtree (from a server that does not support subtree reads,
- * say) is refused and never replaces a view.
+ * say), or a read without the root's view, is refused and never replaces a
+ * view.
  */
 export class Subtree implements Feed {
   readonly query = 'subtree=true';
+  readonly #root: string;
   #views = new Map<string, View>();
   #loaded = false;
-  readonly #listeners = new Set<() => void>();
+  readonly #listeners = new Listeners();
   // The snapshot an event stream is sending, from its start until its first
   // synced: each path's view, or undefined for one the server could not
   // build.
@@ -38,6 +43,11 @@ export class Subtree implements Feed {
   // not be read far enough to tell its path: then no path is known to be
   // gone, and synced drops none.
   #unknown = false;
+
+  /** root is the subtree's path (canonical), which every read must hold a view of. */
+  constructor(root: string) {
+    this.#root = root;
+  }
 
   /** Whether a whole subtree has arrived from the server. */
   get loaded(): boolean {
@@ -51,23 +61,25 @@ export class Subtree implements Feed {
 
   /** Calls listener whenever the views change. Returns a function that unsubscribes. */
   subscribe(listener: () => void): () => void {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
+    return this.#listeners.subscribe(listener);
   }
 
   /**
    * Replaces every view with those of a subtree read's data (its
-   * `chambers`). It throws, keeping the views, when data is not a subtree.
+   * `chambers`). It throws, keeping the views, when data is not a subtree
+   * or holds no view of the root, which the server always sends, so that a
+   * stray answer never wipes out every view.
    */
   set(data: unknown): void {
     if (!isRecord(data) || !Array.isArray(data.chambers)) throw notSubtree();
     const entries = new Map<string, View | undefined>();
     for (const item of data.chambers) {
       const path = entryPath(item);
-      if (path === undefined) throw notSubtree();
+      if (path === undefined) throw notSubtree('an entry has no "path"');
       const revision = isRecord(item) ? revisionOf(item.revision) : undefined;
-      entries.set(path, entryView(item, revision));
+      entries.set(path, entryView(item, path, revision));
     }
+    if (!entries.has(this.#root)) throw notSubtree(`it holds no view of its root ${this.#root}`);
     this.#replace(entries, true);
   }
 
@@ -90,7 +102,7 @@ export class Subtree implements Feed {
         const { path, data } = this.#read(raw);
         let view: View | undefined;
         try {
-          view = entryView(data, revision);
+          view = entryView(data, path, revision);
         } catch (e) {
           // Its path stays as it was.
           this.#sent(path, undefined);
@@ -99,10 +111,10 @@ export class Subtree implements Feed {
         this.#sent(path, view);
         if (this.#batch) return false;
         if (view) {
+          const held = this.#views.get(path);
+          if (!same(held, view)) this.#views.set(path, view);
           // An unchanged view may come at another revision.
-          const changed = this.#views.get(path)?.raw !== view.raw;
-          this.#views.set(path, view);
-          if (changed) this.#notify();
+          if (held?.raw !== view.raw) this.#listeners.notify();
         }
         return true;
       }
@@ -113,7 +125,7 @@ export class Subtree implements Feed {
           return false;
         }
         this.#seen.delete(path);
-        if (this.#views.delete(path)) this.#notify();
+        if (this.#views.delete(path)) this.#listeners.notify();
         return true;
       }
       case 'synced': {
@@ -135,7 +147,7 @@ export class Subtree implements Feed {
           for (const path of [...this.#views.keys()]) {
             if (!this.#seen.has(path)) dropped = this.#views.delete(path) || dropped;
           }
-          if (dropped) this.#notify();
+          if (dropped) this.#listeners.notify();
         }
         this.#seen.clear();
         this.#unknown = false;
@@ -149,7 +161,8 @@ export class Subtree implements Feed {
 
   // read parses the data of a chamber or deleted event, returning its path.
   // It throws when the data is not JSON or has no path, noting that a path
-  // went unread.
+  // went unread; a NotSubtreeError, for an event without a path, ends the
+  // stream: the server does not stream subtrees.
   #read(raw: string): { path: string; data: unknown } {
     let data: unknown;
     try {
@@ -161,7 +174,7 @@ export class Subtree implements Feed {
     const path = entryPath(data);
     if (path === undefined) {
       this.#unknown = true;
-      throw new RealmError('the server sent an event without a chamber path; it may not support subtree watches');
+      throw notSubtree('an event has no "path"');
     }
     return { path, data };
   }
@@ -183,7 +196,9 @@ export class Subtree implements Feed {
     let changed = !this.#loaded;
     for (const [path, entry] of entries) {
       const held = previous.get(path);
-      const view = entry ?? held;
+      // keep the held view when it is the same, so what is cached on its
+      // chamber's objects stays
+      const view = entry === undefined || same(held, entry) ? held : entry;
       if (!view) continue;
       next.set(path, view);
       if (held?.raw !== view.raw) changed = true;
@@ -195,20 +210,13 @@ export class Subtree implements Feed {
     }
     this.#views = next;
     this.#loaded = true;
-    if (changed) this.#notify();
+    if (changed) this.#listeners.notify();
   }
+}
 
-  // notify calls every listener. A listener that throws is reported to
-  // console.error; it neither stops the others nor reaches the caller.
-  #notify(): void {
-    for (const listener of this.#listeners) {
-      try {
-        listener();
-      } catch (e) {
-        console.error('[realm] a subscriber threw', e);
-      }
-    }
-  }
+// same reports whether held is view: the same rules at the same revision.
+function same(held: View | undefined, view: View): held is View {
+  return held !== undefined && held.raw === view.raw && held.revision === view.revision;
 }
 
 // syncedCount returns the views a synced event says the snapshot held (its
@@ -222,29 +230,31 @@ function syncedCount(raw: string): number | undefined {
   }
 }
 
-function notSubtree(): RealmError {
-  return new RealmError('the server did not return a subtree; it may not support subtree reads');
+function notSubtree(why = 'the response holds no "chambers"'): NotSubtreeError {
+  return new NotSubtreeError(
+    `not a subtree (${why}); the realm server may predate subtree reads: upgrade it, or use path`,
+  );
 }
 
-// entryPath returns the path of a subtree entry (an element of a read's
-// chambers, or the data of an event), or undefined when it has none that is
-// canonical: one that starts and ends with `/`.
+// entryPath returns the canonical path of a subtree entry (an element of a
+// read's chambers, or the data of an event), as the Go SDK reads it, or
+// undefined when it names none.
 function entryPath(entry: unknown): string | undefined {
   if (!isRecord(entry)) return undefined;
   const path = entry.path;
-  return typeof path === 'string' && path.startsWith('/') && path.endsWith('/') ? path : undefined;
+  return typeof path === 'string' && path !== '' ? canonicalPath(path) : undefined;
 }
 
-// entryView returns the view in a subtree entry, at revision, or undefined
-// for an entry the server could not build (one with an `error`). It throws
-// for an entry with neither.
-function entryView(entry: unknown, revision: number | undefined): View | undefined {
+// entryView returns the view in a subtree entry, at path and revision, or
+// undefined for an entry the server could not build (one with an `error`).
+// It throws for an entry with neither.
+function entryView(entry: unknown, path: string, revision: number | undefined): View | undefined {
   if (isRecord(entry) && isRecord(entry.rules)) {
     const chamber = { rules: entry.rules } as unknown as Chamber;
-    return { chamber, revision, raw: JSON.stringify(entry.rules) };
+    return { path, chamber, revision, raw: JSON.stringify(entry.rules) };
   }
   if (isRecord(entry) && typeof entry.error === 'string') return undefined;
-  throw new RealmError(`the server did not return a chamber for ${entryPath(entry) ?? 'a path'}`);
+  throw new RealmError(`the server did not return a chamber for ${path}`);
 }
 
 // revisionOf reads the revision of a subtree read's entry, as parseRevision

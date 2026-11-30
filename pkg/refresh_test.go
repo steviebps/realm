@@ -269,11 +269,14 @@ func TestStreamAppliesOnlyChamberEvents(t *testing.T) {
 			`data: [1]`,
 			`data: "text"`,
 			`event: chamber` + "\n" + `data: {"rules":`,
+			`event: chamber` + "\n" + `data: {"rules":null}`,
+			// unnamed events, which carry no chamber, as in the TypeScript SDK
+			`data: ` + chamberJSON("unnamed"),
 		} {
 			fmt.Fprintf(w, "%s\n\n", ev)
 		}
-		// an unnamed event, split over two data lines
-		fmt.Fprintf(w, "data: {\"rules\":\ndata: %s}\n\n", `{"msg":{"type":"string","value":"two"}}`)
+		// a chamber event, split over two data lines
+		fmt.Fprintf(w, "event: chamber\ndata: {\"rules\":\ndata: %s}\n\n", `{"msg":{"type":"string","value":"two"}}`)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
@@ -307,8 +310,8 @@ func TestLoadRejectsNonChambers(t *testing.T) {
 		{"not an envelope", `"text"`, false},
 		{"not JSON", `<html>sign in</html>`, false},
 		{"errors", `{"errors":["boom"],"data":{"rules":{}}}`, false},
+		{"null rules", `{"data":{"rules":null}}`, false},
 		{"an empty chamber", `{"data":{"rules":{}}}`, true},
-		{"null rules", `{"data":{"rules":null}}`, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -234,8 +234,8 @@ describe('BrowserClient', () => {
     expect(client.isReady()).toBe(true);
     expect(client.bool('beta', false)).toBe(true);
 
-    realm.setStatus(403);
-    await expect(client.identify({ key: 'u1' })).rejects.toMatchObject({ status: 403 });
+    realm.setStatus(500);
+    await expect(client.identify({ key: 'u1' })).rejects.toMatchObject({ status: 500 });
     expect(client.isReady()).toBe(false);
     expect(client.allFlags()).toEqual({});
     expect(client.bool('beta', false)).toBe(false);
@@ -723,7 +723,9 @@ describe('refreshing', () => {
       return true;
     });
     const onError = vi.fn();
-    const client = new ServerClient({ address: realm.address, onError });
+    // the answer is read until the request timeout, as a server that does
+    // not stream may be answering with the chamber
+    const client = new ServerClient({ address: realm.address, requestTimeout: 200, onError });
     cleanup.push(() => client.stop());
     await client.start();
     await vi.waitFor(() => expect(realm.requests.filter(isWatch)).toHaveLength(2), { timeout: 3000 });
@@ -743,20 +745,20 @@ describe('refreshing', () => {
       await vi.waitFor(() => expect(realm.requests.length).toBeGreaterThan(seen + 3));
     };
 
-    realm.setStatus(403);
+    realm.setStatus(500);
     await retried();
-    expect(failures()).toEqual([403]);
+    expect(failures()).toEqual([500]);
 
     realm.setStatus(503);
     await retried();
-    expect(failures()).toEqual([403, 503]);
+    expect(failures()).toEqual([500, 503]);
 
     realm.setStatus(200);
     realm.publish(betaOn);
     await vi.waitFor(() => expect(client.bool('beta', {}, false)).toBe(true));
     realm.setStatus(503);
     await retried();
-    expect(failures()).toEqual([403, 503, 503]);
+    expect(failures()).toEqual([500, 503, 503]);
   });
 
   it('warns once by default, and notes the recovery', async () => {
@@ -769,7 +771,7 @@ describe('refreshing', () => {
     cleanup.push(() => client.stop());
     await client.start();
 
-    realm.setStatus(403);
+    realm.setStatus(500);
     const seen = realm.requests.length;
     await vi.waitFor(() => expect(realm.requests.length).toBeGreaterThan(seen + 3));
     expect(warn.mock.calls).toEqual([['[realm]', 'not allowed']]);
@@ -903,8 +905,8 @@ describe('start', () => {
     expect(client.isReady()).toBe(false);
 
     // still failing, now for another reason
-    realm.setStatus(403);
-    await vi.waitFor(() => expect(client.start()).rejects.toMatchObject({ status: 403 }));
+    realm.setStatus(500);
+    await vi.waitFor(() => expect(client.start()).rejects.toMatchObject({ status: 500 }));
 
     realm.setStatus(200);
     await vi.waitFor(() => expect(client.isReady()).toBe(true));

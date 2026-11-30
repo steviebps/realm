@@ -14,9 +14,6 @@ import (
 
 	"github.com/steviebps/realm/utils"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/trace"
 )
 
 // maxSubtreeBytes bounds a subtree read (see WithPathTemplate). The server
@@ -60,53 +57,29 @@ func (e *subtreeEntry) decode() (subtreeView, error) {
 	if e.Path == "" {
 		return subtreeView{}, fmt.Errorf(`%w: an entry has no "path"`, errNotSubtree)
 	}
-	v := subtreeView{path: canonicalViewPath(e.Path), revision: parseRevision(string(e.Revision))}
+	v := subtreeView{path: utils.CanonicalPath(e.Path), revision: parseRevision(string(e.Revision))}
 	switch {
 	case e.Error != "":
 		v.err = e.Error
 	case e.Rules == nil:
 		v.err = `the entry holds neither "rules" nor "error"`
 	default:
-		c := &Chamber{}
-		if err := json.Unmarshal(e.Rules, &c.Rules); err != nil {
+		c, err := chamberFromRules(e.Rules)
+		if err != nil {
 			v.err = err.Error()
 			break
-		}
-		if c.Rules == nil {
-			c.Rules = make(map[string]*Flag)
 		}
 		v.chamber = c
 	}
 	return v, nil
 }
 
-// canonicalViewPath returns p starting and ending with "/", as the server
-// sends paths.
-func canonicalViewPath(p string) string {
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p
-	}
-	if !strings.HasSuffix(p, "/") {
-		p += "/"
-	}
-	return p
-}
-
 // retrieveSubtree reads the views of root and of every chamber below it.
 func (rlm *Realm) retrieveSubtree(ctx context.Context, root string) (_ []subtreeView, err error) {
-	ctx, span := rlm.tracer.Start(ctx, "retrieveSubtree", trace.WithAttributes(attribute.String("realm.path", root)))
-	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			refreshes.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "error")))
-		} else {
-			refreshes.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "ok")))
-		}
-		span.End()
-	}()
+	ctx, span, end := rlm.traceRefresh(ctx, "retrieveSubtree", root)
+	defer func() { end(err) }()
 
-	res, err := rlm.client.GetSubtree(ctx, strings.TrimPrefix(root, "/"))
+	res, err := rlm.client.GetSubtree(ctx, root)
 	if err != nil {
 		return nil, fmt.Errorf("could not get the subtree at %q: %w", root, err)
 	}
@@ -268,13 +241,13 @@ func (b *boundedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// newView returns the read view of the chamber c at path, at the server's
-// revision rev. It shares c's rules and realm's process-wide attributes,
-// which nothing changes afterwards, and counts the values it serves at the
-// canonical form of path.
+// newView returns the read view of the chamber c at path (canonical), at
+// the server's revision rev. It shares c's rules and realm's process-wide
+// attributes, which nothing changes afterwards, and counts the values it
+// serves at path.
 func (rlm *Realm) newView(path string, c *Chamber, rev uint64) *ChamberEntry {
 	return &ChamberEntry{rules: c.Rules, attributes: rlm.attributes, version: rlm.semver, revision: rev, path: path,
-		evaluations: &viewEvaluations{path: utils.CanonicalPath(path)}}
+		evaluations: &viewEvaluations{path: path}}
 }
 
 // noteUnsupported logs, once each, the flags of views that this SDK cannot
@@ -346,14 +319,14 @@ func (s chamberStream) answered(ctx context.Context, res *http.Response, version
 	if err != nil {
 		return fmt.Errorf("chamber stream: the server answered with neither an event stream nor a chamber: %w", err)
 	}
-	s.snap.setIf(ctx, c, rev, version)
+	s.snap.set(ctx, c, rev, &version)
 	return errNotStreaming
 }
 
 func (s chamberStream) event(ctx context.Context, name, id string, data []byte) (bool, error) {
-	// Only chamber events (or unnamed ones) carry a chamber; others, which a
-	// newer server may send, are skipped.
-	if name != "" && name != "chamber" {
+	// Only chamber events carry a chamber; others, which a newer server may
+	// send, are skipped, as the TypeScript SDK skips them.
+	if name != "chamber" {
 		return false, nil
 	}
 	return s.snap.applyEvent(ctx, data, parseRevision(id)), nil
@@ -365,10 +338,8 @@ func (s chamberStream) event(ctx context.Context, name, id string, data []byte) 
 // change as it arrives.
 type subtreeStream struct {
 	snap *subtreeSnapshot
-	rlm  *Realm
-	// synced is set once the first synced event has arrived.
-	synced bool
-	// staged holds the views received before it.
+	// staged holds the views received before the first synced event, and is
+	// nil after it.
 	staged map[string]*ChamberEntry
 	// sent holds the paths the server sent since the last synced event, so
 	// the next one can drop the paths it did not.
@@ -379,11 +350,11 @@ type subtreeStream struct {
 }
 
 func newSubtreeStream(snap *subtreeSnapshot) *subtreeStream {
-	return &subtreeStream{snap: snap, rlm: snap.rlm, staged: make(map[string]*ChamberEntry), sent: make(map[string]struct{})}
+	return &subtreeStream{snap: snap, staged: make(map[string]*ChamberEntry), sent: make(map[string]struct{})}
 }
 
 func (s *subtreeStream) open(ctx context.Context) (*http.Response, error) {
-	return s.rlm.client.WatchSubtree(ctx, s.snap.template.root)
+	return s.snap.rlm.client.WatchSubtree(ctx, s.snap.template.root)
 }
 
 func (s *subtreeStream) answered(ctx context.Context, res *http.Response, version uint64) error {
@@ -412,10 +383,11 @@ func (s *subtreeStream) event(ctx context.Context, name, id string, data []byte)
 // chamber applies a chamber event. One that names no path ends the stream:
 // the server does not stream subtrees.
 func (s *subtreeStream) chamber(ctx context.Context, id string, data []byte) error {
+	rlm := s.snap.rlm
 	var e subtreeEntry
 	if err := json.Unmarshal(data, &e); err != nil {
 		s.unread = true
-		s.rlm.badEvent(ctx, "", err)
+		rlm.badEvent(ctx, "", err)
 		return nil
 	}
 	v, err := e.decode()
@@ -428,50 +400,51 @@ func (s *subtreeStream) chamber(ctx context.Context, id string, data []byte) err
 	}
 	s.sent[v.path] = struct{}{}
 	if v.chamber == nil {
-		s.rlm.badEvent(ctx, v.path, errors.New(v.err))
+		rlm.badEvent(ctx, v.path, errors.New(v.err))
 		return nil
 	}
-	_, _ = s.rlm.badEvents.ok()
-	view := s.rlm.newView(v.path, v.chamber, v.revision)
-	s.rlm.noteUnsupported(ctx, v)
-	if !s.synced {
+	_, _ = rlm.badEvents.ok()
+	view := rlm.newView(v.path, v.chamber, v.revision)
+	rlm.noteUnsupported(ctx, v)
+	if s.staged != nil {
 		s.staged[v.path] = view
 		return nil
 	}
-	s.rlm.mu.Lock()
+	rlm.mu.Lock()
 	if s.snap.views == nil {
 		s.snap.views = make(map[string]*ChamberEntry)
 	}
 	s.snap.views[v.path] = view
-	s.rlm.changed()
-	s.rlm.mu.Unlock()
+	rlm.changed()
+	rlm.mu.Unlock()
 	return nil
 }
 
 // deleted applies a deleted event.
 func (s *subtreeStream) deleted(ctx context.Context, data []byte) error {
+	rlm := s.snap.rlm
 	var e subtreeEntry
 	if err := json.Unmarshal(data, &e); err != nil {
 		s.unread = true
-		s.rlm.badEvent(ctx, "", err)
+		rlm.badEvent(ctx, "", err)
 		return nil
 	}
 	if e.Path == "" {
 		s.unread = true
 		return fmt.Errorf(`subtree stream: %w: a deleted event has no "path"`, errNotSubtree)
 	}
-	path := canonicalViewPath(e.Path)
+	path := utils.CanonicalPath(e.Path)
 	delete(s.sent, path)
-	if !s.synced {
+	if s.staged != nil {
 		delete(s.staged, path)
 		return nil
 	}
-	s.rlm.mu.Lock()
+	rlm.mu.Lock()
 	if _, ok := s.snap.views[path]; ok {
 		delete(s.snap.views, path)
-		s.rlm.changed()
+		rlm.changed()
 	}
-	s.rlm.mu.Unlock()
+	rlm.mu.Unlock()
 	return nil
 }
 
@@ -496,11 +469,11 @@ func (s *subtreeStream) sync(data []byte) {
 	s.sent = make(map[string]struct{}, len(sent))
 	s.unread = false
 
-	rlm, snap := s.rlm, s.snap
+	snap := s.snap
+	rlm := snap.rlm
 	rlm.mu.Lock()
 	defer rlm.mu.Unlock()
-	if !s.synced {
-		s.synced = true
+	if s.staged != nil {
 		staged := s.staged
 		s.staged = nil
 		for path, view := range snap.views {

@@ -202,10 +202,11 @@ evaluation context: a location without a chamber gets its tenant's view, and a
 tenant without one the root's. `NewContextWithEvaluation` resolves once and
 pins that view to the context, so flag reads stay allocation-free;
 `Realm.ChamberPath(ctx)` (`chamberPath(context)` in TypeScript) reports which
-path a request landed on, since a mistyped attribute falls back silently. The
-Go SDK retries a server that answers a subtree read with something else (one
-that predates subtrees) after minutes, as after a 404. Both SDKs run the resolution
-cases in `sdk/conformance/subtree.json`.
+path a request landed on, since a mistyped attribute falls back silently.
+Both SDKs refuse a subtree read without the root's view, read entry paths in
+canonical form, and retry a server that answers a subtree read with something
+else (one that predates subtrees) after minutes, as after a 404. Both SDKs run
+the resolution cases in `sdk/conformance/subtree.json`.
 
 ### Real-time updates (SSE)
 
@@ -225,16 +226,16 @@ keeps its values. Each server caps its open streams
 (`HandlerConfig.MaxStreams`, 503 beyond it), gives each event 30 seconds to be
 written (a client that stops reading loses its stream), and ends each stream
 after about 20 minutes so clients reconnect and are re-authenticated; shutdown
-cancels every stream (`http.Server.BaseContext`). The Go SDK (`pkg/refresh.go`) reopens a stream that receives nothing (not even
+cancels every stream (`http.Server.BaseContext`). The Go SDK (`pkg/refresh.go`), and the TypeScript SDK alike (`src/transport.ts`, with the same constants), reopens a stream that receives nothing (not even
 a heartbeat) for 75 seconds and retries with jittered backoff, honoring
-`Retry-After` and waiting minutes after 401, 403, or 404. While the stream is
+`Retry-After` (up to 5 minutes) and waiting minutes after 401, 403, or 404. While the stream is
 down (three attempts in a row, or a minute, without a delivery), it also polls
 at the polling interval, so a server at its stream cap or a proxy that buffers
 streams cannot freeze its flags. It falls back to polling only when the server
 answers a watch with a chamber (a server that predates streaming), and tries
 the stream again every 5 minutes. It applies only `chamber` events, and
-rejects a payload that is not a chamber (null, or no `rules`), keeping the
-last snapshot.
+rejects a payload that is not a chamber (null, or `rules` absent or null),
+keeping the last snapshot.
 
 **Revisions.** Chamber reads and evaluations carry `X-Realm-Revision`
 (`api.RevisionHeader`), and each stream event carries it as its `id`, when the

@@ -246,7 +246,7 @@ func TestSingleChamberPath(t *testing.T) {
 	if got := rlm.ChamberPath(context.Background()); got != "" {
 		t.Errorf("before a load: ChamberPath = %q, want none", got)
 	}
-	rlm.snap.(*chamberSnapshot).set(context.Background(), &Chamber{Rules: map[string]*Flag{}}, 0)
+	rlm.snap.(*chamberSnapshot).set(context.Background(), &Chamber{Rules: map[string]*Flag{}}, 0, nil)
 	if got := rlm.ChamberPath(context.Background()); got != "/a/" {
 		t.Errorf("ChamberPath = %q, want the configured path", got)
 	}

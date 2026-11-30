@@ -1,4 +1,4 @@
-import { copyValue, normalizeContext, typedValue } from './evaluate.js';
+import { copyValue, hasType, normalizeContext } from './evaluate.js';
 import { isRecord, Snapshot } from './snapshot.js';
 import { canonicalContext, decodeFlags, isPromise, storageKey, touch, type StorageAdapter } from './storage.js';
 import { asError, eventFeed, pollingInterval, RealmError, Transport, type ClientOptions, type Following } from './transport.js';
@@ -59,7 +59,7 @@ interface Evaluation {
 
 // Values given to a client before it starts: those of the bootstrap or
 // initialState option, and the context they are for, as the server
-// receives it (see matchKey).
+// receives it (see contextKeyOf).
 interface Given {
   match: string;
   flags: EvaluatedFlags;
@@ -69,7 +69,7 @@ interface Given {
 // What a client was given at construction, which never changes: a server
 // render and the hydration of its page read the same values from it.
 interface Construction {
-  // The context the client was constructed with (see matchKey).
+  // The context the client was constructed with (see contextKeyOf).
   match: string;
   initial: Given | undefined;
   bootstrap: Given | undefined;
@@ -84,17 +84,11 @@ export function readFlag<T>(flags: EvaluatedFlags, key: string, want: FlagType, 
   try {
     const flag = Object.hasOwn(flags, key) ? flags[key] : undefined;
     if (!flag) return fallback;
-    const value = typedValue(flag.type, flag.value, want, fallback);
-    return copy && value !== fallback ? copyValue(value) : value;
+    if (!hasType(flag.type, flag.value, want)) return fallback;
+    return (copy ? copyValue(flag.value) : flag.value) as T;
   } catch {
     return fallback;
   }
-}
-
-// matchKey returns context as the server receives it, in a canonical form:
-// contexts it returns the same key for are evaluated alike.
-function matchKey(context: EvaluationContext | undefined): string {
-  return canonicalContext(normalizeContext(context));
 }
 
 /**
@@ -104,7 +98,7 @@ function matchKey(context: EvaluationContext | undefined): string {
  * key, and are evaluated alike.
  */
 export function contextKeyOf(context: EvaluationContext | undefined): string {
-  return matchKey(context);
+  return canonicalContext(normalizeContext(context));
 }
 
 // given returns the values of a bootstrap or initialState option, if it has
@@ -112,7 +106,8 @@ export function contextKeyOf(context: EvaluationContext | undefined): string {
 function given(match: string, flags: unknown, revision?: unknown): Given | undefined {
   if (!isRecord(flags)) return undefined;
   const values: Given = { match, flags: flags as EvaluatedFlags };
-  if (typeof revision === 'number' && Number.isSafeInteger(revision)) values.revision = revision;
+  // a revision as parseRevision reads one: a positive integer
+  if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0) values.revision = revision;
   return values;
 }
 
@@ -130,7 +125,7 @@ export class BrowserClient {
   #storageKey: string;
   // The prefix of every storage key: the evaluate URL (server and chamber).
   readonly #storagePrefix: string;
-  // The context as the server receives it (see matchKey): contexts with the
+  // The context as the server receives it (see contextKeyOf): contexts with the
   // same match are the same context.
   #match: string;
   // The bootstrap and initialState values.
@@ -158,11 +153,11 @@ export class BrowserClient {
     this.#transport = new Transport(options.path === undefined && statePath ? { ...options, path: statePath } : options);
     this.#storagePrefix = this.#transport.url('evaluate');
     this.#context = options.context ?? initialContext;
-    this.#match = matchKey(this.#context);
+    this.#match = contextKeyOf(this.#context);
     this.#storageKey = this.#keyFor(this.#context);
     this.#given = {
       match: this.#match,
-      initial: given(matchKey(initialContext), initialState?.flags, initialState?.revision),
+      initial: given(contextKeyOf(initialContext), initialState?.flags, initialState?.revision),
       bootstrap: given(this.#match, options.bootstrap),
     };
     this.#restore();
@@ -199,7 +194,7 @@ export class BrowserClient {
    */
   async identify(context: EvaluationContext): Promise<void> {
     if (context === undefined) context = {};
-    const match = matchKey(context);
+    const match = contextKeyOf(context);
     this.#context = context;
     if (match === this.#match) return;
     this.#match = match;
@@ -273,7 +268,7 @@ export class BrowserClient {
    */
   renderedValues(context?: EvaluationContext): { flags: EvaluatedFlags; source: FlagSource } | undefined {
     const given = this.#given;
-    const match = context === undefined ? given.match : matchKey(context);
+    const match = context === undefined ? given.match : contextKeyOf(context);
     if (given.initial?.match === match) return { flags: given.initial.flags, source: 'render' };
     if (given.bootstrap?.match === match) return { flags: given.bootstrap.flags, source: 'bootstrap' };
     return undefined;
