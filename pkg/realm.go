@@ -23,13 +23,10 @@ type Realm struct {
 	// semver caches the canonical form of the "version" attribute for the
 	// views realm builds.
 	semver semverCache
-	// lifecycle guards started, ctx, and cancel.
+	// lifecycle guards running.
 	lifecycle sync.Mutex
-	started   bool
-	// ctx is the context of the background refresh; Stop cancels it.
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// running is the background refresh, from Start until Stop.
+	running *refreshRun
 	// mu guards the snapshot's state and the fields that describe it.
 	mu sync.RWMutex
 	// snap is what flag reads evaluate against: the chamber at a path, or
@@ -43,6 +40,9 @@ type Realm struct {
 	version uint64
 	// refreshed is when the snapshot last changed.
 	refreshed time.Time
+	// failure is why the latest load or stream attempt failed, unless one
+	// has succeeded since; a repeated Start reports it.
+	failure error
 
 	client          *client.HttpClient
 	pollingInterval time.Duration
@@ -63,10 +63,11 @@ type RealmConfig struct {
 	attributes         map[string]string
 	// pollingInterval is how often realm will refetch the chamber from the realm server
 	pollingInterval time.Duration
-	// streaming makes realm keep its chamber current via a server-sent-events
-	// stream (with polling as an automatic fallback) instead of only polling
-	streaming bool
-	logger    *logging.TracedLogger
+	// polling makes realm keep its chamber current only by polling, instead
+	// of a server-sent-events stream (with polling as an automatic fallback),
+	// the default
+	polling bool
+	logger  *logging.TracedLogger
 }
 
 const (
@@ -77,8 +78,10 @@ const (
 	// shorter one is raised to it.
 	MinPollingInterval time.Duration = time.Second
 
-	// DefaultStartTimeout bounds a synchronous chamber load by a repeated
-	// Start.
+	// DefaultStartTimeout bounded the load a repeated Start used to make.
+	//
+	// Deprecated: a repeated Start reports the current state without loading
+	// again, so nothing uses it.
 	DefaultStartTimeout = 15 * time.Second
 )
 
@@ -152,8 +155,8 @@ func WithPathTemplate(template string) RealmOption {
 	})
 }
 
-// WithPollingInterval sets how often realm refetches the chamber: always when
-// polling (the default), and while the stream is down when streaming. Zero or
+// WithPollingInterval sets how often realm refetches the chamber: while the
+// stream is down when streaming (the default), and always when polling. Zero or
 // a negative interval means DefaultPollingInterval; one shorter than
 // MinPollingInterval is raised to it.
 func WithPollingInterval(d time.Duration) RealmOption {
@@ -189,15 +192,16 @@ func WithAttributes(attributes map[string]string) RealmOption {
 	})
 }
 
-// WithStreaming enables real-time updates over a server-sent-events stream.
-// When enabled, realm applies chamber changes as the server pushes them,
-// reconnecting with backoff. While the stream is down (it has delivered
-// nothing for a few attempts or about a minute), realm also polls at the
-// polling interval; against a server that does not stream, it polls and
-// tries the stream again every few minutes. Defaults to false (polling only).
+// WithStreaming chooses how realm keeps its chamber current: over a
+// server-sent-events stream (true, the default, as in the TypeScript SDK), or
+// only by polling (false). Streaming, realm applies chamber changes as the
+// server pushes them, reconnecting with backoff. While the stream is down (it
+// has delivered nothing for a few attempts or about a minute), realm also
+// polls at the polling interval; against a server that does not stream, it
+// polls and tries the stream again every few minutes.
 func WithStreaming(streaming bool) RealmOption {
 	return realmOptionFunc(func(rc RealmConfig) RealmConfig {
-		rc.streaming = streaming
+		rc.polling = !streaming
 		return rc
 	})
 }
@@ -272,7 +276,7 @@ func NewRealm(options ...RealmOption) (*Realm, error) {
 		attributes:      attributes,
 		semver:          semverCache{raw: v, canonical: canonicalSemver(v)},
 		pollingInterval: cfg.pollingInterval,
-		streaming:       cfg.streaming,
+		streaming:       !cfg.polling,
 	}
 	if template != nil {
 		rlm.snap = &subtreeSnapshot{rlm: rlm, template: template}
@@ -305,47 +309,57 @@ func newDefaultLogger(w io.Writer) *logging.TracedLogger {
 	return logging.FromZerolog(zerolog.New(w).Level(zerolog.InfoLevel).With().Timestamp().Str("component", "realm").Logger())
 }
 
-// errStopped is returned by Start on a stopped Realm that has no chamber.
-var errStopped = errors.New("realm is stopped")
+// refreshRun is one background refresh, from Start until Stop.
+type refreshRun struct {
+	cancel context.CancelFunc
+	// first is closed once the first load has settled, with firstErr its
+	// error.
+	first    chan struct{}
+	firstErr error
+	// done is closed once the refresh goroutine has exited.
+	done chan struct{}
+}
 
 // Start loads the chamber (or, with WithPathTemplate, the subtree), then
-// keeps it current in the background (by polling, or streaming with
-// WithStreaming) until Stop.
+// keeps it current in the background (streaming, or polling with
+// WithStreaming(false)) until Stop.
 //
 // If the first load fails, Start returns its error but keeps retrying in the
 // background, with backoff, so a service can start while realm is
 // unreachable: until a load succeeds, flag reads return their defaults along
-// with ErrChamberEmpty. Stop cancels a first load still in flight. Calling
-// Start again only retries the load synchronously (within
-// DefaultStartTimeout), and never replaces a newer snapshot with what it
-// fetched. A stopped Realm cannot be restarted.
+// with ErrChamberEmpty. Stop cancels a first load still in flight.
+//
+// Calling Start again while started reports the current state, as the
+// TypeScript SDK's start does, without loading again: it waits for the
+// first load while that is in flight; after that, it returns nil once any
+// load (or the stream) has delivered, and otherwise the latest failure.
+// After Stop, Start starts again, with a new first load.
 func (rlm *Realm) Start() error {
 	rlm.lifecycle.Lock()
-	if rlm.started {
-		ctx := rlm.ctx
+	if r := rlm.running; r != nil {
 		rlm.lifecycle.Unlock()
+		<-r.first
 		if rlm.hasSnapshot() {
 			return nil
 		}
-		if ctx.Err() != nil {
-			return errStopped
+		rlm.mu.RLock()
+		defer rlm.mu.RUnlock()
+		if rlm.failure != nil {
+			return rlm.failure
 		}
-		ctx, cancel := context.WithTimeout(ctx, DefaultStartTimeout)
-		defer cancel()
-		return rlm.load(ctx)
+		return r.firstErr
 	}
-	rlm.started = true
 	ctx, cancel := context.WithCancel(rlm.logger.WithContext(context.Background()))
-	rlm.ctx, rlm.cancel = ctx, cancel
-	rlm.wg.Add(1)
+	r := &refreshRun{cancel: cancel, first: make(chan struct{}), done: make(chan struct{})}
+	rlm.running = r
 	rlm.lifecycle.Unlock()
 
 	// The first load runs in the background goroutine, so Stop can cancel it.
-	first := make(chan error, 1)
 	go func() {
-		defer rlm.wg.Done()
+		defer close(r.done)
 		err := rlm.load(ctx)
-		first <- err
+		r.firstErr = err
+		close(r.first)
 		if rlm.streaming {
 			rlm.stream(ctx)
 		} else {
@@ -353,19 +367,31 @@ func (rlm *Realm) Start() error {
 		}
 		rlm.logger.InfoCtx(ctx).Msg("realm stopped")
 	}()
-	return <-first
+	<-r.first
+	return r.firstErr
 }
 
 // Stop stops realm, canceling any load in flight, and blocks until the
 // background refresh goroutine has exited. It is safe to call more than once.
-// The last snapshot stays available to flag reads.
+// The last snapshot stays available to flag reads, and Start starts realm
+// again.
 func (rlm *Realm) Stop() {
 	rlm.lifecycle.Lock()
-	if rlm.cancel != nil {
-		rlm.cancel()
-	}
+	r := rlm.running
+	rlm.running = nil
 	rlm.lifecycle.Unlock()
-	rlm.wg.Wait()
+	if r != nil {
+		r.cancel()
+		<-r.done
+	}
+}
+
+// noteFailure records the outcome of a load or a stream attempt: why it
+// failed, or nil when it delivered (see Start).
+func (rlm *Realm) noteFailure(err error) {
+	rlm.mu.Lock()
+	rlm.failure = err
+	rlm.mu.Unlock()
 }
 
 // snapshotVersion returns the version of the snapshot, for setChamberIf.

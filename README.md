@@ -741,7 +741,9 @@ func main() {
 	// If realm is unreachable, Start returns the error but keeps retrying in
 	// the background; until it succeeds, reads return your defaults. Don't
 	// exit: a service that cannot start without realm turns a realm outage
-	// into its own.
+	// into its own. Calling Start again reports the current state (nil once
+	// flags have loaded, else the latest failure) without loading again;
+	// after Stop, Start starts realm again.
 	if err := rlm.Start(); err != nil {
 		log.Printf("serving default flag values until realm is reachable: %v", err)
 	}
@@ -801,16 +803,15 @@ enabled, _ := rlm.Bool(ctx, "new-checkout", false)
 
 ### Get updates
 
-By default, the SDK polls the server every 15 minutes. To change the interval,
-use `WithPollingInterval` (at least 1 second).
-
-To get changes in real time, use `WithStreaming(true)`. The server then sends
-changes to the SDK over server-sent events. If the stream keeps failing (three
+By default, the SDK gets changes in real time, as the TypeScript SDK does: the
+server sends them over server-sent events. If the stream keeps failing (three
 attempts in a row, or a minute without a delivery), for example because the
 server is at its stream limit or a proxy buffers the stream, the SDK also polls
 at the polling interval until the stream recovers. If the server does not
 support streaming, the SDK polls, and tries the stream again every few
-minutes.
+minutes. To only poll, use `WithStreaming(false)`; the SDK then polls every 15
+minutes. To change the interval, use `WithPollingInterval` (at least 1
+second).
 
 The SDK never stops your service: when realm is unreachable it keeps serving
 the last flags it loaded (or your defaults), and retries with jittered backoff,
@@ -839,7 +840,6 @@ does not support.
 rlm, _ := realm.NewRealm(
 	realm.WithHttpClient(c),
 	realm.WithPath("root"),
-	realm.WithStreaming(true),
 )
 ```
 
@@ -990,7 +990,6 @@ request from its attributes:
 rlm, err := realm.NewRealm(
 	realm.WithHttpClient(c),
 	realm.WithPathTemplate("/prod/tenants/{tenantId}/{locationId}/"),
-	realm.WithStreaming(true),
 )
 // …
 ctx := rlm.NewContextWithEvaluation(r.Context(), realm.EvaluationContext{

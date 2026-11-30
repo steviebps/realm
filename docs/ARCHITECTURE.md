@@ -184,11 +184,11 @@ and then keeps it current, swapping the immutable `ChamberEntry` snapshot under 
 mutex. Reads (`Bool`/`String`/`Float64`/`CustomValue`) pull the snapshot (and any
 `EvaluationContext`) from the request context. Two refresh modes:
 
-- **Polling (default)** — refetch on a ticker (`DefaultPollingInterval = 15m`).
-- **Streaming (`WithStreaming(true)`)** — hold an SSE connection open and apply
+- **Streaming (default, as in the TypeScript SDK)** — hold an SSE connection open and apply
   changes as the server pushes them ("immediately sourced"). The SDK reconnects
   with capped exponential backoff and **falls back to polling** if the server
   does not return an event stream (detected via `Content-Type`).
+- **Polling (`WithStreaming(false)`)** — refetch on a ticker (`DefaultPollingInterval = 15m`).
 
 **Path templates.** Instead of one path, the SDK can take a template whose
 segments may be placeholders named after attributes

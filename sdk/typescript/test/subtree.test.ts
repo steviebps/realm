@@ -267,7 +267,23 @@ describe('ServerClient with a path template', () => {
     expect(realm.requests.every((r) => r === '/v1/chambers/prod/tenants/?subtree=true')).toBe(true);
   });
 
-  it('keeps the view held for a path the server could not build', async () => {
+  it('pins the chamber a context resolves to, resolving the template once', async () => {
+    let chambers = [view('/prod/tenants/', 3), view('/prod/tenants/t-1/', 5, true)];
+    const realm = fakeRealm(() => ({ chambers }));
+    const c = client(realm.fetch);
+    await c.start();
+    const pinned = c.pin(ctx('t-1', 'loc-1'));
+    expect(pinned.chamberPath()).toBe('/prod/tenants/t-1/');
+
+    chambers = [...chambers, view('/prod/tenants/t-1/loc-1/', 7)];
+    await vi.waitFor(() => expect(c.chamberPath(ctx('t-1', 'loc-1'))).toBe('/prod/tenants/t-1/loc-1/'));
+    expect(pinned.chamberPath()).toBe('/prod/tenants/t-1/');
+    expect(pinned.revision()).toBe(5);
+    expect(pinned.bool('beta', false)).toBe(true);
+    expect(pinned.string('where', 'none')).toBe('/prod/tenants/t-1/');
+  });
+
+    it('keeps the view held for a path the server could not build', async () => {
     let chambers: Entry[] = [view('/prod/tenants/'), { path: '/prod/tenants/t-1/', error: 'could not parse' }];
     const realm = fakeRealm(() => ({ chambers }));
     const c = client(realm.fetch);

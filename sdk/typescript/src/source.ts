@@ -20,6 +20,9 @@ export interface Target {
   readonly revision: number | undefined;
 }
 
+/** Called with each chamber a Source starts evaluating against, and its path. */
+export type OnChamber = (path: string, chamber: Chamber) => void;
+
 /** What a ServerClient follows and evaluates against. */
 export interface Source {
   /** The path the client reads and watches: the chamber's, or the template's root. */
@@ -51,9 +54,13 @@ export class ChamberSource implements Source {
   // The target pick last returned, reused while the chamber is unchanged.
   #target: Target | undefined;
 
-  /** path is the chamber's, as given to the client; it is made canonical. */
-  constructor(path: string | undefined) {
+  /**
+   * path is the chamber's, as given to the client; it is made canonical.
+   * onChamber is called with each chamber received.
+   */
+  constructor(path: string | undefined, onChamber?: OnChamber) {
     this.readPath = canonicalPath(path ?? '/');
+    if (onChamber) this.#chamber.subscribe(() => onChamber(this.readPath, this.#chamber.value));
   }
 
   loaded(): boolean {
@@ -80,10 +87,11 @@ export class SubtreeSource implements Source {
   readonly #subtree: Subtree;
   readonly feed: Feed;
 
-  constructor(template: PathTemplate) {
+  /** onChamber is called with each view of the subtree received. */
+  constructor(template: PathTemplate, onChamber?: OnChamber) {
     this.#template = template;
     this.readPath = template.root;
-    this.feed = this.#subtree = new Subtree(template.root);
+    this.feed = this.#subtree = new Subtree(template.root, onChamber && ((v) => onChamber(v.path, v.chamber)));
   }
 
   loaded(): boolean {
