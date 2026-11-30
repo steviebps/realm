@@ -157,7 +157,7 @@ describe('RealmProvider', () => {
 
   it('turns ready when a failed start recovers', async () => {
     const realm = await setup();
-    realm.setStatus(403);
+    realm.setStatus(500);
     const client = new BrowserClient({ address: realm.address, onError: () => {} });
     const view = render(app(client, { key: 'vip' }));
     await vi.waitFor(() => expect(view.text()).toBe('error: not allowed beta=false'));
@@ -185,7 +185,7 @@ describe('RealmProvider', () => {
     const view = render(tree({ key: 'vip' }));
     await vi.waitFor(() => expect(view.text()).toBe('ready beta=true'));
 
-    realm.setStatus(403);
+    realm.setStatus(500);
     seen.length = 0;
     view.rerender(tree({ key: 'u1' }));
     await vi.waitFor(() => expect(view.text()).toBe('error: not allowed beta=false'));

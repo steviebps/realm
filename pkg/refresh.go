@@ -1,7 +1,6 @@
 package realm
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -38,8 +37,9 @@ const (
 	slowRetryBackoff    = time.Minute
 	maxSlowRetryBackoff = 5 * time.Minute
 
-	// maxRetryAfter caps how long a server's Retry-After holds realm off.
-	maxRetryAfter = 10 * time.Minute
+	// maxRetryAfter caps how long a server's Retry-After holds realm off, as
+	// in the TypeScript SDK.
+	maxRetryAfter = 5 * time.Minute
 
 	// maxChamberBytes bounds a chamber read from the server, polled or
 	// streamed, and each view a subtree stream sends (maxSubtreeBytes bounds
@@ -453,51 +453,14 @@ func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received
 		return false, errNotStreaming
 	}
 
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxChamberBytes)
-	var (
-		event   string
-		id      string
-		data    []byte
-		hasData bool
-	)
-	for scanner.Scan() {
-		idle.Reset(streamIdleTimeout)
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			// A blank line dispatches the event.
-			if hasData {
-				ok, err := h.event(ctx, event, id, data)
-				if err != nil {
-					return received, err
-				}
-				if ok && !received {
-					received = true
-					delivered()
-				}
-			}
-			event, id, data, hasData = "", "", data[:0], false
-			continue
+	err = readEvents(resp.Body, func() { idle.Reset(streamIdleTimeout) }, func(name, id string, data []byte) error {
+		ok, err := h.event(ctx, name, id, data)
+		if ok && !received {
+			received = true
+			delivered()
 		}
-		field, value, _ := bytes.Cut(line, []byte(":"))
-		value = bytes.TrimPrefix(value, []byte(" "))
-		switch string(field) {
-		case "event":
-			event = string(value)
-		case "id":
-			// the revision the event's chamber was read at
-			id = string(value)
-		case "data":
-			if hasData {
-				data = append(data, '\n')
-			}
-			data = append(data, value...)
-			hasData = true
-		}
-		// Comments (": ping" heartbeats) and the retry field need nothing.
-	}
-
-	err = scanner.Err()
+		return err
+	})
 	if err == nil {
 		err = errStreamClosed
 	}
@@ -514,7 +477,7 @@ func (s *chamberSnapshot) applyEvent(ctx context.Context, data []byte, rev uint6
 		return false
 	}
 	_, _ = s.rlm.badEvents.ok()
-	s.set(ctx, c, rev)
+	s.set(ctx, c, rev, nil)
 	return true
 }
 
@@ -531,19 +494,10 @@ func parseRevision(s string) uint64 {
 // retrieveChamber fetches the chamber at path, with the server's revision of
 // it (0 when the server reports none).
 func (rlm *Realm) retrieveChamber(ctx context.Context, path string) (_ *Chamber, rev uint64, err error) {
-	ctx, span := rlm.tracer.Start(ctx, "retrieveChamber", trace.WithAttributes(attribute.String("realm.path", path)))
-	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			refreshes.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "error")))
-		} else {
-			refreshes.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "ok")))
-		}
-		span.End()
-	}()
+	ctx, span, end := rlm.traceRefresh(ctx, "retrieveChamber", path)
+	defer func() { end(err) }()
 
-	res, err := rlm.client.PerformRequest(ctx, http.MethodGet, strings.TrimPrefix(path, "/"), nil)
+	res, err := rlm.client.PerformRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("could not get %q: %w", path, err)
 	}
@@ -560,6 +514,23 @@ func (rlm *Realm) retrieveChamber(ctx context.Context, path string) (_ *Chamber,
 		span.SetAttributes(attribute.String("realm.revision", strconv.FormatUint(rev, 10)))
 	}
 	return c, rev, nil
+}
+
+// traceRefresh starts the span of a refresh (a chamber or subtree read) of
+// path. Its end records the refresh's result, err, on the span and in
+// realm.sdk.refreshes, and ends the span.
+func (rlm *Realm) traceRefresh(ctx context.Context, name, path string) (context.Context, trace.Span, func(err error)) {
+	ctx, span := rlm.tracer.Start(ctx, name, trace.WithAttributes(attribute.String("realm.path", path)))
+	return ctx, span, func(err error) {
+		result := "ok"
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			result = "error"
+		}
+		refreshes.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+		span.End()
+	}
 }
 
 // readChamberResponse reads a response envelope holding a chamber, of at
@@ -590,21 +561,30 @@ func readChamberResponse(res *http.Response) (*Chamber, uint64, error) {
 }
 
 // decodeChamber decodes a chamber the server sent. Anything else (null, a
-// value that is not an object, or an object without "rules") is an error
-// rather than an empty chamber, so a stray payload never wipes out every
-// flag.
+// value that is not an object, or an object without "rules", or whose
+// "rules" is null) is an error rather than an empty chamber, so a stray
+// payload never wipes out every flag.
 func decodeChamber(data []byte) (*Chamber, error) {
 	var probe struct {
 		Rules json.RawMessage `json:"rules"`
 	}
-	if err := json.Unmarshal(data, &probe); err != nil || probe.Rules == nil {
+	if err := json.Unmarshal(data, &probe); err != nil {
 		return nil, errNotChamber
 	}
-	var c Chamber
-	if err := json.Unmarshal(data, &c); err != nil {
+	return chamberFromRules(probe.Rules)
+}
+
+// chamberFromRules decodes a chamber's rules, as a chamber or a subtree's
+// view holds them. Rules that are absent or null are errNotChamber.
+func chamberFromRules(rules json.RawMessage) (*Chamber, error) {
+	if rules == nil || bytes.Equal(rules, []byte("null")) {
+		return nil, errNotChamber
+	}
+	c := &Chamber{}
+	if err := json.Unmarshal(rules, &c.Rules); err != nil {
 		return nil, err
 	}
-	return &c, nil
+	return c, nil
 }
 
 // statusError is a response, from the realm server or a proxy in front of

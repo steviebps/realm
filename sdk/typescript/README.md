@@ -653,8 +653,11 @@ you whether the client has values from the server.
 applies changes as they are made. With `streaming: false` it polls instead,
 every 15 minutes (`ServerClient`) or 5 minutes (`BrowserClient`). If the
 stream can't deliver events, because a proxy buffers or cuts it, say, the
-client also polls until the stream recovers. A stream that goes silent for 75
-seconds (the server sends a heartbeat every 30) is reconnected.
+client also polls until the stream recovers, starting once its values are a
+minute old. A server that doesn't stream (it answers a watch with the values
+themselves) is polled instead, and its stream tried again every 5 minutes. A
+stream that goes silent for 75 seconds (the server sends a heartbeat every 30)
+is reconnected.
 
 **Failures.** When a refresh fails, the client keeps its last known values,
 calls `onError` (by default `console.warn`, once per distinct failure), and
@@ -662,8 +665,9 @@ retries:
 
 - with exponential backoff from 1 to 30 seconds, with jitter, so clients that
   fail together don't retry together;
-- after a 401 or 403 (a refused key) or a 404 (no such chamber), waiting up to
-  5 minutes, since retrying sooner wouldn't help;
+- after a 401 or 403 (a refused key), a 404 (no such chamber), or a server
+  that doesn't serve subtrees (with `pathTemplate`), waiting a minute, doubling
+  up to 5 minutes, since retrying sooner wouldn't help;
 - honoring `Retry-After` on a 429 or 503, up to 5 minutes;
 - in a browser, within a second of the `online` event.
 

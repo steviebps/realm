@@ -2,7 +2,7 @@
 // produce exactly what the Go SDK and server do; sdk/conformance/evaluation.json
 // holds the cases both run.
 
-import { canonical, compareParsed, parse } from './semver.js';
+import { canonical, compareParsed, parse, type Parsed } from './semver.js';
 import { sha1Words } from './sha1.js';
 import type { Chamber, Clause, EvaluatedFlags, EvaluationContext, Flag, FlagType, Rollout, Schedule } from './types.js';
 
@@ -121,9 +121,9 @@ export function clauseMatches(
       return clause.values.some((want) => v.startsWith(want));
     case 'semverGte':
     case 'semverLte': {
-      const have = parse(canonical(v));
+      const have = parseVersion(v);
       if (!have) return false;
-      const bound = parse(canonical(clause.values[0] ?? ''));
+      const bound = semverBound(clause);
       // a valid version is greater than an invalid bound, as in Go
       const cmp = bound ? compareParsed(have, bound) : 1;
       return clause.op === 'semverGte' ? cmp >= 0 : cmp <= 0;
@@ -133,11 +133,33 @@ export function clauseMatches(
   }
 }
 
-/**
- * Reports whether context falls within the rollout. No rollout includes every
- * context; a context missing the bucketing attribute is never included.
- */
-export function rolloutIncludes(
+// Parsed semver bounds (null for an invalid one), so evaluation parses each
+// clause's once, as the Go SDK parses it when it decodes the clause.
+// Chambers are not mutated once received.
+const semverBounds = new WeakMap<Clause, Parsed | null>();
+
+function semverBound(clause: Clause): Parsed | undefined {
+  let bound = semverBounds.get(clause);
+  if (bound === undefined) {
+    bound = parse(canonical(clause.values[0] ?? '')) ?? null;
+    semverBounds.set(clause, bound);
+  }
+  return bound ?? undefined;
+}
+
+// The version parseVersion parsed last: usually the process-wide one, which
+// the Go SDK caches too, so it is not parsed on every evaluation.
+let lastVersion: { raw: string; parsed: Parsed | undefined } | undefined;
+
+function parseVersion(v: string): Parsed | undefined {
+  if (lastVersion?.raw !== v) lastVersion = { raw: v, parsed: parse(canonical(v)) };
+  return lastVersion.parsed;
+}
+
+// rolloutIncludes reports whether context falls within the rollout. No
+// rollout includes every context; a context missing the bucketing attribute
+// is never included.
+function rolloutIncludes(
   rollout: Rollout | undefined,
   flagKey: string,
   context: EvaluationContext,
@@ -153,12 +175,10 @@ export function rolloutIncludes(
 // once rather than on every call. Chambers are not mutated once received.
 const scheduleBounds = new WeakMap<Schedule, readonly [number, number]>();
 
-/**
- * Reports whether now (milliseconds since the epoch) falls within the
- * schedule: at or after its start and before its end. No schedule includes
- * every time.
- */
-export function scheduleIncludes(schedule: Schedule | undefined, now: number): boolean {
+// scheduleIncludes reports whether now (milliseconds since the epoch) falls
+// within the schedule: at or after its start and before its end. No schedule
+// includes every time.
+function scheduleIncludes(schedule: Schedule | undefined, now: number): boolean {
   if (!schedule) return true;
   let bounds = scheduleBounds.get(schedule);
   if (!bounds) {
@@ -172,24 +192,10 @@ export function scheduleIncludes(schedule: Schedule | undefined, now: number): b
 }
 
 /**
- * Returns the value of the first targeting rule that applies, or the flag's
- * default. Paused rules (`pausedTargeting`) never apply. Schedules are
- * evaluated at now, which defaults to the current time.
- */
-export function flagValue(
-  flagKey: string,
-  flag: Flag,
-  context: EvaluationContext,
-  defaults?: Record<string, string>,
-  now: number = Date.now(),
-): unknown {
-  return ruleValue(flag, servingRule(flagKey, flag, context, defaults, now));
-}
-
-/**
  * Returns the index in `flag.targeting` of the first targeting rule that
- * applies, as flagValue picks it, or -1 when none does and the flag serves
- * its default.
+ * applies, or -1 when none does and the flag serves its default. Paused
+ * rules (`pausedTargeting`) never apply. Schedules are evaluated at now,
+ * which defaults to the current time.
  */
 export function servingRule(
   flagKey: string,
@@ -242,7 +248,7 @@ export function evaluateChamber(
   for (const [key, flag] of Object.entries(chamber.rules ?? {})) {
     if (!flag || !isFlagType(flag.type)) continue;
     try {
-      flags[key] = { type: flag.type, value: flagValue(key, flag, context, defaults, now) };
+      flags[key] = { type: flag.type, value: ruleValue(flag, servingRule(key, flag, context, defaults, now)) };
     } catch {
       // malformed: left out
     }
@@ -255,11 +261,6 @@ const flagTypes: ReadonlySet<unknown> = new Set<FlagType>(['string', 'number', '
 /** Reports whether type is one of the flag types this SDK knows. */
 export function isFlagType(type: unknown): type is FlagType {
   return flagTypes.has(type);
-}
-
-/** Returns value when the flag has the wanted type, otherwise fallback. */
-export function typedValue<T>(type: FlagType | undefined, value: unknown, want: FlagType, fallback: T): T {
-  return hasType(type, value, want) ? (value as T) : fallback;
 }
 
 /** Reports whether a flag of type, serving value, serves the wanted type. */

@@ -32,7 +32,7 @@ type snapshot interface {
 // chamberSnapshot is the snapshot of the chamber at one path.
 type chamberSnapshot struct {
 	rlm *Realm
-	// path is the chamber's path, as given to WithPath.
+	// path is the chamber's canonical path (see utils.CanonicalPath).
 	path string
 	// entry is the chamber; nil until the first load.
 	entry *ChamberEntry
@@ -49,37 +49,26 @@ func (s *chamberSnapshot) fetch(ctx context.Context, version uint64) error {
 	if err != nil {
 		return err
 	}
-	s.setIf(ctx, c, rev, version)
+	s.set(ctx, c, rev, &version)
 	return nil
 }
 
 // set replaces the chamber with c, at the server's revision rev (0 when
-// unknown).
-func (s *chamberSnapshot) set(ctx context.Context, c *Chamber, rev uint64) {
-	s.replace(ctx, c, rev, false, 0)
-}
-
-// setIf replaces the chamber with c, at the server's revision rev, which was
-// fetched while the snapshot was at version, unless the snapshot has changed
-// since: a newer chamber (from the stream, say) arrived while c was in
-// flight. It reports whether it replaced the chamber.
-func (s *chamberSnapshot) setIf(ctx context.Context, c *Chamber, rev uint64, version uint64) bool {
-	return s.replace(ctx, c, rev, true, version)
-}
-
-func (s *chamberSnapshot) replace(ctx context.Context, c *Chamber, rev uint64, conditional bool, version uint64) bool {
+// unknown). With version, c was fetched while the snapshot was at *version,
+// and replaces nothing if the snapshot has changed since: a newer chamber
+// (from the stream, say) arrived while c was in flight.
+func (s *chamberSnapshot) set(ctx context.Context, c *Chamber, rev uint64, version *uint64) {
 	rlm := s.rlm
 	entry := rlm.newView(s.path, c, rev)
 	rlm.mu.Lock()
-	if conditional && rlm.version != version {
+	if version != nil && rlm.version != *version {
 		rlm.mu.Unlock()
-		return false
+		return
 	}
 	s.entry = entry
 	rlm.changed()
 	rlm.mu.Unlock()
 	rlm.noteUnsupported(ctx, subtreeView{path: s.path, chamber: c})
-	return true
 }
 
 // subtreeSnapshot is the snapshot of the subtree at a path template's root:
@@ -113,9 +102,8 @@ func (s *subtreeSnapshot) fetch(ctx context.Context, version uint64) error {
 
 // setIf replaces the views with views, fetched while the snapshot was at
 // version, unless the snapshot has changed since. A view that could not be
-// built keeps the one the snapshot holds for its path, if any. It reports
-// whether it replaced the views.
-func (s *subtreeSnapshot) setIf(ctx context.Context, views []subtreeView, version uint64) bool {
+// built keeps the one the snapshot holds for its path, if any.
+func (s *subtreeSnapshot) setIf(ctx context.Context, views []subtreeView, version uint64) {
 	rlm := s.rlm
 	m := make(map[string]*ChamberEntry, len(views))
 	var unbuilt []subtreeView
@@ -129,7 +117,7 @@ func (s *subtreeSnapshot) setIf(ctx context.Context, views []subtreeView, versio
 	rlm.mu.Lock()
 	if rlm.version != version {
 		rlm.mu.Unlock()
-		return false
+		return
 	}
 	for _, v := range unbuilt {
 		if _, ok := m[v.path]; ok {
@@ -152,7 +140,6 @@ func (s *subtreeSnapshot) setIf(ctx context.Context, views []subtreeView, versio
 		rlm.logger.WarnCtx(ctx).Str("path", unbuilt[0].path).Str("error", unbuilt[0].err).Int("views", len(unbuilt)).Int("failures", n).
 			Msg("the realm server could not build some chamber views of the subtree; keeping the last ones received for them")
 	}
-	return true
 }
 
 // changed records a change to the snapshot. rlm.mu must be held.

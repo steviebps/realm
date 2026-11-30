@@ -27,7 +27,7 @@ func chamberRealm(t testing.TB, path, data string) *Realm {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rlm.snap.(*chamberSnapshot).set(context.Background(), ch, 0)
+	rlm.snap.(*chamberSnapshot).set(context.Background(), ch, 0, nil)
 	return rlm
 }
 
@@ -166,7 +166,7 @@ func TestEvaluationsAccumulateAcrossChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rlm.snap.(*chamberSnapshot).set(context.Background(), reordered, 0)
+	rlm.snap.(*chamberSnapshot).set(context.Background(), reordered, 0, nil)
 	for _, tenant := range []string{"acme", "globex"} {
 		if _, err := rlm.Bool(withTenant(rlm, tenant), "checkout", false); err != nil {
 			t.Fatal(err)

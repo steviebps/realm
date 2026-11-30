@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RealmError, ServerClient, type EvaluationContext } from '../src/index.js';
 import { Subtree } from '../src/subtree.js';
+import { NotSubtreeError } from '../src/transport.js';
 import { parseTemplate } from '../src/template.js';
 
 // The cases the Go SDK runs too (see docs/design/subtree.md).
@@ -192,7 +193,9 @@ describe('subtree conformance', () => {
       });
       cleanup.push(() => client.stop());
       expect(parseTemplate(c.template).root).toBe(c.root);
-      await client.start();
+      // a read without the root's view is refused, as in Go
+      if (c.paths.includes(c.root)) await client.start();
+      else await expect(client.start()).rejects.toThrow(NotSubtreeError);
       expect(realm.requests[0]).toBe(`/v1/chambers${c.root}?subtree=true`);
 
       const context: EvaluationContext = { key: c.key, attributes: c.attributes };
@@ -282,26 +285,36 @@ describe('ServerClient with a path template', () => {
   });
 
   it.each([
-    ['a chamber', { rules: {} }],
-    ['an entry without a path', { chambers: [{ rules: {} }] }],
-    ['an entry with neither rules nor an error', { chambers: [{ path: '/prod/tenants/' }] }],
-    ['a path that is not canonical', { chambers: [{ path: 'prod/tenants', rules: {} }] }],
-  ])('refuses %s, keeping the last subtree', async (_name, answer) => {
-    const realm = fakeRealm(() => answer);
+    ['a chamber', { rules: {} }, true],
+    ['an entry without a path', { chambers: [{ path: '/prod/tenants/', rules: {} }, { rules: {} }] }, true],
+    ['a subtree without its root', { chambers: [view('/prod/tenants/t-1/')] }, true],
+    ['an empty subtree', { chambers: [] }, true],
+    ['an entry with neither rules nor an error', { chambers: [{ path: '/prod/tenants/' }] }, false],
+  ])('refuses %s, keeping the last subtree', async (_name, answer, notSubtree) => {
+    const refused = client(fakeRealm(() => answer).fetch, { onError: () => {} });
+    const err = await refused.start().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RealmError);
+    // a server that does not serve subtrees is retried after minutes, as in Go
+    expect(err instanceof NotSubtreeError).toBe(notSubtree);
+    expect(refused.isReady()).toBe(false);
+
+    const realm = fakeRealm(() => ({ chambers: [view('/prod/tenants/')] }));
     const onError = vi.fn();
     const c = client(realm.fetch, { onError });
-    const err = await c.start().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(RealmError);
-    expect(c.isReady()).toBe(false);
-
-    realm.setRead(() => ({ chambers: [view('/prod/tenants/')] }));
-    await vi.waitFor(() => expect(c.isReady()).toBe(true), { timeout: 3000 });
-    const reported = onError.mock.calls.length;
+    await c.start();
     realm.setRead(() => answer);
-    await vi.waitFor(() => expect(onError.mock.calls.length).toBeGreaterThan(reported), { timeout: 3000 });
+    await vi.waitFor(() => expect(onError).toHaveBeenCalled(), { timeout: 3000 });
     expect(onError.mock.calls.at(-1)?.[0]).toBeInstanceOf(RealmError);
     expect(c.isReady()).toBe(true);
     expect(c.chamberPath(ctx('t-1'))).toBe('/prod/tenants/');
+  });
+
+  it('reads a path that is not canonical as its canonical form, as the Go SDK does', async () => {
+    const realm = fakeRealm(() => ({ chambers: [{ path: 'prod/tenants', rules: {} }, view('/prod//tenants/t-1')] }));
+    const c = client(realm.fetch);
+    await c.start();
+    expect(c.chamberPath(ctx('t-1'))).toBe('/prod/tenants/t-1/');
+    expect(c.chamberPath(ctx('t-2'))).toBe('/prod/tenants/');
   });
 
   it('refuses a body that ends early', async () => {
@@ -433,19 +446,14 @@ describe('ServerClient with a path template', () => {
     const s = realm.stream();
     s.snapshot([view('/prod/tenants/'), view('/prod/tenants/t-1/', 2, true)]);
 
-    // a single-chamber event, from a server that ignores subtree=true
-    s.send('chamber', { rules: {} });
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
-    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(RealmError);
-    expect(onError.mock.calls[0]?.[0].message).toMatch(/without a chamber path/);
     s.send('chamber', 'not json');
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
-    expect(onError.mock.calls[1]?.[0].message).toBe('the server sent an event that is not JSON');
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError.mock.calls[0]?.[0].message).toBe('the server sent an event that is not JSON');
     s.send('chamber', { path: '/prod/tenants/t-1/', rules: [] });
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
     expect(c.bool('beta', ctx('t-1'), false)).toBe(true);
 
-    // a resync after an event without a path drops nothing it cannot be sure of
+    // a resync after an event whose path went unread drops nothing it cannot be sure of
     s.snapshot([view('/prod/tenants/')]);
     s.chamber(view('/prod/tenants/t-9/'));
     await vi.waitFor(() => expect(c.chamberPath(ctx('t-9'))).toBe('/prod/tenants/t-9/'));
@@ -453,6 +461,26 @@ describe('ServerClient with a path template', () => {
     // the next one does
     s.snapshot([view('/prod/tenants/')]);
     await vi.waitFor(() => expect(c.chamberPath(ctx('t-1'))).toBe('/prod/tenants/'));
+    expect(realm.streams).toHaveLength(1);
+  });
+
+  it('ends the stream at an event without a path, from a server that does not stream subtrees', async () => {
+    const realm = fakeRealm(() => ({ chambers: [view('/prod/tenants/'), view('/prod/tenants/t-1/', 2, true)] }));
+    const onError = vi.fn();
+    const c = client(realm.fetch, { streaming: true, onError });
+    await c.start();
+    await vi.waitFor(() => expect(realm.streams).toHaveLength(1));
+    const s = realm.stream();
+    s.snapshot([view('/prod/tenants/'), view('/prod/tenants/t-1/', 2, true)]);
+
+    // a single-chamber event, from a server that ignores subtree=true
+    s.send('chamber', { rules: {} });
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(NotSubtreeError);
+    expect(onError.mock.calls[0]?.[0].message).toMatch(/an event has no "path"/);
+    // the views stay, and the stream is retried after minutes, not seconds
+    expect(c.bool('beta', ctx('t-1'), false)).toBe(true);
+    await new Promise((r) => setTimeout(r, 100));
     expect(realm.streams).toHaveLength(1);
   });
 });
@@ -527,8 +555,10 @@ describe('ServerClient path and template modes', () => {
 
 describe('subtree stream conformance', () => {
   it.each(streamCases.cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
-    const subtree = new Subtree();
-    subtree.set({ chambers: c.held });
+    // the root: the shortest path held
+    const held = (c.held as { path: string }[]).map((h) => h.path);
+    const subtree = new Subtree(held.length === 0 ? '/' : held.reduce((a, b) => (b.length < a.length ? b : a)));
+    if (held.length > 0) subtree.set({ chambers: c.held });
     subtree.open();
     for (const ev of c.events) {
       const raw = typeof ev.data === 'string' ? ev.data : JSON.stringify(ev.data);
