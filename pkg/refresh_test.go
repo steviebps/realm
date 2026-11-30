@@ -40,7 +40,8 @@ func testRealm(t *testing.T, address string, logs *syncBuffer, options ...RealmO
 	if logs != nil {
 		logger = zerolog.New(logs).Level(zerolog.InfoLevel)
 	}
-	rlm, err := NewRealm(append([]RealmOption{WithHttpClient(c), WithPath("root"), WithLogger(logger), WithPollingInterval(time.Second)}, options...)...)
+	// polling unless options stream
+	rlm, err := NewRealm(append([]RealmOption{WithHttpClient(c), WithPath("root"), WithLogger(logger), WithPollingInterval(time.Second), WithStreaming(false)}, options...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,19 +451,23 @@ func TestDefaultLogger(t *testing.T) {
 }
 
 // TestStopCancelsTheFirstLoad verifies Stop does not wait for a first load
-// that hangs.
+// that hangs, and that Start after Stop starts again.
 func TestStopCancelsTheFirstLoad(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		t.Run(fmt.Sprintf("streaming=%v", streaming), func(t *testing.T) {
-			release := make(chan struct{})
+			var gets atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				select {
-				case <-release:
-				case <-r.Context().Done():
+				if r.URL.Query().Get("watch") == "true" {
+					<-r.Context().Done()
+					return
 				}
+				if gets.Add(1) == 1 {
+					<-r.Context().Done()
+					return
+				}
+				fmt.Fprintf(w, `{"data":%s}`, chamberJSON("restarted"))
 			}))
 			defer srv.Close()
-			defer close(release)
 			rlm := testRealm(t, srv.URL, nil, WithStreaming(streaming))
 			started := make(chan error, 1)
 			go func() { started <- rlm.Start() }()
@@ -475,60 +480,61 @@ func TestStopCancelsTheFirstLoad(t *testing.T) {
 			if err := <-started; err == nil {
 				t.Error("Start succeeded although Stop canceled its load")
 			}
-			if err := rlm.Start(); !errors.Is(err, errStopped) {
-				t.Errorf("Start after Stop = %v, want errStopped", err)
+			if err := rlm.Start(); err != nil {
+				t.Fatalf("Start after Stop = %v, want a new first load", err)
+			}
+			defer rlm.Stop()
+			if got := msg(rlm); got != "restarted" || gets.Load() != 2 {
+				t.Errorf("msg = %q after %d loads, want the second load's", got, gets.Load())
 			}
 		})
 	}
 }
 
-// TestRepeatedStartKeepsNewerSnapshot verifies a chamber a repeated Start
-// fetched never replaces a newer one that arrived meanwhile.
-func TestRepeatedStartKeepsNewerSnapshot(t *testing.T) {
-	var gets atomic.Int32
-	var arrived sync.Once
-	getArrived, releaseGet, releaseWatch := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("watch") == "true" {
-			select {
-			case <-releaseWatch:
-			case <-r.Context().Done():
-				return
+// TestRepeatedStartReportsState verifies Start while started reports the
+// current state without loading again, as the TypeScript SDK's start does:
+// the latest failure until a load succeeds, then nil.
+func TestRepeatedStartReportsState(t *testing.T) {
+	for _, streaming := range []bool{false, true} {
+		t.Run(fmt.Sprintf("streaming=%v", streaming), func(t *testing.T) {
+			var gets atomic.Int32
+			var status atomic.Int32
+			status.Store(http.StatusServiceUnavailable)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("watch") == "true" {
+					w.WriteHeader(int(status.Load()))
+					return
+				}
+				gets.Add(1)
+				if s := int(status.Load()); s != http.StatusOK {
+					w.WriteHeader(s)
+					return
+				}
+				fmt.Fprintf(w, `{"data":%s}`, chamberJSON("up"))
+			}))
+			defer srv.Close()
+			rlm := testRealm(t, srv.URL, nil, WithStreaming(streaming), WithPollingInterval(time.Hour))
+			defer rlm.Stop()
+			if err := rlm.Start(); err == nil {
+				t.Fatal("the first Start succeeded")
 			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprintf(w, "event: chamber\ndata: %s\n\n", chamberJSON("new"))
-			w.(http.Flusher).Flush()
-			<-r.Context().Done()
-			return
-		}
-		switch gets.Add(1) {
-		case 1:
-			w.WriteHeader(http.StatusServiceUnavailable)
-		default:
-			// read before the stream's change, answered after it
-			arrived.Do(func() { close(getArrived) })
-			<-releaseGet
-			fmt.Fprintf(w, `{"data":%s}`, chamberJSON("old"))
-		}
-	}))
-	t.Cleanup(srv.Close) // after the realm stops, closing its stream
-	rlm := testRealm(t, srv.URL, nil, WithStreaming(true))
-	if err := rlm.Start(); err == nil {
-		t.Fatal("the first Start succeeded")
-	}
-	again := make(chan error, 1)
-	go func() { again <- rlm.Start() }()
-	<-getArrived
-	close(releaseWatch)
-	if !eventually(5*time.Second, func() bool { return msg(rlm) == "new" }) {
-		t.Fatalf("the stream did not deliver; msg = %q", msg(rlm))
-	}
-	close(releaseGet)
-	if err := <-again; err != nil {
-		t.Fatalf("repeated Start: %v", err)
-	}
-	if got := msg(rlm); got != "new" {
-		t.Errorf("msg = %q: the repeated Start replaced a newer snapshot", got)
+			loads := gets.Load()
+			err := rlm.Start()
+			var se *statusError
+			if !errors.As(err, &se) || se.code != http.StatusServiceUnavailable {
+				t.Errorf("repeated Start = %v, want the latest failure", err)
+			}
+			if gets.Load() != loads {
+				t.Error("a repeated Start loaded again")
+			}
+			status.Store(http.StatusOK)
+			if !eventually(5*time.Second, func() bool { return msg(rlm) == "up" }) {
+				t.Fatal("realm did not recover")
+			}
+			if err := rlm.Start(); err != nil {
+				t.Errorf("repeated Start after a load = %v, want nil", err)
+			}
+		})
 	}
 }
 

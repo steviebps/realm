@@ -206,7 +206,8 @@ silently too, the SDKs report which path a context resolved to
 ### Go SDK
 
 - **`WithPathTemplate(template)`** cannot be combined with `WithPath`.
-  Polling reads the subtree, and `WithStreaming(true)` watches it.
+  Streaming (the default) watches the subtree, and polling
+  (`WithStreaming(false)`) reads it.
 - **`NewContextWithEvaluation`** resolves the template once and pins the
   chosen view to the context, so flag getters stay allocation-free.
 - **`NewContext`** (no evaluation context) pins the root's view.

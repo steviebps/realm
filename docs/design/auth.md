@@ -291,7 +291,7 @@ c, _ := client.NewHttpClient(&client.HttpClientConfig{
 	Address: "https://realm.example.com",
 	Token:   os.Getenv("REALM_TOKEN"),
 })
-rlm, _ := realm.NewRealm(realm.WithHttpClient(c), realm.WithPath("/prod/checkout/"), realm.WithStreaming(true))
+rlm, _ := realm.NewRealm(realm.WithHttpClient(c), realm.WithPath("/prod/checkout/"))
 ```
 
 The CLI reads `--token`, then `$REALM_TOKEN`, then `client.token` in the

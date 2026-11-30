@@ -162,7 +162,7 @@ func subtreeRealm(t *testing.T, address string, logs *syncBuffer, options ...Rea
 	if logs != nil {
 		logger = zerolog.New(logs).Level(zerolog.InfoLevel)
 	}
-	rlm, err := NewRealm(append([]RealmOption{WithHttpClient(c), WithPathTemplate(testTemplate), WithLogger(logger), WithPollingInterval(time.Second)}, options...)...)
+	rlm, err := NewRealm(append([]RealmOption{WithHttpClient(c), WithPathTemplate(testTemplate), WithLogger(logger), WithPollingInterval(time.Second), WithStreaming(false)}, options...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

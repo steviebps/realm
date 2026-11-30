@@ -44,9 +44,16 @@ export class Subtree implements Feed {
   // gone, and synced drops none.
   #unknown = false;
 
-  /** root is the subtree's path (canonical), which every read must hold a view of. */
-  constructor(root: string) {
+  // Called with each view the subtree starts holding.
+  readonly #onView: ((view: View) => void) | undefined;
+
+  /**
+   * root is the subtree's path (canonical), which every read must hold a
+   * view of; onView is called with each view the subtree starts holding.
+   */
+  constructor(root: string, onView?: (view: View) => void) {
     this.#root = root;
+    this.#onView = onView;
   }
 
   /** Whether a whole subtree has arrived from the server. */
@@ -112,7 +119,10 @@ export class Subtree implements Feed {
         if (this.#batch) return false;
         if (view) {
           const held = this.#views.get(path);
-          if (!same(held, view)) this.#views.set(path, view);
+          if (!same(held, view)) {
+            this.#views.set(path, view);
+            this.#onView?.(view);
+          }
           // An unchanged view may come at another revision.
           if (held?.raw !== view.raw) this.#listeners.notify();
         }
@@ -201,6 +211,7 @@ export class Subtree implements Feed {
       const view = entry === undefined || same(held, entry) ? held : entry;
       if (!view) continue;
       next.set(path, view);
+      if (view !== held) this.#onView?.(view);
       if (held?.raw !== view.raw) changed = true;
     }
     for (const [path, view] of previous) {

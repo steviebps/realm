@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Backoff, jitter, NotSubtreeError, parseRevision, pollingInterval, RealmError, Transport } from '../src/transport.js';
+import {
+  Backoff,
+  jitter,
+  limits,
+  NotSubtreeError,
+  parseRevision,
+  pollingInterval,
+  RealmError,
+  Transport,
+} from '../src/transport.js';
 import { fakeRealm } from './fake-realm.js';
 
 let cleanup: (() => unknown)[] = [];
@@ -69,6 +78,13 @@ describe('jitter', () => {
 });
 
 describe('pollingInterval', () => {
+  it('raises an interval under a second to a second, as the Go SDK does', () => {
+    const lowered = limits.minPollingInterval;
+    limits.minPollingInterval = 1_000;
+    cleanup.push(() => (limits.minPollingInterval = lowered));
+    expect([1, 999, 1_000, 60_000, 0].map((i) => pollingInterval(i, 5_000))).toEqual([1_000, 1_000, 1_000, 60_000, 5_000]);
+  });
+
   it('replaces an interval that is not positive with the default', () => {
     expect([20, 0, -1, Number.NaN, undefined].map((i) => pollingInterval(i, 5_000))).toEqual([20, 5_000, 5_000, 5_000, 5_000]);
   });

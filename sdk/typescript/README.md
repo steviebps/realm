@@ -192,6 +192,22 @@ realm.initialState(context); // the same, for a page rendered on the server (see
 Attributes in the context win over the process-wide `attributes` and
 `version`, which fill in for the ones a context doesn't set.
 
+To read several flags for one request against the same chamber, pin it, as
+the Go SDK's `NewContextWithEvaluation` does. A chamber that changes during
+the request then changes none of its reads, `revision()` describes the values
+read, and with `pathTemplate` the template is resolved once:
+
+```ts
+const flags = realm.pin(context);
+flags.bool('new-checkout', false);
+flags.number('max-items', 50);
+span.setAttribute('realm.revision', flags.revision() ?? 0);
+```
+
+A flag of a type this version of the SDK doesn't know, or a rule with an
+operator it doesn't know, is reported once through `onError` (asking you to
+upgrade): the flag returns your fallback, and the rule never matches.
+
 To compare the contexts a rollout reached with the rest, pass an
 OpenTelemetry meter. The client then counts each value a getter returns (not
 its fallback) as the counter `realm.flag.evaluations`, with the attributes
@@ -646,8 +662,10 @@ Both functions take the same options:
 `start()` rejects, but the client keeps retrying in the background and
 serves values once the server is reachable. You don't need to restart it.
 Calling `start()` again waits for a load in flight, then resolves if values
-have arrived and otherwise rejects with the latest failure. `isReady()` tells
-you whether the client has values from the server.
+have arrived and otherwise rejects with the latest failure, without loading
+again; after `stop()`, `start()` starts the client again. The Go SDK's
+`Start` behaves the same way. `isReady()` tells you whether the client has
+values from the server.
 
 **Updates.** By default each client keeps a server-sent event stream open and
 applies changes as they are made. With `streaming: false` it polls instead,
@@ -700,7 +718,7 @@ Both clients take these options:
 | `token` | none | An API key, sent as a bearer token. |
 | `path` | `/` | The chamber to read. Flags inherited from parent chambers are included. |
 | `streaming` | `true` | Receive changes over a server-sent event stream; `false` polls instead. |
-| `pollingInterval` | 15 min (server), 5 min (browser) | Milliseconds between polls when not streaming, or while the stream keeps failing. Each wait varies by up to a tenth either way. A value that isn't positive means the default. |
+| `pollingInterval` | 15 min (server), 5 min (browser) | Milliseconds between polls when not streaming, or while the stream keeps failing. Each wait varies by up to a tenth either way. A value that isn't positive means the default; one under a second is raised to a second, as in the Go SDK. |
 | `requestTimeout` | 10 s | Milliseconds to wait for a response (or a stream's headers) before retrying; `0` waits forever. |
 | `onError` | `console.warn` | Called when a refresh fails, the first load included (`start` rejects with it too). A failure that repeats the stream's or its fallback polling's previous one is reported once, whichever hit it, until the main refresh (the stream, or polling when streaming is off) works again; the default then notes the recovery with `console.info`. An `onError` that throws is logged with `console.error`. |
 | `fetch` | global `fetch` | A custom `fetch` implementation. |
@@ -739,6 +757,7 @@ Both clients take these options:
 | `subscribe(listener)` | Calls `listener` when the data changes; returns a function that unsubscribes. |
 | `revision(context?)` | The server's revision of the chamber (the context's chamber, with `pathTemplate`). |
 | `chamberPath(context?)` | The chamber a context is evaluated against. |
+| `pin(context?)` | Reads for `context` against one chamber, picked once: `bool`, `string`, `number`, `json`, `allFlags`, `revision`, and `chamberPath`, without the context. |
 
 ### `BrowserClient`
 

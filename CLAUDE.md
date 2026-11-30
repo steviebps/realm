@@ -29,7 +29,8 @@ flag can carry a `description`, `owner`, and `lifecycle`
 (`temporary` | `permanent`), and **constraints**: a JSON Schema subset its
 values must satisfy on write, which also binds its definitions in the
 chambers below (they may tighten, never loosen). The SDK stays current by
-**polling** (default 15 min) or **real-time streaming** (SSE). The server
+**real-time streaming** (SSE, the default) or
+**polling** (every 15 min by default). The server
 offers ETag optimistic concurrency, per-chamber change history, and an
 attribute catalog (value → label) for the UI; storage includes S3,
 Postgres, and etcd, the last two safe for many replicas (writes are
@@ -129,8 +130,9 @@ model.
   `WithPathTemplate` it holds a view per path of the subtree at the
   template's root (`pkg/subtree.go`), and `NewContextWithEvaluation` pins the
   view the context resolves to (`pkg/template.go`): the deepest candidate
-  path the snapshot holds; `ChamberPath(ctx)` says which. Refresh is either **polling** (default) or
-  **streaming** (`WithStreaming(true)` → SSE `GET /v1/chambers/<path>?watch=true`),
+  path the snapshot holds; `ChamberPath(ctx)` says which. Refresh is either **streaming** (default,
+  as in the TypeScript SDK; SSE `GET /v1/chambers/<path>?watch=true`) or
+  **polling** (`WithStreaming(false)`),
   in `pkg/refresh.go`: streaming also polls while the stream is down, and
   falls back to polling when the server answers a watch with a chamber.
   Retries back off with jitter, honor `Retry-After`, and wait minutes after

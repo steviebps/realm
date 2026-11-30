@@ -71,6 +71,58 @@ describe('ServerClient', () => {
     expect(changed).toHaveBeenCalledTimes(1);
   });
 
+  it('pins one chamber for a context, as the Go SDK pins one to a request', async () => {
+    const realm = await setup();
+    realm.setRevision('3');
+    const client = new ServerClient({ address: realm.address, path: '/prod/web' });
+    cleanup.push(() => client.stop());
+
+    // before a chamber arrives there is none to pin: each read picks again
+    const early = client.pin({ key: 'u1' });
+    expect(early.bool('beta', true)).toBe(true);
+    await client.start();
+    expect(early.bool('beta', true)).toBe(false);
+
+    const pinned = client.pin({ key: 'u1' });
+    await vi.waitFor(() => expect(realm.streams.size).toBe(1));
+    realm.setRevision('4');
+    realm.publish(betaOn);
+    await vi.waitFor(() => expect(client.bool('beta', { key: 'u1' }, false)).toBe(true));
+    // the pinned reads still agree with each other
+    expect(pinned.bool('beta', true)).toBe(false);
+    expect(pinned.allFlags()).toEqual({ beta: { type: 'boolean', value: false } });
+    expect(pinned.revision()).toBe(3);
+    expect(pinned.chamberPath()).toBe('/prod/web/');
+    expect(pinned.string('beta', 'fallback')).toBe('fallback'); // wrong type
+    expect(client.pin({ key: 'u1' }).revision()).toBe(4);
+  });
+
+  it('reports the flags it cannot serve once each, as the Go SDK logs them', async () => {
+    const realm = await setup();
+    const future = { type: 'future', value: 1 };
+    const regex = {
+      type: 'boolean',
+      value: false,
+      targeting: [{ clauses: [{ attribute: 'key', op: 'matches', values: ['^u'] }], value: true }],
+    };
+    realm.publish({ rules: { beta: { type: 'boolean', value: false }, future, regex } });
+    const onError = vi.fn();
+    const client = new ServerClient({ address: realm.address, path: '/prod/web', onError });
+    cleanup.push(() => client.stop());
+    await client.start();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]?.[0].message).toMatch(/in \/prod\/web\/ use .*: future, regex; .*upgrade the SDK/);
+    // both still read as the Go SDK reads them
+    expect(client.number('future', {}, 7)).toBe(7);
+    expect(client.bool('regex', { key: 'u1' }, true)).toBe(false);
+
+    await vi.waitFor(() => expect(realm.streams.size).toBe(1));
+    realm.publish({ rules: { future, regex, other: future } });
+    await vi.waitFor(() => expect(client.number('other', {}, 7)).toBe(7));
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+    expect(onError.mock.calls[1]?.[0].message).toMatch(/: other;/);
+  });
+
   it('reconnects when the stream drops', async () => {
     const realm = await setup();
     const client = new ServerClient({ address: realm.address, onError: () => {} });

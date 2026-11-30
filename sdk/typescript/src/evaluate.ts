@@ -4,7 +4,17 @@
 
 import { canonical, compareParsed, parse, type Parsed } from './semver.js';
 import { sha1Words } from './sha1.js';
-import type { Chamber, Clause, EvaluatedFlags, EvaluationContext, Flag, FlagType, Rollout, Schedule } from './types.js';
+import type {
+  Chamber,
+  Clause,
+  EvaluatedFlags,
+  EvaluationContext,
+  Flag,
+  FlagType,
+  Operator,
+  Rollout,
+  Schedule,
+} from './types.js';
 
 /** The attribute name under which `EvaluationContext.key` is exposed. */
 export const KEY_ATTRIBUTE = 'key';
@@ -257,6 +267,25 @@ export function evaluateChamber(
 }
 
 const flagTypes: ReadonlySet<unknown> = new Set<FlagType>(['string', 'number', 'boolean', 'custom']);
+const operators: ReadonlySet<unknown> = new Set<Operator>(['in', 'notIn', 'startsWith', 'semverGte', 'semverLte']);
+
+/**
+ * The keys, sorted, of the flags in chamber this SDK cannot fully evaluate,
+ * as the Go SDK finds them (Chamber.unsupportedFlags): a flag of a type it
+ * does not know returns the caller's fallback, and a rule with an operator
+ * it does not know never matches.
+ */
+export function unsupportedFlags(chamber: Chamber): string[] {
+  const keys: string[] = [];
+  for (const [key, flag] of Object.entries(chamber.rules ?? {})) {
+    if (!flag) continue;
+    const unknownOperator = (flag.targeting ?? []).some((rule) =>
+      (rule?.clauses ?? []).some((clause) => !operators.has(clause?.op)),
+    );
+    if (!isFlagType(flag.type) || unknownOperator) keys.push(key);
+  }
+  return keys.sort();
+}
 
 /** Reports whether type is one of the flag types this SDK knows. */
 export function isFlagType(type: unknown): type is FlagType {

@@ -7,12 +7,13 @@ import {
   ruleValue,
   servingRule,
   stringAttributes,
+  unsupportedFlags,
   VERSION_ATTRIBUTE,
 } from './evaluate.js';
 import { Evaluations, type Meter } from './metrics.js';
-import { ChamberSource, SubtreeSource, type Source } from './source.js';
+import { ChamberSource, SubtreeSource, type Source, type Target } from './source.js';
 import { parseTemplate } from './template.js';
-import { pollingInterval, Transport, type ClientOptions, type Following } from './transport.js';
+import { pollingInterval, RealmError, Transport, type ClientOptions, type Following } from './transport.js';
 import type { Chamber, EvaluatedFlags, EvaluationContext, FlagType, InitialState } from './types.js';
 
 /** Options for a ServerClient. */
@@ -56,6 +57,27 @@ export interface ServerClientOptions extends ClientOptions {
 const defaultPollingInterval = 15 * 60_000;
 
 /**
+ * A ServerClient's reads for one context, against the chamber pin picked for
+ * it. Its getters are the client's, without the context.
+ */
+export interface PinnedClient {
+  /** The value of a boolean flag, or fallback. */
+  bool(flag: string, fallback: boolean): boolean;
+  /** The value of a string flag, or fallback. */
+  string(flag: string, fallback: string): string;
+  /** The value of a number flag, or fallback. */
+  number(flag: string, fallback: number): number;
+  /** The value of a custom (JSON) flag, or fallback; a copy, as the client's json returns it. */
+  json<T>(flag: string, fallback: T): T;
+  /** Every flag's value, as the client's allFlags returns them. */
+  allFlags(): EvaluatedFlags;
+  /** The server's revision of the pinned chamber (see ServerClient.revision). */
+  revision(): number | undefined;
+  /** The path of the pinned chamber (see ServerClient.chamberPath). */
+  chamberPath(): string | undefined;
+}
+
+/**
  * Reads a chamber with a `read` key and evaluates flags locally, like the Go
  * SDK. Use it in backend services; browsers should use BrowserClient, which
  * never sees the rules. With the pathTemplate option, it reads every chamber
@@ -72,14 +94,17 @@ export class ServerClient {
   readonly #evaluations: Evaluations | undefined;
   // The background refresh, while started.
   #running: { controller: AbortController; following: Following } | undefined;
+  // The flags reported as unsupported (see #noteUnsupported), once each.
+  readonly #unsupported = new Set<string>();
 
   constructor(options: ServerClientOptions) {
     this.#options = options;
+    const note = (path: string, chamber: Chamber) => this.#noteUnsupported(path, chamber);
     if (options.pathTemplate !== undefined) {
       if (options.path !== undefined) throw new TypeError('the path and pathTemplate options cannot be combined');
-      this.#source = new SubtreeSource(parseTemplate(options.pathTemplate));
+      this.#source = new SubtreeSource(parseTemplate(options.pathTemplate), note);
     } else {
-      this.#source = new ChamberSource(options.path);
+      this.#source = new ChamberSource(options.path, note);
     }
     this.#transport = new Transport({ ...options, path: this.#source.readPath });
     // as strings, as contexts are read
@@ -174,17 +199,17 @@ export class ServerClient {
 
   /** The value of a boolean flag for context, or fallback. */
   bool(flag: string, context: EvaluationContext | undefined, fallback: boolean): boolean {
-    return this.#typed(flag, context, 'boolean', fallback);
+    return this.#typed(this.#target(context), flag, context, 'boolean', fallback);
   }
 
   /** The value of a string flag for context, or fallback. */
   string(flag: string, context: EvaluationContext | undefined, fallback: string): string {
-    return this.#typed(flag, context, 'string', fallback);
+    return this.#typed(this.#target(context), flag, context, 'string', fallback);
   }
 
   /** The value of a number flag for context, or fallback. */
   number(flag: string, context: EvaluationContext | undefined, fallback: number): number {
-    return this.#typed(flag, context, 'number', fallback);
+    return this.#typed(this.#target(context), flag, context, 'number', fallback);
   }
 
   /**
@@ -192,7 +217,7 @@ export class ServerClient {
    * a copy: changing it does not change what later reads return.
    */
   json<T>(flag: string, context: EvaluationContext | undefined, fallback: T): T {
-    return this.#typed(flag, context, 'custom', fallback, true);
+    return this.#typed(this.#target(context), flag, context, 'custom', fallback, true);
   }
 
   /**
@@ -200,11 +225,30 @@ export class ServerClient {
    * values are copies, as json returns them.
    */
   allFlags(context?: EvaluationContext): EvaluatedFlags {
-    try {
-      return this.#evaluate(this.#target(context)?.chamber, context ?? {}, this.#defaults);
-    } catch {
-      return {};
-    }
+    return this.#all(this.#target(context), context);
+  }
+
+  /**
+   * Picks the chamber context is evaluated against once, and returns reads
+   * for context against it, as the Go SDK's NewContextWithEvaluation pins
+   * one to a request: every read agrees, even when the chamber changes
+   * meanwhile, and revision and chamberPath describe the values read. With
+   * pathTemplate, the template is resolved once rather than on every read.
+   * Before the client has a chamber for context, there is none to pin, and
+   * each read picks one, as the client's getters do.
+   */
+  pin(context?: EvaluationContext): PinnedClient {
+    const pinned = this.#target(context);
+    const target = () => pinned ?? this.#target(context);
+    return {
+      bool: (flag, fallback) => this.#typed(target(), flag, context, 'boolean', fallback),
+      string: (flag, fallback) => this.#typed(target(), flag, context, 'string', fallback),
+      number: (flag, fallback) => this.#typed(target(), flag, context, 'number', fallback),
+      json: (flag, fallback) => this.#typed(target(), flag, context, 'custom', fallback, true),
+      allFlags: () => this.#all(target(), context),
+      revision: () => target()?.revision,
+      chamberPath: () => target()?.path,
+    };
   }
 
   /**
@@ -254,12 +298,28 @@ export class ServerClient {
     return flags;
   }
 
-  // typed returns the value of flag for context when it has type want (a
-  // copy, with copy), counting it, and otherwise fallback. It never throws:
-  // a flag of a shape this SDK does not expect returns fallback too.
-  #typed<T>(key: string, context: EvaluationContext | undefined, want: FlagType, fallback: T, copy = false): T {
+  // all returns every flag's value in target for context, or none when it
+  // has a shape this SDK does not expect.
+  #all(target: Target | undefined, context: EvaluationContext | undefined): EvaluatedFlags {
     try {
-      const target = this.#target(context);
+      return this.#evaluate(target?.chamber, context ?? {}, this.#defaults);
+    } catch {
+      return {};
+    }
+  }
+
+  // typed returns the value of flag in target for context when it has type
+  // want (a copy, with copy), counting it, and otherwise fallback. It never
+  // throws: a flag of a shape this SDK does not expect returns fallback too.
+  #typed<T>(
+    target: Target | undefined,
+    key: string,
+    context: EvaluationContext | undefined,
+    want: FlagType,
+    fallback: T,
+    copy = false,
+  ): T {
+    try {
       const rules = target?.chamber.rules;
       const flag = rules && Object.hasOwn(rules, key) ? rules[key] : undefined;
       if (!target || !flag) return fallback;
@@ -274,9 +334,27 @@ export class ServerClient {
   }
 
   // target returns the chamber context is evaluated against, with the
-  // process-wide attributes filling in for those it does not set.
-  #target(context: EvaluationContext | undefined) {
-    return this.#source.pick(context ?? {}, this.#defaults);
+  // process-wide attributes filling in for those it does not set, or
+  // undefined when there is none, or context has a shape it cannot read.
+  #target(context: EvaluationContext | undefined): Target | undefined {
+    try {
+      return this.#source.pick(context ?? {}, this.#defaults);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // noteUnsupported reports, once each, the flags of chamber (at path) this
+  // SDK cannot fully evaluate, as the Go SDK logs them.
+  #noteUnsupported(path: string, chamber: Chamber): void {
+    const fresh = unsupportedFlags(chamber).filter((key) => !this.#unsupported.has(key));
+    if (fresh.length === 0) return;
+    for (const key of fresh) this.#unsupported.add(key);
+    this.#transport.report(
+      new RealmError(
+        `these flags in ${path} use flag types or targeting operators this version of the realm SDK does not support: ${fresh.join(', ')}; a flag of an unknown type returns the caller's fallback, and a rule with an unknown operator never matches; upgrade the SDK`,
+      ),
+    );
   }
 }
 

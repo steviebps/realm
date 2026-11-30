@@ -41,7 +41,7 @@ func templateRealm(t testing.TB, template string, paths []string, options ...Rea
 	if err != nil {
 		t.Fatal(err)
 	}
-	rlm, err := NewRealm(append([]RealmOption{WithHttpClient(c), WithPathTemplate(template), WithLogger(zerolog.Nop())}, options...)...)
+	rlm, err := NewRealm(append([]RealmOption{WithHttpClient(c), WithPathTemplate(template), WithLogger(zerolog.Nop()), WithStreaming(false)}, options...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

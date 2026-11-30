@@ -236,6 +236,7 @@ func (rlm *Realm) load(ctx context.Context) error {
 	err := rlm.snap.fetch(ctx, rlm.snapshotVersion())
 	if err != nil {
 		if !errors.Is(ctx.Err(), context.Canceled) {
+			rlm.noteFailure(err)
 			if log, n := rlm.loadFailures.fail(time.Now()); log {
 				ev := rlm.logger.WarnCtx(ctx).Err(err).Str("path", rlm.readPath()).Int("failures", n)
 				if !rlm.hasSnapshot() {
@@ -247,6 +248,7 @@ func (rlm *Realm) load(ctx context.Context) error {
 		}
 		return err
 	}
+	rlm.noteFailure(nil)
 	if n, reported := rlm.loadFailures.ok(); reported {
 		rlm.logger.InfoCtx(ctx).Str("path", rlm.readPath()).Int("failures", n).Msg("flags loaded after earlier failures")
 	}
@@ -296,6 +298,9 @@ func (rlm *Realm) stream(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if !received && !errors.Is(err, errNotStreaming) {
+			rlm.noteFailure(err)
+		}
 		now := time.Now()
 		var wait time.Duration
 		switch {
@@ -339,6 +344,7 @@ func (s *streamState) down(now time.Time) bool {
 // streamDelivered records that a stream delivered the chamber, the first
 // time it does, ending any polling.
 func (rlm *Realm) streamDelivered(ctx context.Context, s *streamState) {
+	rlm.noteFailure(nil)
 	n, failed := rlm.streamFailures.ok()
 	_, wasDown := rlm.streamDown.ok()
 	if failed || wasDown {

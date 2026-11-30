@@ -33,7 +33,9 @@ export interface ClientOptions {
    * the stream's or its fallback polling's previous one is not reported
    * again, whichever hit it, until the main refresh (the stream, or polling
    * when streaming is off) works again. Defaults to console.warn, which also
-   * notes that recovery with console.info.
+   * notes that recovery with console.info. A ServerClient also reports here,
+   * once each, the flags it cannot serve because they use a flag type or
+   * targeting operator this version of the SDK does not know.
    */
   onError?: (error: Error) => void;
   /** The fetch implementation; defaults to the global fetch. */
@@ -625,12 +627,22 @@ export function jitter(interval: number): number {
 }
 
 /**
- * Returns interval when it is a usable polling interval (a positive number of
- * milliseconds), and otherwise fallback: polling without waiting would flood
- * the server.
+ * Limits the tests lower, to run in milliseconds; not part of the package's
+ * API (index.ts does not export it).
+ */
+export const limits = {
+  // The shortest polling interval, as the Go SDK's MinPollingInterval:
+  // polling more often would flood the server.
+  minPollingInterval: 1_000,
+};
+
+/**
+ * Returns the polling interval to use: fallback when interval is not a
+ * positive number of milliseconds, and otherwise interval, raised to a
+ * second at least, as in the Go SDK.
  */
 export function pollingInterval(interval: number | undefined, fallback: number): number {
-  return typeof interval === 'number' && interval > 0 ? interval : fallback;
+  return typeof interval === 'number' && interval > 0 ? Math.max(interval, limits.minPollingInterval) : fallback;
 }
 
 // isEventStream reports whether res is an event stream.
