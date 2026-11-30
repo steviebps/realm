@@ -15,15 +15,88 @@ does it publish the artifacts above, in parallel.
 
 ## Versions
 
-realm follows [semantic versioning](https://semver.org). Before 1.0:
+realm follows [semantic versioning](https://semver.org). The Go module, the
+server, the image, and the npm package share the version, even when only one
+of them changed. So a change that breaks any one of them counts as breaking
+for all of them.
+
+### Before 1.0
 
 - **Minor** (`v0.3.0`) for new features **and** for changes that can break a
   caller: a stricter API, a changed default, a removed field. List those under
   "Behavior changes" in the release notes.
 - **Patch** (`v0.3.1`) for fixes that change nothing callers rely on.
 
-The Go module, the server, the image, and the npm package share the version,
-even when only one of them changed.
+### From 1.0
+
+- **Major** (`v2.0.0`) for any change that can break a caller. That includes:
+  - a removed or renamed Go export, or a changed Go signature,
+  - a removed or renamed export of the TypeScript SDK,
+  - a removed or renamed HTTP endpoint, field, or CLI flag,
+  - a write the server used to accept and now refuses,
+  - a changed default,
+  - storage or config that the new version can no longer read.
+
+  List them under "Breaking changes", each with what to change. Before
+  breaking something, deprecate it in a minor release where you can: keep
+  it working, mark it (`// Deprecated:` in Go, `@deprecated` in
+  TypeScript), and say in the notes what replaces it.
+- **Minor** (`v1.1.0`) for new features that leave every existing caller
+  working: a new endpoint, option, operator, or field that older SDKs can
+  ignore. Changes in behavior that a caller would notice but not break on,
+  such as a new metric, go under "Behavior changes".
+- **Patch** (`v1.0.1`) for fixes that change nothing callers rely on.
+
+When unsure whether a change breaks a caller, treat it as breaking.
+
+#### Cutting 1.0
+
+`v1.0.0` promises that every later 1.x release keeps working for 1.x
+callers. Tag it when the HTTP API, the stored chamber format, the config
+file, and both SDKs' exported APIs are what you're willing to keep. Before
+tagging it, remove whatever is deprecated rather than carry it through 1.x.
+Consider an rc (`v1.0.0-rc.1`) first so users can try it. Nothing in the
+pipeline changes for 1.0.
+
+#### Major versions 2 and up
+
+Each artifact handles a new major version differently:
+
+- **Go module.** Go requires a module at major version 2 or higher to end
+  its path with `/vN`. Before tagging `v2.0.0`, in one PR:
+  - change `go.mod` to `module github.com/steviebps/realm/v2`,
+  - rewrite every import in the repo,
+  - update the paths in the README, the docs, and `go install` commands.
+
+  Without this, `go get` refuses the tag. Users then switch their imports
+  to `.../realm/v2/pkg`. The `v1` path keeps getting `v1.x` tags only if
+  you maintain a release branch for it (below).
+- **npm.** `@steviebps/realm-sdk@2.0.0` is published as `latest`. Callers on
+  `^1` keep getting 1.x, so nothing else is needed.
+- **Image.** Releases from 1.0 also tag the image with the major version
+  (`ghcr.io/steviebps/realm:2`), and `latest` moves to the new major.
+  Deployments that should stay on a major pin `:1`.
+- **Homebrew.** The cask follows the newest release, so `brew upgrade`
+  moves users to the new major. Put the upgrade steps in the release
+  notes.
+
+To ship fixes to an older major after a new one is out, branch from its
+last tag (`release/v1` from `v1.4.2`), cherry-pick the fixes, and tag
+`v1.4.3` on that branch. The release workflow runs on any version tag.
+
+The workflow compares the tag with the repository's other release tags
+(prereleases aside), so an older line's release never takes over what
+belongs to the newest one:
+
+| Published | Newest release | Newest of its major (`v1.4.3` after `v2.0.0`) | Older within its major (`v1.4.3` after `v1.5.0`) |
+|---|---|---|---|
+| GitHub release marked "Latest" | yes | no | no |
+| Homebrew cask | updated | not updated | not updated |
+| Image tags | `1.2.3`, `1.2`, `1`, `latest` | `1.4.3`, `1.4`, `1` | `1.4.3`, `1.4` |
+| npm dist-tag | `latest` | `latest-1` | `backport` |
+
+Users of an older major install it with `npm install @steviebps/realm-sdk@latest-1`,
+or `@^1`.
 
 ## Cut a release
 
@@ -38,7 +111,7 @@ even when only one of them changed.
    ```
 
 3. Watch the `release` workflow. When it finishes, check the GitHub release
-   notes and edit in the behavior changes.
+   notes and edit in the breaking changes (from 1.0) and behavior changes.
 
 ## Prereleases
 
@@ -47,6 +120,7 @@ Tag `v0.3.0-rc.1` (any `-suffix`) to try a release first. A prerelease:
 - is marked as a prerelease on GitHub,
 - does not update the Homebrew cask,
 - gets only its own image tag (`0.3.0-rc.1`): not `0.3` or `latest`,
+- is not marked as the latest release on GitHub,
 - is published to npm under the `next` dist-tag, so `npm install` keeps
   getting the latest release.
 

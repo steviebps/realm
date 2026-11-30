@@ -38,6 +38,9 @@ checksum:
 release:
   # v1.2.3-rc.1 and the like are marked as prereleases
   prerelease: auto
+  # only the newest release is marked latest, not a release of an older
+  # line (REALM_NEWEST, set by the release workflow)
+  make_latest: '{{ eq (index .Env "REALM_NEWEST") "true" }}'
 snapshot:
   version_template: "{{ .Tag }}-next"
 changelog:
@@ -49,8 +52,9 @@ changelog:
 homebrew_casks:
   - name: realm
     description: "Feature flags and configuration with targeting, progressive rollout, and real-time sync"
-    # prereleases do not update the cask
-    skip_upload: auto
+    # only the newest release updates the cask: not a prerelease, nor a
+    # release of an older line (REALM_NEWEST, set by the release workflow)
+    skip_upload: '{{ ne (index .Env "REALM_NEWEST") "true" }}'
     repository:
       owner: steviebps
       name: homebrew-realm
