@@ -333,7 +333,7 @@ func TestSubtreeLoadRejectsNonSubtrees(t *testing.T) {
 	}
 
 	t.Run("a lenient reader", func(t *testing.T) {
-		srv := newSubtreeServer(t, `{"Data":{"next":[1,{"a":null}],"CHAMBERS":[{"path":"prod/tenants","rules":null,"revision":"x","new":1}]},"extra":{"b":[]}}`, nil)
+		srv := newSubtreeServer(t, `{"Data":{"next":[1,{"a":null}],"CHAMBERS":[{"path":"prod/tenants","rules":{},"revision":"x","new":1}]},"extra":{"b":[]}}`, nil)
 		rlm := subtreeRealm(t, srv.URL, nil)
 		if err := rlm.load(context.Background()); err != nil {
 			t.Fatal(err)

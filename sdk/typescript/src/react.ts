@@ -10,6 +10,7 @@ import {
 } from 'react';
 import type { ReactNode } from 'react';
 import { contextKeyOf, readFlag, type BrowserClient, type FlagSource } from './browser.js';
+import { asError } from './transport.js';
 import { copyValue } from './evaluate.js';
 import type { EvaluatedFlags, EvaluationContext, FlagType } from './types.js';
 
@@ -126,7 +127,7 @@ export function RealmProvider({ client, context, children }: RealmProviderProps)
     setApplied({ client, contextKey, error: undefined });
     client.start().catch((e: unknown) => {
       if (!active) return;
-      const error = e instanceof Error ? e : new Error(String(e));
+      const error = asError(e);
       setApplied({ client, contextKey, error });
     });
     return () => {

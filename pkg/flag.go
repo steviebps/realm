@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Flag is a single feature flag: a typed default value plus an ordered list of
@@ -263,9 +264,13 @@ func (f *Flag) ValueFor(flagKey string, ec EvaluationContext) interface{} {
 }
 
 // resolve returns the value of the first targeting rule that applies to ec
-// and the rule's index in Targeting, or the default value and -1.
+// and the rule's index in Targeting, or the default value and -1. Every
+// schedule of the flag is judged at one instant, as in the TypeScript SDK.
 func (f *Flag) resolve(flagKey string, ec EvaluationContext) (interface{}, int) {
 	for i, tr := range f.Targeting {
+		if tr.Schedule != nil && ec.at.IsZero() {
+			ec.at = time.Now()
+		}
 		if tr.Applies(flagKey, ec) {
 			return tr.Value, i
 		}

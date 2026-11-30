@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Backoff, jitter, parseRevision, pollingInterval, RealmError, Transport } from '../src/transport.js';
+import { Backoff, jitter, NotSubtreeError, parseRevision, pollingInterval, RealmError, Transport } from '../src/transport.js';
 import { fakeRealm } from './fake-realm.js';
 
 let cleanup: (() => unknown)[] = [];
@@ -33,18 +33,19 @@ describe('Backoff', () => {
     }
   });
 
-  it('backs off up to five minutes after a refusal or a missing chamber', () => {
+  it('backs off from a minute up to five after a refusal, a missing chamber, or a server without subtrees', () => {
     random(0);
-    for (const status of [401, 403, 404]) {
+    const refusals = [401, 403, 404].map((status) => new RealmError('refused', status));
+    for (const refused of [...refusals, new NotSubtreeError('not a subtree')]) {
       const backoff = new Backoff();
-      const refused = new RealmError('refused', status);
-      const delays = Array.from({ length: 12 }, () => seconds(backoff.next(refused)));
-      expect(delays).toEqual([0.5, 1, 2, 4, 8, 16, 32, 64, 128, 150, 150, 150]);
-      // other failures still wait at most 30 seconds
-      expect(seconds(backoff.next(new RealmError('unavailable', 503)))).toBe(15);
-      // and a success starts over
+      const delays = Array.from({ length: 5 }, () => seconds(backoff.next(refused)));
+      expect(delays).toEqual([30, 60, 120, 150, 150]);
+      // other failures back off on their own step, from a second
+      expect(seconds(backoff.next(new RealmError('unavailable', 503)))).toBe(0.5);
+      // and a success starts both over
+      expect(seconds(backoff.next(refused))).toBe(150);
       backoff.reset();
-      expect(seconds(backoff.next(refused))).toBe(0.5);
+      expect(seconds(backoff.next(refused))).toBe(30);
     }
   });
 
@@ -53,6 +54,8 @@ describe('Backoff', () => {
     expect(new Backoff().next(new RealmError('busy', 503, 5_000))).toBe(5_000);
     expect(new Backoff().next(new RealmError('busy', 503, 5_000), 100)).toBe(5_000);
     expect(new Backoff().next(new Error('down'), 100)).toBe(50);
+    // a refusal's wait is not capped
+    expect(new Backoff().next(new RealmError('refused', 403), 100)).toBe(30_000);
   });
 });
 

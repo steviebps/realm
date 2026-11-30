@@ -56,22 +56,25 @@ export function parseTemplate(template: string): PathTemplate {
 }
 
 /**
- * Returns the path of the chamber template picks for context: the deepest
- * candidate that has (reports holding a view), or undefined when none does.
+ * Returns the view of the chamber template picks for context, and its path:
+ * the deepest candidate that get returns a view for, or undefined when it
+ * returns none. Like the Go SDK's pathTemplate.resolve, it looks each
+ * candidate up once.
  * The candidates are the root and, segment by segment, the path built so
  * far; a placeholder is filled with the attribute of its name, looked up as
  * targeting clauses look it up (context over defaults; `key` is the
  * context's key). Resolution stops at a placeholder whose value is missing
  * or empty, contains `/` or `..`, or is `.`.
  */
-export function resolvePath(
+export function resolve<V>(
   template: PathTemplate,
-  has: (path: string) => boolean,
+  get: (path: string) => V | undefined,
   context: EvaluationContext,
   defaults?: Record<string, string>,
-): string | undefined {
+): { path: string; view: V } | undefined {
   let path = template.root;
-  let found = has(path) ? path : undefined;
+  let view = get(path);
+  let found = view === undefined ? undefined : { path, view };
   for (const segment of template.segments) {
     let part: string;
     if ('literal' in segment) {
@@ -82,7 +85,8 @@ export function resolvePath(
       part = value;
     }
     path += `${part}/`;
-    if (has(path)) found = path;
+    view = get(path);
+    if (view !== undefined) found = { path, view };
   }
   return found;
 }

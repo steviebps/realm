@@ -1,5 +1,5 @@
 {
-  "description": "How an SDK applies the events of a subtree stream (see docs/design/subtree.md) to the views it holds. Each case starts with the views a read delivered ('held': subtree entries, as GET ?subtree=true returns them), opens a stream, applies 'events' in order, and expects 'views': each held path's 'msg' flag value, and its revision when 'revisions' names it. An event's 'data' is sent as written when it is a string (so it may be invalid JSON), and as JSON otherwise. An event an SDK cannot use is skipped (Go logs it or ends the stream; TypeScript reports it and stays open): the cases check only the views. A stream's synced event drops the paths the stream did not send only when the stream is known to have sent the whole subtree: no event's path went unread, and it sent at least the 'chambers' synced counts.",
+  "description": "How an SDK applies the events of a subtree stream (see docs/design/subtree.md) to the views it holds. Each case starts with the views a read delivered ('held': subtree entries, as GET ?subtree=true returns them), opens a stream, applies 'events' in order, and expects 'views': each held path's 'msg' flag value, and its revision when 'revisions' names it. An event's 'data' is sent as written when it is a string (so it may be invalid JSON), and as JSON otherwise. An event an SDK cannot use is skipped and logged or reported; one without a path also ends the stream in both SDKs, as from a server that does not stream subtrees, and is retried after minutes: the cases check only the views. A stream's synced event drops the paths the stream did not send only when the stream is known to have sent the whole subtree: no event's path went unread, and it sent at least the 'chambers' synced counts.",
   "cases": [
     {
       "name": "the first synced replaces the views with the snapshot",
@@ -135,6 +135,16 @@
         {"event": "synced", "data": {"chambers": 1}}
       ],
       "views": {"/r/": "r2"}
+    },
+    {
+      "name": "a view whose rules are null is one that could not be built",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "events": [
+        {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+        {"event": "chamber", "data": {"path": "/r/x/", "rules": null}},
+        {"event": "synced", "data": {"chambers": 2}}
+      ],
+      "views": {"/r/": "r2", "/r/x/": "x"}
     }
   ]
 }

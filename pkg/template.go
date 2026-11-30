@@ -9,8 +9,6 @@ import (
 // pathTemplate is a parsed path template (see WithPathTemplate), such as
 // "/prod/tenants/{tenantId}/{locationId}/".
 type pathTemplate struct {
-	// raw is the template as given.
-	raw string
 	// root is the template's literal prefix up to its first placeholder,
 	// canonical ("/prod/tenants/"): the subtree realm reads and watches.
 	root string
@@ -36,16 +34,12 @@ func parsePathTemplate(s string) (*pathTemplate, error) {
 	if !strings.HasPrefix(s, "/") {
 		return nil, fmt.Errorf("invalid path template %q: it must start with /", s)
 	}
-	t := &pathTemplate{raw: s}
-	inner := strings.TrimSuffix(s[1:], "/")
-	if inner == "" {
-		// "/" or "//": only the first is a template
-		if s != "/" {
-			return nil, fmt.Errorf("invalid path template %q: empty segment", s)
-		}
+	t := &pathTemplate{}
+	if s == "/" {
 		t.root = "/"
 		return t, nil
 	}
+	inner := strings.TrimSuffix(s[1:], "/")
 	root := "/"
 	inLiteralPrefix := true
 	for seg := range strings.SplitSeq(inner, "/") {
