@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { bucket, clauseMatches, evaluateChamber, ruleName, servingRule } from '../src/evaluate.js';
+import { RealmError } from '../src/transport.js';
 import type { Chamber, EvaluationContext, Operator } from '../src/types.js';
 
 // The cases the Go SDK runs too (pkg/conformance_test.go).
@@ -19,6 +20,8 @@ const conformance = JSON.parse(readFileSync(new URL('../../conformance/evaluatio
       rules?: Record<string, string>;
     }[];
   }[];
+  // chambers every SDK refuses to read
+  refused: { name: string; chamber: Chamber }[];
 };
 
 describe('conformance', () => {
@@ -29,6 +32,10 @@ describe('conformance', () => {
   it.each(conformance.semver.map((s) => [s.version, s.op, s.bound, s] as const))('%j %s %j', (_v, _o, _b, s) => {
     const clause = { attribute: 'version', op: s.op, values: [s.bound] };
     expect(clauseMatches(clause, { attributes: { version: s.version } })).toBe(s.match);
+  });
+
+  it.each(conformance.refused.map((r) => [r.name, r] as const))('refuses %s', (_name, r) => {
+    expect(() => evaluateChamber(r.chamber, {})).toThrow(RealmError);
   });
 
   describe.each(conformance.cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {

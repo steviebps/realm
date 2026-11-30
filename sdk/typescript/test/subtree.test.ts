@@ -300,6 +300,32 @@ describe('ServerClient with a path template', () => {
     expect(c.revision(ctx('t-1'))).toBe(2);
   });
 
+  it('does not build a view whose rules hold a flag that cannot be read, keeping the one held', async () => {
+    const bad = (path: string): Entry => ({
+      path,
+      rules: { ...view(path).rules, bad: { type: 'boolean', value: false, targeting: [{ value: true, rollout: { percentage: 150 } }] } },
+    });
+    let chambers: Entry[] = [view('/prod/tenants/'), bad('/prod/tenants/t-1/')];
+    const realm = fakeRealm(() => ({ chambers }));
+    const c = client(realm.fetch);
+    await c.start();
+    // never built: its context falls back to the root
+    expect(c.chamberPath(ctx('t-1'))).toBe('/prod/tenants/');
+
+    chambers = [view('/prod/tenants/'), view('/prod/tenants/t-1/', 2, true)];
+    await vi.waitFor(() => expect(c.bool('beta', ctx('t-1'), false)).toBe(true));
+    chambers = [view('/prod/tenants/'), bad('/prod/tenants/t-1/')];
+    const polls = realm.requests.length;
+    await vi.waitFor(() => expect(realm.requests.length).toBeGreaterThan(polls + 1));
+    expect(c.bool('beta', ctx('t-1'), false)).toBe(true);
+    expect(c.revision(ctx('t-1'))).toBe(2);
+
+    // a root that cannot be read is not built either, and the read still applies
+    chambers = [bad('/prod/tenants/'), view('/prod/tenants/t-2/')];
+    await vi.waitFor(() => expect(c.chamberPath(ctx('t-2'))).toBe('/prod/tenants/t-2/'));
+    expect(c.chamberPath(ctx('t-3'))).toBe('/prod/tenants/');
+  });
+
   it.each([
     ['a chamber', { rules: {} }, true],
     ['an entry without a path', { chambers: [{ path: '/prod/tenants/', rules: {} }, { rules: {} }] }, true],

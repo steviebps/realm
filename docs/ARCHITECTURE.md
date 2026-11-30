@@ -39,6 +39,21 @@ Chamber                        // a namespace: map[flagKey] -> Flag   (json "rul
   **`ChamberEntry`** is the immutable read view the SDK evaluates against; it
   carries the process-wide attributes from `WithAttributes`/`WithVersion`.
 
+Reading a chamber (`json.Unmarshal` into `Chamber`, as the SDKs and the
+server's reads do) refuses one whose flag breaks these types' invariants: a
+value of another type than its flag's, a null value (but a custom flag's
+targeting value), a clause without an attribute or values, a semver clause
+without exactly one valid version, a rollout percentage outside [0, 100], a
+schedule without a bound, out of order, or not RFC 3339 to the millisecond,
+duplicate rule ids, or a removed field. One such flag refuses the whole
+chamber. A flag of an unknown type and a clause with an unknown operator are
+not errors: they are kept as they were read and never served or matched, so
+older SDKs survive newer servers. The TypeScript SDK refuses exactly the same
+chambers (`sdk/typescript/src/validate.ts`); `sdk/conformance/evaluation.json`
+lists them under `refused`, and both SDKs' tests run it. Writes
+(`ParseChamber`) refuse more: unknown fields, types, operators, and
+lifecycles, and constraint violations.
+
 The design rationale is in [design/targeting.md](design/targeting.md).
 
 ### Value resolution
@@ -319,7 +334,8 @@ change (`sharedViewsTTL`). The Go SDK's `subtreeStream` (`pkg/subtree.go`)
 stages the snapshot until the first `synced` and then swaps it in whole;
 after every `synced`, it drops the paths that stream did not send, which is
 how it learns of deletions made while it was disconnected. A view sent with
-an `error` keeps the last good view of its path. Neither SDK
+an `error`, or with rules that cannot be read (see the data model), keeps
+the last good view of its path. Neither SDK
 resumes from `Last-Event-ID` yet.
 
 ## Storage

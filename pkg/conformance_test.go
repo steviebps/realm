@@ -39,6 +39,11 @@ type conformance struct {
 			Rules map[string]string `json:"rules"`
 		} `json:"contexts"`
 	} `json:"cases"`
+	// Refused holds chambers every SDK must refuse to read.
+	Refused []struct {
+		Name    string          `json:"name"`
+		Chamber json.RawMessage `json:"chamber"`
+	} `json:"refused"`
 }
 
 func TestConformance(t *testing.T) {
@@ -68,6 +73,18 @@ func TestConformance(t *testing.T) {
 			ec := EvaluationContext{Attributes: map[string]string{VersionAttribute: tt.Version}}
 			if got := cl.Matches(ec); got != tt.Match {
 				t.Errorf("%q %s %q = %v, want %v", tt.Version, tt.Op, tt.Bound, got, tt.Match)
+			}
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		if len(c.Refused) == 0 {
+			t.Fatal("no refused chambers")
+		}
+		for _, tt := range c.Refused {
+			var ch Chamber
+			if err := json.Unmarshal(tt.Chamber, &ch); err == nil {
+				t.Errorf("%s: read without an error", tt.Name)
 			}
 		}
 	})

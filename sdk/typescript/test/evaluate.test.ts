@@ -1,26 +1,67 @@
 import { describe, expect, it } from 'vitest';
 import { attribute, copyValue, evaluateChamber, normalizeContext } from '../src/evaluate.js';
+import { RealmError } from '../src/transport.js';
 import type { Chamber, EvaluationContext } from '../src/types.js';
+import { checkChamber } from '../src/validate.js';
 
 // as a JavaScript caller might pass it, with values that are not strings
 const loose = (context: Record<string, unknown>) => context as unknown as EvaluationContext;
 
 describe('evaluateChamber', () => {
-  it('leaves out flags of unknown types, and flags too malformed to evaluate', () => {
+  it('leaves out flags of unknown types, and flags written as null', () => {
     const chamber = {
       rules: {
         known: { type: 'string', value: 'served' },
-        future: { type: 'futureType', value: { variant: 2 } },
+        future: { type: 'futureType', value: { variant: 2 }, targeting: 5 },
         untyped: { value: true },
-        targeting: { type: 'boolean', value: false, targeting: 5 },
-        clauses: { type: 'boolean', value: false, targeting: [{ value: true, clauses: { attribute: 'key' } }] },
-        primitive: 'x',
         deleted: null,
       },
     } as unknown as Chamber;
     expect(evaluateChamber(chamber, { key: 'u1' })).toEqual({ known: { type: 'string', value: 'served' } });
   });
+
+  it.each([
+    ['targeting that is not an array', { type: 'boolean', value: false, targeting: 5 }],
+    ['clauses that are not an array', { type: 'boolean', value: false, targeting: [{ value: true, clauses: { attribute: 'key' } }] }],
+    ['a flag that is not an object', 'x'],
+    ['a number too large to read', { type: 'number', value: Infinity }],
+  ])('throws a RealmError naming the flag for %s', (_name, flag) => {
+    const chamber = { rules: { known: { type: 'string', value: 'served' }, bad: flag } } as unknown as Chamber;
+    expect(() => evaluateChamber(chamber, {})).toThrow(new RealmError(`flag "bad": ${checkReason(flag)}`));
+  });
+
+  it('reads schedule times as Go does', () => {
+    const rule = (schedule: unknown) => ({ type: 'boolean', value: false, targeting: [{ value: true, schedule }] });
+    const chamber = {
+      rules: {
+        // time.Parse with time.RFC3339 allows a one-digit hour and a comma
+        loose: rule({ start: '2026-11-04T9:00:00,5Z' }),
+        offset: rule({ start: '2026-11-04T10:00:00+24:00' }),
+        // Go's zero time is no bound
+        open: rule({ start: '2026-11-04T09:00:00Z', end: '0001-01-01T00:00:00Z' }),
+        nullStart: rule({ start: null, end: '2026-11-04T09:00:00Z' }),
+      },
+    } as unknown as Chamber;
+    const at = (iso: string) => {
+      const flags = evaluateChamber(chamber, {}, undefined, Date.parse(iso));
+      return Object.fromEntries(Object.entries(flags).map(([k, f]) => [k, f.value]));
+    };
+    expect(at('2026-11-03T09:59:59.999Z')).toEqual({ loose: false, offset: false, open: false, nullStart: true });
+    expect(at('2026-11-03T10:00:00Z')).toEqual({ loose: false, offset: true, open: false, nullStart: true });
+    expect(at('2026-11-04T09:00:00.499Z')).toEqual({ loose: false, offset: true, open: true, nullStart: false });
+    expect(at('2026-11-04T09:00:00.500Z')).toEqual({ loose: true, offset: true, open: true, nullStart: false });
+  });
 });
+
+// checkReason returns why checkChamber refuses a chamber holding flag.
+function checkReason(flag: unknown): string {
+  try {
+    checkChamber({ rules: { f: flag } } as unknown as Chamber);
+  } catch (e) {
+    return (e as Error).message.replace(/^flag "f": /, '');
+  }
+  return '';
+}
 
 describe('attribute', () => {
   it('reads numbers and booleans as strings, and other values as missing', () => {
