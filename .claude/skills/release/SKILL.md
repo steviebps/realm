@@ -37,11 +37,36 @@ failing, stop and report.
 
 ## 3. Pick the version
 
-Before 1.0 (see "Versions" in `docs/RELEASING.md`):
+Follow "Versions" in `docs/RELEASING.md`. The Go module, server, image, and
+npm package share one version, so a break in any of them is a break for the
+release.
 
-- **Minor** for any new feature **or** anything that can break a caller: a
-  stricter write, a changed default, a removed field, a dropped build mode.
-- **Patch** only for fixes nothing relies on.
+- **Before 1.0:** use **minor** for any new feature **or** anything that can
+  break a caller (a stricter write, a changed default, a removed field, a
+  dropped build mode). Use **patch** only for fixes nothing relies on.
+- **From 1.0:**
+  - **Major** for anything that can break a caller: a removed or renamed Go
+    or TypeScript export, a changed signature, endpoint, field, or CLI
+    flag, a write that is now refused, a changed default, or storage or
+    config the new version can't read.
+  - **Minor** for features every existing caller survives.
+  - **Patch** for fixes.
+  - When unsure, treat the change as breaking.
+
+If a commit would force a major version, stop and tell the user which commit
+and why. Don't tag a major on your own judgment: they may prefer to revert,
+deprecate first, or batch more breaks into it. Also check the following:
+
+- **`v1.0.0`:** confirm with the user that the HTTP API, the stored format,
+  the config, and both SDKs' APIs are what they're willing to keep. Suggest
+  an rc first.
+- **`v2.0.0` or later:** `go.mod` must already read
+  `module github.com/steviebps/realm/vN`, with every import rewritten. If it
+  doesn't, stop: `go get` would refuse the tag. Point the user to "Major
+  versions 2 and up" in `docs/RELEASING.md`.
+- **A tag on an older major's release branch** (such as `release/v1`): it
+  would move npm's `latest`, the image's `latest`, and the Homebrew cask back
+  to that line. Stop and plan that with the user before tagging.
 
 If the user passed a version, use it, but say so if it disagrees with these
 rules.
@@ -74,6 +99,9 @@ Stop the server when you're done.
 Write them to the scratchpad with these sections, in this order, leaving out
 any that are empty:
 
+- `## Breaking changes` (major releases only): each break, and what a
+  caller must change. For `v2.0.0` and later, include the new Go import path
+  and any upgrade steps for stored data or config.
 - `## New`: features, and measured performance gains with their numbers.
 - `## Security`: what leaked or was exposed, to whom, and since when. Include
   what operators should do about it, such as rotating a secret.

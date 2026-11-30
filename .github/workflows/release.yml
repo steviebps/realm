@@ -85,11 +85,13 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository_owner }}/realm
-          # 1.2.3 and 1.2, plus latest for releases; a prerelease gets only
-          # its own tag (1.2.3-rc.1)
+          # 1.2.3, 1.2, and 1 (from 1.0; a "0" tag would mean nothing), plus
+          # latest for releases; a prerelease gets only its own tag
+          # (1.2.3-rc.1)
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ needs.version.outputs.prerelease == 'false' }}
+            type=semver,pattern={{major}},enable=${{ needs.version.outputs.prerelease == 'false' && !startsWith(github.ref_name, 'v0.') }}
       - uses: docker/build-push-action@v7
         with:
           context: .
