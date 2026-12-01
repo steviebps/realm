@@ -2,12 +2,17 @@ package http
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/steviebps/realm/api"
+	"github.com/steviebps/realm/pkg/storage"
 )
 
 const evaluateParent = `{"rules":{"theme":{"type":"string","value":"light"}}}`
@@ -175,6 +180,54 @@ func TestEvaluateCORS(t *testing.T) {
 	}
 	if res := preflight("/v1/chambers/prod/"); res.Header.Get("Access-Control-Allow-Origin") != "" {
 		t.Errorf("chambers preflight allows cross-origin requests: %v", res.Header)
+	}
+}
+
+// TestEvaluateStreamRefusalIsReadableCrossOrigin verifies that a page on
+// another origin whose evaluation stream is refused for want of room can read
+// how long to wait: Retry-After is not a CORS-safelisted response header, so
+// it must be exposed.
+func TestEvaluateStreamRefusalIsReadableCrossOrigin(t *testing.T) {
+	inh, err := storage.NewInheritableStorage(newBigCache(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := NewHandler(context.Background(), HandlerConfig{Storage: inh, MaxStreams: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	putChamber(t, srv.URL, "app/", evaluateParent)
+
+	open := func() *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/evaluate/app/?watch=true", strings.NewReader(`{"key":"u1"}`))
+		req.Header.Set("Origin", "https://app.example.com")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	first := open()
+	defer first.Body.Close()
+	if first.StatusCode != http.StatusOK {
+		t.Fatalf("first stream = %d", first.StatusCode)
+	}
+	second := open()
+	second.Body.Close()
+	if second.StatusCode != http.StatusServiceUnavailable || second.Header.Get("Retry-After") == "" {
+		t.Fatalf("stream beyond the cap = %d %v, want 503 with Retry-After", second.StatusCode, second.Header)
+	}
+	exposed := map[string]bool{}
+	for _, name := range strings.Split(second.Header.Get("Access-Control-Expose-Headers"), ",") {
+		exposed[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
+	}
+	for _, name := range []string{"Retry-After", api.RevisionHeader} {
+		if !exposed[http.CanonicalHeaderKey(name)] {
+			t.Errorf("Access-Control-Expose-Headers = %q, want it to include %s", second.Header.Get("Access-Control-Expose-Headers"), name)
+		}
 	}
 }
 

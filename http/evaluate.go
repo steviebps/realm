@@ -170,8 +170,9 @@ func withCORS(prefix string, h http.Handler) http.Handler {
 			return
 		}
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		// let pages read the revision of their evaluation
-		w.Header().Set("Access-Control-Expose-Headers", api.RevisionHeader)
+		// let pages read the revision of their evaluation, and how long a
+		// refused stream (503) asks them to wait before retrying
+		w.Header().Set("Access-Control-Expose-Headers", api.RevisionHeader+", Retry-After")
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 			w.Header().Set("Access-Control-Allow-Methods", "POST")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")

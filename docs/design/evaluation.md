@@ -80,7 +80,10 @@ they send no CORS headers, so a page on another origin cannot read them.
 
 Responses under `/v1/evaluate/` carry CORS headers so pages on any origin can
 call them with a bearer token: `Access-Control-Allow-Origin: *`, allowing the
-`Authorization` and `Content-Type` headers and the `POST` method. Credentials
+`Authorization` and `Content-Type` headers and the `POST` method, and exposing
+`X-Realm-Revision` and `Retry-After` (sent with the `503` that refuses a
+stream when the server has no room for it), which browsers otherwise hide from
+pages on other origins. Credentials
 (cookies) are never allowed cross-origin, so a signed-in session cannot be
 used from another site. Preflight `OPTIONS` requests need no credentials. No
 other route sends CORS headers.
