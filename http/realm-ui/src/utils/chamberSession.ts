@@ -86,8 +86,8 @@ export const confirm = async (proposal: Proposal, io: SessionIO): Promise<Confir
   const theirs = changedFlags(proposal.base.own, fresh.own);
   const overwrites = theirs.filter(
     (name) =>
-      sameDefinition(after.rules[name], proposal.after.rules[name]) &&
-      !sameDefinition(after.rules[name], fresh.own?.rules[name])
+      sameDefinition(get(after.rules, name), get(proposal.after.rules, name)) &&
+      !sameDefinition(get(after.rules, name), get(fresh.own?.rules, name))
   );
   return {
     saved: false,
@@ -111,7 +111,7 @@ export const changedFlags = (a: Chamber | null, b: Chamber | null): string[] => 
   const ra = a?.rules ?? {};
   const rb = b?.rules ?? {};
   return [...new Set([...Object.keys(ra), ...Object.keys(rb)])]
-    .filter((name) => !sameDefinition(ra[name], rb[name]))
+    .filter((name) => !sameDefinition(get(ra, name), get(rb, name)))
     .sort();
 };
 
@@ -131,7 +131,7 @@ export type AddCheck = {
 /** Checks adding the flag typed as typed to own, given where its flags come from (prov). */
 export const checkAdd = (own: Chamber, prov: Provenance | null, typed: string): AddCheck => {
   const name = typed.trim();
-  const exists = name in own.rules;
+  const exists = get(own.rules, name) !== undefined;
   const inherited = exists ? undefined : get(prov?.inherited, name);
   const sealedBy = exists ? undefined : get(prov?.sealedBy, name);
   return { name, inherited, sealedBy, exists, allowed: name !== '' && !exists && sealedBy === undefined };
@@ -171,10 +171,18 @@ export const rowActions = (own: Chamber, prov: Provenance | null, name: string):
   };
 };
 
+/**
+ * Stores flag as c's own flag name. Assigning would set the prototype of c.rules for a flag named "__proto__",
+ * which saving would then leave out.
+ */
+const setFlag = (c: Chamber, name: string, flag: Flag) => {
+  Object.defineProperty(c.rules, name, { value: flag, enumerable: true, writable: true, configurable: true });
+};
+
 /** Changes that are re-applied to the latest chamber after a conflict, which may have changed the flag. */
 export const changes = {
   put: (name: string, flag: Flag) => (c: Chamber) => {
-    c.rules[name] = flag;
+    setFlag(c, name, flag);
     return c;
   },
   remove: (name: string) => (c: Chamber) => {
@@ -183,7 +191,8 @@ export const changes = {
   },
   /** Pauses (or resumes) targeting, if the flag is still there. */
   pause: (name: string, paused: boolean) => (c: Chamber) => {
-    if (c.rules[name]) c.rules[name] = withTargetingPaused(c.rules[name], paused);
+    const flag = get(c.rules, name);
+    if (flag) setFlag(c, name, withTargetingPaused(flag, paused));
     return c;
   },
   replace: (chamber: Chamber) => () => structuredClone(chamber),

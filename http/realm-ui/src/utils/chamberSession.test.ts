@@ -155,6 +155,24 @@ void test('checkAdd refuses empty, existing, and sealed names', () => {
   assert.equal(checkAdd(own, p, 'up').allowed, true);
 });
 
+void test('flags named like Object.prototype members are looked up as the chamber holds them', () => {
+  const empty: Chamber = { rules: {} };
+  for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+    assert.deepEqual(checkAdd(empty, prov({}), name), {
+      name,
+      inherited: undefined,
+      sealedBy: undefined,
+      exists: false,
+      allowed: true,
+    });
+    // pausing a flag someone else removed leaves the chamber as it is
+    assert.deepEqual(changes.pause(name, true)({ rules: {} }), { rules: {} });
+    // adding one stores it as the chamber's own flag, which saving writes
+    const added = changes.put(name, on(true))({ rules: {} });
+    assert.equal(JSON.stringify(added), JSON.stringify({ rules: { [name]: on(true) } }));
+  }
+});
+
 void test('overrideSeed keeps type, value, and targeting, and leaves the rest with the parent', () => {
   const parent: Flag = {
     type: 'number',
