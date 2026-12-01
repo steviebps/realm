@@ -20,6 +20,17 @@ void test('diffChambers shows a change of type', () => {
   ]);
 });
 
+void test('diffChambers adds and removes flags named like Object.prototype members', () => {
+  const flag = { type: 'boolean', value: true } as const;
+  for (const name of ['constructor', 'toString', 'valueOf']) {
+    const [added] = diffChambers(chamber({}), chamber({ [name]: flag }), {});
+    assert.equal(added?.flag, name);
+    assert.equal(added?.kind, 'added');
+    const [removed] = diffChambers(chamber({ [name]: flag }), chamber({}), {});
+    assert.equal(removed?.kind, 'removed');
+  }
+});
+
 void test('diffChambers shows a change of a rule id or description', () => {
   const before = chamber({ on: { type: 'boolean', value: false, targeting: [{ id: 'a', value: true }] } });
   const renamed = chamber({ on: { type: 'boolean', value: false, targeting: [{ id: 'b', value: true }] } });
