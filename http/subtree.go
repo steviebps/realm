@@ -346,7 +346,9 @@ func (s *subtreeStream) resync(ctx context.Context) error {
 // update sends the views that pending changes affect and that differ from
 // what the client holds, and deleted for the paths that no longer hold a
 // chamber, flushing them together. After a failed read the changes stay
-// pending.
+// pending. A new chamber that takes the subtree past its limit returns an
+// error wrapping storage.ErrSubtreeTooLarge, which ends the stream: the
+// client reconnects, and is refused as ListTree would.
 func (s *subtreeStream) update(ctx context.Context) error {
 	if s.resyncDue {
 		return s.resync(ctx)
@@ -354,6 +356,9 @@ func (s *subtreeStream) update(ctx context.Context) error {
 	if !s.pendingAll && len(s.pending) == 0 {
 		return nil
 	}
+	// tree holds the paths below the root that the held views lead to,
+	// built when the first new chamber is held, and again after a deletion
+	var tree map[string]struct{}
 	sent := false
 	flush := func() error {
 		if sent && !s.conn.flush() {
@@ -377,6 +382,7 @@ func (s *subtreeStream) update(ctx context.Context) error {
 				continue
 			}
 			delete(s.held, p)
+			tree = nil
 			data, _ := json.Marshal(subtreeEvent{Path: p})
 			if !s.conn.buffer(eventText("deleted", 0, data)) {
 				return errStreamGone
@@ -385,6 +391,18 @@ func (s *subtreeStream) update(ctx context.Context) error {
 		case held && h.sum == sum:
 			// unchanged, or failing as it did
 		default:
+			if !held && s.limit > 0 {
+				if tree == nil {
+					tree = s.heldTree()
+				}
+				addTreePaths(tree, s.root, p)
+				if len(tree) > s.limit {
+					if err := flush(); err != nil {
+						return err
+					}
+					return fmt.Errorf("%w: %s has more than %d chambers below it", storage.ErrSubtreeTooLarge, s.root, s.limit)
+				}
+			}
 			// a view that cannot be built is sent with its error: the
 			// client keeps the last view it received
 			if !s.conn.buffer(eventText("chamber", v.id, data)) {
@@ -397,6 +415,27 @@ func (s *subtreeStream) update(ctx context.Context) error {
 	clear(s.pending)
 	s.pendingAll = false
 	return flush()
+}
+
+// heldTree returns the paths below the root that the held views lead to:
+// each held path below the root and each path between the root and it, the
+// paths storage.ListTree counts toward a subtree's limit.
+func (s *subtreeStream) heldTree() map[string]struct{} {
+	tree := make(map[string]struct{}, len(s.held))
+	for h := range s.held {
+		addTreePaths(tree, s.root, h)
+	}
+	return tree
+}
+
+// addTreePaths adds to tree p, when it lies below root, and each path
+// between root and p.
+func addTreePaths(tree map[string]struct{}, root, p string) {
+	for i := len(root); i < len(p); i++ {
+		if p[i] == '/' {
+			tree[p[:i+1]] = struct{}{}
+		}
+	}
 }
 
 // affected returns the paths whose views the pending changes may have

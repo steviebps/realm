@@ -2,7 +2,7 @@
 import type { Catalog, Chamber, Clause, Flag, FlagValue, Operator, Schedule, TargetingRule } from '../models/response';
 import { jsonEqual, summarizeConstraints } from './constraints.ts';
 import { rulesOf, targetingPaused } from './flags.ts';
-import type { NullFlag } from './provenance.ts';
+import { get, type NullFlag } from './provenance.ts';
 import { formatTime } from './schedule.ts';
 
 export const OPERATOR_LABELS: Record<Operator, string> = {
@@ -125,8 +125,8 @@ export const diffChambers = (
   const changes: FlagChange[] = [];
 
   for (const name of names) {
-    const was = a[name];
-    const now = b[name];
+    const was = get(a, name);
+    const now = get(b, name);
     const nulled = nulls.get(name);
     if (!was && !now && nulled) {
       changes.push({ flag: name, kind: 'removed', lines: nullRemoved(nulled, catalog) });

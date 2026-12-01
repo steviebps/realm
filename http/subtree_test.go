@@ -737,6 +737,70 @@ func TestSubtreeStreamResync(t *testing.T) {
 	expectEvents(t, events, "chamber /prod/tenants/t-2/={beta:false limit:500 theme:classic}")
 }
 
+// TestSubtreeStreamLimit verifies that a watched subtree that grows past
+// MaxSubtreeChambers ends its stream, counting the paths that only lead to
+// chambers as ListTree does, and that the reconnect is refused with 413.
+func TestSubtreeStreamLimit(t *testing.T) {
+	tests := []struct {
+		name string
+		// puts are the chambers created below /r/ after the stream opens,
+		// one at a time
+		puts []string
+		// events are the events sent before the stream ends
+		events []string
+	}{
+		{
+			name:   "new chambers",
+			puts:   []string{"r/b", "r/c", "r/d", "r/e"},
+			events: []string{"chamber /r/b/={}"},
+		},
+		{
+			name:   "a chamber whose parent holds none",
+			puts:   []string{"r/x/y"},
+			events: nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := subtreeTestServer(t, newBigCache(t), func(c *HandlerConfig) { c.MaxSubtreeChambers = 2 })
+			putChamber(t, base, "r/a", `{"rules":{}}`)
+			url := base + "/v1/chambers/r/?subtree=true&watch=true"
+			events := openSubtreeStream(t, url, "")
+			if got := untilSynced(t, events); len(got) != 2 {
+				t.Fatalf("snapshot = %q", got)
+			}
+
+			for _, p := range tt.puts {
+				putChamber(t, base, p, `{"rules":{}}`)
+				// let each change be sent before the next
+				time.Sleep(50 * time.Millisecond)
+			}
+			var got []string
+			timeout := time.After(5 * time.Second)
+		read:
+			for {
+				select {
+				case ev, ok := <-events:
+					if !ok {
+						break read
+					}
+					got = append(got, ev.String())
+				case <-timeout:
+					t.Fatalf("the stream is still open after %q", got)
+				}
+			}
+			if !slices.Equal(got, tt.events) {
+				t.Errorf("events =\n  %q\nwant\n  %q", got, tt.events)
+			}
+
+			resp, _, body := getSubtree(t, url, "")
+			if resp.StatusCode != http.StatusRequestEntityTooLarge {
+				t.Errorf("reconnect: %d %s, want 413", resp.StatusCode, body)
+			}
+		})
+	}
+}
+
 // TestSubtreeStreamLeavesSingleStreamsAlone verifies that single-chamber
 // streams still hear only of changes at or above their chamber.
 func TestSubtreeStreamLeavesSingleStreamsAlone(t *testing.T) {
