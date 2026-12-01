@@ -311,7 +311,7 @@ export const ChamberView = ({ path }: { path: string }) => {
                   className="[&_input]:font-mono"
                   placeholder="checkout.newFlow"
                   value={newName}
-                  color={typed in own.rules || typedSealedBy !== undefined ? 'failure' : undefined}
+                  color={adding.exists || typedSealedBy !== undefined ? 'failure' : undefined}
                   aria-describedby={typedInherited || typedSealedBy !== undefined ? 'new-flag-hint' : undefined}
                   onChange={(e) => setNewName(e.target.value)}
                 />
