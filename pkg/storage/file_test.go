@@ -33,6 +33,8 @@ func TestValidateFileKey(t *testing.T) {
 		{"/v1.2/.well-known/", true},
 		{"/" + long(maxNameBytes) + "/", true},
 		{"/a/" + long(maxNameBytes-len("_"+fileEntryKey)), true}, // without a trailing slash, the file is "_<last>entry.json"
+		{"/entry.json/", true},
+		{"/a/_entry.json.bak/", true},
 
 		{"/a/../b/", false},
 		{"/_realm\\keys/", false},
@@ -47,6 +49,10 @@ func TestValidateFileKey(t *testing.T) {
 		{"/a /", false},
 		{"/.realm-lock/", false},
 		{"/a/.realm-tmp-1/", false},
+		{"/_entry.json/", false},
+		{"/a/_entry.json/", false},
+		{"/a/_entry.json/b/", false},
+		{"/a/_Entry.JSON/", false},
 		{"/" + long(maxNameBytes+1) + "/", false},
 		{"/a/" + long(maxNameBytes-len("_"+fileEntryKey)+1), false},
 		{tooDeep, false},
@@ -92,6 +98,49 @@ func TestFileRefusesInvalidKeys(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(root); err != nil || len(entries) > 0 {
 		t.Errorf("refused keys touched the store: %v, %v", entries, err)
+	}
+}
+
+// TestFileRefusesEntryFileSegment checks that a key with a segment named like
+// the file each chamber is stored in is refused, and does not shadow the
+// chambers stored beside it: "/a/_entry.json/" would otherwise make a
+// directory where "/a/" keeps its entry, and every read of "/a/" (or of the
+// subtree it heads) would fail.
+func TestFileRefusesEntryFileSegment(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewFileStorage(map[string]string{"path": t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"/", "/a/b/"} {
+		if err := s.Put(ctx, StorageEntry{Key: key, Value: json.RawMessage(`{}`)}); err != nil {
+			t.Fatalf("Put(%q) = %v", key, err)
+		}
+	}
+
+	for _, key := range []string{"/a/_entry.json/", "/_entry.json/", "/a/_ENTRY.json/x/"} {
+		if err := s.Put(ctx, StorageEntry{Key: key, Value: json.RawMessage(`{}`)}); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("Put(%q) = %v, want an error wrapping ErrInvalidPath", key, err)
+		}
+	}
+
+	if _, err := s.Get(ctx, "/a/b/"); err != nil {
+		t.Errorf(`Get("/a/b/") = %v`, err)
+	}
+	if err := s.Put(ctx, StorageEntry{Key: "/a/", Value: json.RawMessage(`{}`)}); err != nil {
+		t.Errorf(`Put("/a/") = %v`, err)
+	}
+	paths, err := ListTree(ctx, s, "/", 100)
+	if err != nil {
+		t.Fatalf(`ListTree("/") = %v`, err)
+	}
+	if want := []string{"/", "/a/", "/a/b/"}; !slices.Equal(paths, want) {
+		t.Errorf(`ListTree("/") = %q, want %q`, paths, want)
+	}
+	for _, err := range ReadTree(ctx, s, paths) {
+		if err != nil {
+			t.Errorf(`ReadTree("/") = %v`, err)
+		}
 	}
 }
 
