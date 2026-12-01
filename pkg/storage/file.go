@@ -90,6 +90,12 @@ func (f *FileStorage) ValidateKey(key string) error {
 //     the same wherever it is opened, including on NTFS or SMB volumes;
 //   - one of its segments begins with internalPrefix, which names the
 //     backend's own files;
+//   - one of its segments is "_" + fileEntryKey, in any case: the name of
+//     the file each key's entry is stored in, so the key would need a
+//     directory where the key above it keeps its entry ("/a/_entry.json/"
+//     where "/a/" does), and one of the two could not be read or written.
+//     Case is ignored because the file systems macOS and Windows use by
+//     default ignore it;
 //   - a file or directory name it maps to is longer than maxNameBytes, or its
 //     path (or that of the temporary file written beside it) is longer than
 //     the platform accepts (see maxPathBytes).
@@ -109,6 +115,9 @@ func validateFileKey(root, key string) error {
 		}
 		if strings.HasPrefix(seg, internalPrefix) {
 			return fmt.Errorf("%w: segment %q of %q begins with %q, which file storage keeps for its own files", ErrInvalidPath, seg, key, internalPrefix)
+		}
+		if strings.EqualFold(seg, "_"+fileEntryKey) {
+			return fmt.Errorf("%w: segment %q of %q is the name file storage gives the file of each entry", ErrInvalidPath, seg, key)
 		}
 	}
 
