@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
 	"slices"
 	"strings"
 
@@ -16,11 +15,15 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/api/iterator"
+	"google.golang.org/api/option"
 )
 
+// GCSStorage stores entries as objects in a Google Cloud Storage bucket,
+// using the same object layout as S3Storage (see bucketLayout).
 type GCSStorage struct {
+	bucketLayout
 	client *gcs.Client
-	bucket string
+	bucket *gcs.BucketHandle
 	tracer trace.Tracer
 }
 
@@ -28,25 +31,37 @@ var (
 	_ Storage = (*GCSStorage)(nil)
 )
 
-// objectEntryKey names the object holding the entry at a logical path in
-// bucket-backed stores (GCS, S3), which share one object layout.
-const objectEntryKey string = "entry"
-
+// NewGCSStorage creates Google Cloud Storage-backed storage. Options:
+//
+//	bucket    (required) bucket name
+//	prefix    optional key prefix so several realms can share a bucket
+//	endpoint  optional custom endpoint, such as a regional or Private Service
+//	          Connect endpoint ("https://storage.us-east1.rep.googleapis.com/storage/v1/")
+//
+// Credentials come from the standard Google chain (Application Default
+// Credentials: GOOGLE_APPLICATION_CREDENTIALS, gcloud, workload identity on
+// Kubernetes, the metadata server). To use an emulator such as
+// fake-gcs-server, set STORAGE_EMULATOR_HOST rather than endpoint: the client
+// then sends no credentials.
 func NewGCSStorage(conf map[string]string) (Storage, error) {
 	if conf["bucket"] == "" {
 		return nil, fmt.Errorf("'bucket' must be set")
 	}
 
-	ctx := context.Background()
-	client, err := gcs.NewClient(ctx)
+	var opts []option.ClientOption
+	if endpoint := conf["endpoint"]; endpoint != "" {
+		opts = append(opts, option.WithEndpoint(endpoint))
+	}
+	client, err := gcs.NewClient(context.Background(), opts...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("could not create the GCS client: %w", err)
 	}
 
 	return &GCSStorage{
-		client: client,
-		bucket: conf["bucket"],
-		tracer: otel.Tracer("github.com/steviebps/realm"),
+		bucketLayout: newBucketLayout(conf["prefix"]),
+		client:       client,
+		bucket:       client.Bucket(conf["bucket"]),
+		tracer:       otel.Tracer("github.com/steviebps/realm"),
 	}, nil
 }
 
@@ -62,7 +77,7 @@ func (s *GCSStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry
 		return nil, err
 	}
 
-	r, err := s.client.Bucket(s.bucket).Object(objectKeyFor(logicalPath)).NewReader(ctx)
+	r, err := s.bucket.Object(s.objectKey(logicalPath)).NewReader(ctx)
 	if err != nil {
 		recordError(span, err)
 		return nil, gcsError(logicalPath, err)
@@ -75,17 +90,10 @@ func (s *GCSStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry
 		return nil, err
 	}
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return nil, ctx.Err()
-	default:
-	}
-
 	return &StorageEntry{Key: logicalPath, Value: value}, nil
 }
 
-func (s *GCSStorage) Put(ctx context.Context, e StorageEntry) (retErr error) {
+func (s *GCSStorage) Put(ctx context.Context, e StorageEntry) error {
 	ctx, span := s.tracer.Start(ctx, "GCSStorage Put", trace.WithAttributes(attribute.String("realm.gcs.entry.key", e.Key)))
 	defer span.End()
 
@@ -97,17 +105,20 @@ func (s *GCSStorage) Put(ctx context.Context, e StorageEntry) (retErr error) {
 		return err
 	}
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return ctx.Err()
-	default:
-	}
+	// Cancelling the writer's context is how an upload is abandoned: it ends
+	// the upload if Write fails before Close.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-	w := s.client.Bucket(s.bucket).Object(objectKeyFor(e.Key)).NewWriter(ctx)
+	w := s.bucket.Object(s.objectKey(e.Key)).NewWriter(ctx)
 	md5Array := md5.Sum(e.Value)
 	w.MD5 = md5Array[:]
 	w.ContentType = "application/json"
+	// Entries are small: upload each in one request, without the 16 MiB
+	// buffer a Writer otherwise allocates to resume chunked uploads. That
+	// buffer also serves retries, which writes without preconditions never
+	// get.
+	w.ChunkSize = 0
 
 	if _, err := w.Write(e.Value); err != nil {
 		recordError(span, err)
@@ -134,14 +145,7 @@ func (s *GCSStorage) Delete(ctx context.Context, logicalPath string) error {
 		return err
 	}
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return ctx.Err()
-	default:
-	}
-
-	err := s.client.Bucket(s.bucket).Object(objectKeyFor(logicalPath)).Delete(ctx)
+	err := s.bucket.Object(s.objectKey(logicalPath)).Delete(ctx)
 	if err != nil {
 		recordError(span, err)
 		if err = gcsError(logicalPath, err); isNotFoundErr(err) {
@@ -175,45 +179,34 @@ func (s *GCSStorage) List(ctx context.Context, prefix string) ([]string, error) 
 		return nil, err
 	}
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return nil, ctx.Err()
-	default:
+	listPrefix := s.listPrefix(prefix)
+	query := &gcs.Query{Prefix: listPrefix, Delimiter: "/"}
+	// Only names are needed, so the listing fetches nothing else.
+	if err := query.SetAttrSelection([]string{"Name"}); err != nil {
+		recordError(span, err)
+		return nil, err
 	}
-
-	cleanPrefix := strings.TrimPrefix(prefix, "/")
-	iter := s.client.Bucket(s.bucket).Objects(ctx, &gcs.Query{
-		Prefix:    cleanPrefix,
-		Delimiter: "/",
-		Versions:  false,
-	})
+	iter := s.bucket.Objects(ctx, query)
 
 	keys := make([]string, 0)
-
 	for {
-		objAttrs, err := iter.Next()
-		if err == iterator.Done {
+		attrs, err := iter.Next()
+		if errors.Is(err, iterator.Done) {
 			break
 		}
 		if err != nil {
 			recordError(span, err)
-			return nil, fmt.Errorf("failed to read object: %w", err)
+			return nil, fmt.Errorf("failed to list objects: %w", err)
 		}
 
-		var path string
-		if objAttrs.Prefix != "" {
+		switch {
+		case attrs.Prefix != "":
 			// "subdirectory"
-			path = strings.TrimPrefix(objAttrs.Prefix, cleanPrefix)
-		} else if strings.HasSuffix(objAttrs.Name, "_"+objectEntryKey) {
+			keys = append(keys, strings.TrimPrefix(attrs.Prefix, listPrefix))
+		case attrs.Name == entryIn(listPrefix):
 			// file
-			path = "."
+			keys = append(keys, ".")
 		}
-
-		if path != "" {
-			keys = append(keys, path)
-		}
-
 	}
 
 	slices.Sort(keys)
@@ -223,10 +216,4 @@ func (s *GCSStorage) List(ctx context.Context, prefix string) ([]string, error) 
 
 func (s *GCSStorage) Close(ctx context.Context) error {
 	return s.client.Close()
-}
-
-// objectKeyFor maps a logical path such as "/a/b/" to its object key "a/b/_entry".
-func objectKeyFor(logicalPath string) string {
-	k := logicalPath + objectEntryKey
-	return path.Join(strings.TrimPrefix(path.Dir(k), "/"), "_"+path.Base(k))
 }

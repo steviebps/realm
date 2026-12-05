@@ -21,11 +21,11 @@ import (
 )
 
 // S3Storage stores entries as objects in an Amazon S3 (or S3-compatible)
-// bucket, using the same object layout as GCSStorage.
+// bucket, using the same object layout as GCSStorage (see bucketLayout).
 type S3Storage struct {
+	bucketLayout
 	client *s3.Client
 	bucket string
-	prefix string
 	tracer trace.Tracer
 }
 
@@ -72,10 +72,10 @@ func NewS3Storage(conf map[string]string) (Storage, error) {
 	})
 
 	return &S3Storage{
-		client: client,
-		bucket: conf["bucket"],
-		prefix: strings.Trim(conf["prefix"], "/"),
-		tracer: otel.Tracer("github.com/steviebps/realm"),
+		bucketLayout: newBucketLayout(conf["prefix"]),
+		client:       client,
+		bucket:       conf["bucket"],
+		tracer:       otel.Tracer("github.com/steviebps/realm"),
 	}, nil
 }
 
@@ -184,10 +184,7 @@ func (s *S3Storage) List(ctx context.Context, prefix string) ([]string, error) {
 		return nil, err
 	}
 
-	listPrefix := s.withPrefix(strings.TrimPrefix(prefix, "/"))
-	if listPrefix != "" && !strings.HasSuffix(listPrefix, "/") {
-		listPrefix += "/"
-	}
+	listPrefix := s.listPrefix(prefix)
 
 	keys := make([]string, 0)
 	paginator := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
@@ -206,7 +203,7 @@ func (s *S3Storage) List(ctx context.Context, prefix string) ([]string, error) {
 			keys = append(keys, strings.TrimPrefix(aws.ToString(cp.Prefix), listPrefix))
 		}
 		for _, obj := range page.Contents {
-			if strings.HasSuffix(aws.ToString(obj.Key), "_"+objectEntryKey) {
+			if aws.ToString(obj.Key) == entryIn(listPrefix) {
 				// file
 				keys = append(keys, ".")
 			}
@@ -220,18 +217,4 @@ func (s *S3Storage) List(ctx context.Context, prefix string) ([]string, error) {
 
 func (s *S3Storage) Close(ctx context.Context) error {
 	return nil
-}
-
-// objectKey returns the object key for a logical path under the configured
-// prefix, using the layout shared with GCSStorage (see objectKeyFor).
-func (s *S3Storage) objectKey(logicalPath string) string {
-	return s.withPrefix(objectKeyFor(logicalPath))
-}
-
-// withPrefix places a relative object key under the configured prefix.
-func (s *S3Storage) withPrefix(key string) string {
-	if s.prefix == "" {
-		return key
-	}
-	return s.prefix + "/" + key
 }
