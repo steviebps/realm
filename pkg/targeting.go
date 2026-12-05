@@ -253,8 +253,14 @@ type Schedule struct {
 
 type scheduleAlias Schedule
 
-// UnmarshalJSON ensures the schedule has a bound, ends after it starts, and
-// uses no more than millisecond precision, which every SDK can represent.
+// maxZoneOffset bounds a schedule time's time zone offset, in seconds: RFC
+// 3339 writes it in two-digit hours, so time.Time cannot marshal an offset
+// of 24 hours or more, though time.Parse reads one (up to +24:60).
+const maxZoneOffset = 24*60*60 - 1
+
+// UnmarshalJSON ensures the schedule has a bound, ends after it starts, uses
+// no more than millisecond precision, which every SDK can represent, and has
+// time zone offsets under 24 hours, which realm can write back.
 func (s *Schedule) UnmarshalJSON(b []byte) error {
 	var alias scheduleAlias
 	if err := json.Unmarshal(b, &alias); err != nil {
@@ -270,6 +276,9 @@ func (s *Schedule) UnmarshalJSON(b []byte) error {
 	for _, t := range []time.Time{s.Start, s.End} {
 		if t.Nanosecond()%int(time.Millisecond) != 0 {
 			return fmt.Errorf("schedule time %s is more precise than a millisecond", t.Format(time.RFC3339Nano))
+		}
+		if _, offset := t.Zone(); offset < -maxZoneOffset || offset > maxZoneOffset {
+			return fmt.Errorf("schedule time %s has a time zone offset of 24 hours or more", t.Format(time.RFC3339Nano))
 		}
 	}
 	return nil

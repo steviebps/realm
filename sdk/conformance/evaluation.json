@@ -1991,6 +1991,75 @@
       }
     },
     {
+      "name": "a schedule bound with a time zone offset of 24 hours",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "start": "2026-11-04T14:00:00+24:00"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a schedule bound with a time zone offset of -24 hours",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "start": "2026-11-04T14:00:00-24:00"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a schedule bound with a time zone offset of 23:60, which is 24 hours",
+      "chamber": {
+        "rules": {
+          "ok": {
+            "type": "boolean",
+            "value": true
+          },
+          "bad": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "start": "2026-11-04T14:00:00+23:60"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "a schedule bound more precise than a millisecond",
       "chamber": {
         "rules": {

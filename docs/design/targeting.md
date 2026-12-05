@@ -196,7 +196,9 @@ afternoon:
   of instants on every host; the offset is kept as written. Either bound may
   be omitted for an open-ended window ("on from 2pm", "until Friday"), but not
   both. `end` must be after `start`, and bounds are limited to millisecond
-  precision so every SDK compares them exactly.
+  precision so every SDK compares them exactly, and to offsets under 24
+  hours, which RFC 3339 writes in two digits (Go's `time.Parse` reads up to
+  `+24:60`, but realm could not write such a bound back).
 - SDKs that evaluate locally (Go, the TypeScript `ServerClient`) compare
   against their own clock on every evaluation, so the value changes on time
   without a refresh; hosts switch over as closely as their clocks agree.

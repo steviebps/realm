@@ -363,8 +363,10 @@ func TestWireSchemaTime(t *testing.T) {
 		{"2026-01-02T3:04:05Z", false},
 		{"2026-01-02T03:04:05.1230Z", false},
 		{"2026-01-02T03:04:05,5Z", false},
-		{"2026-01-02T03:04:05+24:00", false},
 		// and Go refuses these
+		{"2026-01-02T03:04:05+24:00", false},
+		{"2026-01-02T03:04:05-24:00", false},
+		{"2026-01-02T03:04:05+23:60", false},
 		{"2026-01-02T03:04:05.0001Z", false},
 		{"2026-01-02T03:04:05", false},
 		{"2026-01-02", false},
@@ -387,14 +389,10 @@ func TestWireSchemaTime(t *testing.T) {
 			if err != nil {
 				return
 			}
-			// what realm writes, the schema allows
+			// what realm reads, it can write, and the schema allows what it writes
 			out, err := json.Marshal(s)
 			if err != nil {
-				if tt.schema {
-					t.Fatal(err)
-				}
-				// realm reads it, but cannot write it (an offset of 24 hours)
-				return
+				t.Fatal(err)
 			}
 			var written struct{ Start string }
 			if err := json.Unmarshal(out, &written); err != nil {

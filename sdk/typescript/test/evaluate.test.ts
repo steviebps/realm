@@ -36,7 +36,8 @@ describe('evaluateChamber', () => {
       rules: {
         // time.Parse with time.RFC3339 allows a one-digit hour and a comma
         loose: rule({ start: '2026-11-04T9:00:00,5Z' }),
-        offset: rule({ start: '2026-11-04T10:00:00+24:00' }),
+        // the widest offset realm can write
+        offset: rule({ start: '2026-11-04T09:59:00+23:59' }),
         // Go's zero time is no bound
         open: rule({ start: '2026-11-04T09:00:00Z', end: '0001-01-01T00:00:00Z' }),
         nullStart: rule({ start: null, end: '2026-11-04T09:00:00Z' }),
@@ -50,6 +51,13 @@ describe('evaluateChamber', () => {
     expect(at('2026-11-03T10:00:00Z')).toEqual({ loose: false, offset: true, open: false, nullStart: true });
     expect(at('2026-11-04T09:00:00.499Z')).toEqual({ loose: false, offset: true, open: true, nullStart: false });
     expect(at('2026-11-04T09:00:00.500Z')).toEqual({ loose: true, offset: true, open: true, nullStart: false });
+
+    // time.Parse reads offsets up to 24:60, but Go cannot write one of 24 hours or more, so refuses it
+    for (const start of ['2026-11-04T10:00:00+24:00', '2026-11-04T10:00:00-24:00', '2026-11-04T10:00:00+23:60']) {
+      expect(checkReason(rule({ start }))).toBe(
+        `targeting rule #1: schedule time ${JSON.stringify(start)} has a time zone offset of 24 hours or more`,
+      );
+    }
   });
 });
 

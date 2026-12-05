@@ -44,9 +44,10 @@ server's reads do) refuses one whose flag breaks these types' invariants: a
 value of another type than its flag's, a null value (but a custom flag's
 targeting value), a clause without an attribute or values, a semver clause
 without exactly one valid version, a rollout percentage outside [0, 100], a
-schedule without a bound, out of order, or not RFC 3339 to the millisecond,
-duplicate rule ids, or a removed field. One such flag refuses the whole
-chamber. A flag of an unknown type and a clause with an unknown operator are
+schedule without a bound, out of order, not RFC 3339 to the millisecond, or
+with a time zone offset of 24 hours or more (which `time.Parse` reads but
+realm could not write back), duplicate rule ids, or a removed field. One
+such flag refuses the whole chamber. A flag of an unknown type and a clause with an unknown operator are
 not errors: they are kept as they were read and never served or matched, so
 older SDKs survive newer servers. The TypeScript SDK refuses exactly the same
 chambers (`sdk/typescript/src/validate.ts`); `sdk/conformance/evaluation.json`
