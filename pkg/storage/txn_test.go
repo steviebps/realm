@@ -69,7 +69,7 @@ func (s *staleReader) ReadForUpdate(ctx context.Context, key string) (*StorageEn
 
 func TestUpdateReadsThroughUpdateReader(t *testing.T) {
 	ctx := context.Background()
-	s := &staleReader{Storage: backends(t)["bigcache"], stale: map[string]*StorageEntry{"/n/": {Key: "/n/", Value: json.RawMessage(`1`)}}}
+	s := &staleReader{Storage: testBigCache(t), stale: map[string]*StorageEntry{"/n/": {Key: "/n/", Value: json.RawMessage(`1`)}}}
 	if err := s.Put(ctx, StorageEntry{Key: "/n/", Value: json.RawMessage(`5`)}); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestUpdateWithinOneProcess(t *testing.T) {
 
 func TestUpdateAbortsOnError(t *testing.T) {
 	ctx := context.Background()
-	s := backends(t)["bigcache"]
+	s := testBigCache(t)
 	stop := errors.New("stop")
 	err := Update(ctx, s, []string{"/a/"}, func(map[string]*StorageEntry) ([]Op, error) {
 		return []Op{{Key: "/a/", Value: json.RawMessage(`1`)}}, stop

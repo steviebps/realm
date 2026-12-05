@@ -20,6 +20,8 @@ func TestBucketLayout(t *testing.T) {
 		{"realm", "/app/prod/", "realm/app/prod/_entry", "realm/app/prod/"},
 		{"/realm/", "/app/", "realm/app/_entry", "realm/app/"},
 		{"a/b", "/app/", "a/b/app/_entry", "a/b/app/"},
+		// spaces are part of keys
+		{"realm ", "/ app/", "realm / app/_entry", "realm / app/"},
 		{"", "/_realm/history/%2Fapp%2F/3/", "_realm/history/%2Fapp%2F/3/_entry", "_realm/history/%2Fapp%2F/3/"},
 	}
 	for _, test := range tests {
@@ -71,17 +73,21 @@ func bucketTestOptions(t *testing.T, name string) map[string]string {
 }
 
 // clearStorage deletes every entry at and below the logical path p, so a
-// test leaves nothing behind in a shared bucket.
-func clearStorage(ctx context.Context, s Storage, p string) {
+// test leaves nothing behind in a shared bucket. It reports what it could not
+// delete.
+func clearStorage(t *testing.T, s Storage, p string) {
+	t.Helper()
+	ctx := context.Background()
 	names, err := s.List(ctx, p)
 	if err != nil {
+		t.Errorf("clearing %s: %v", p, err)
 		return
 	}
 	for _, name := range names {
-		if name == "." {
-			_ = s.Delete(ctx, p)
-		} else {
-			clearStorage(ctx, s, p+name)
+		if name != "." {
+			clearStorage(t, s, p+name)
+		} else if err := s.Delete(ctx, p); err != nil {
+			t.Errorf("clearing %s: %v", p, err)
 		}
 	}
 }
@@ -110,7 +116,7 @@ func testBucketStorage(t *testing.T, name string) {
 			t.Fatalf("open %s: %v", name, err)
 		}
 		t.Cleanup(func() {
-			clearStorage(context.Background(), s, "/")
+			clearStorage(t, s, "/")
 			_ = s.Close(context.Background())
 		})
 		return s

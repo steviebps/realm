@@ -39,13 +39,25 @@ func backends(t *testing.T) map[string]Storage {
 		t.Cleanup(func() {
 			if _, ok := conf["bucket"]; ok {
 				// a shared bucket keeps what a test leaves
-				clearStorage(context.Background(), s, "/")
+				clearStorage(t, s, "/")
 			}
 			_ = s.Close(context.Background())
 		})
 		out[name] = s
 	}
 	return out
+}
+
+// testBigCache returns an in-memory store, for tests that need any one
+// backend.
+func testBigCache(t *testing.T) Storage {
+	t.Helper()
+	s, err := NewBigCacheStorage(map[string]string{})
+	if err != nil {
+		t.Fatalf("bigcache: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	return s
 }
 
 func TestDeleteMissingIsNotFound(t *testing.T) {
@@ -56,6 +68,25 @@ func TestDeleteMissingIsNotFound(t *testing.T) {
 			var nf *NotFoundError
 			if !errors.As(err, &nf) {
 				t.Fatalf("expected NotFoundError deleting a missing entry, got %v", err)
+			}
+		})
+	}
+}
+
+func TestDeleteRemovesEntry(t *testing.T) {
+	ctx := context.Background()
+	for name, s := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			mustPut(t, s, "/a/b/", `{}`)
+			mustPut(t, s, "/a/", `{}`)
+			if err := s.Delete(ctx, "/a/b/"); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			if _, err := s.Get(ctx, "/a/b/"); !isNotFoundErr(err) {
+				t.Errorf("Get after Delete: expected NotFoundError, got %v", err)
+			}
+			if got := valueOf(t, s, "/a/"); got != `{}` {
+				t.Errorf("the parent's entry = %s after deleting its child", got)
 			}
 		})
 	}
