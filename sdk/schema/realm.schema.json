@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/steviebps/realm/master/sdk/schema/realm.schema.json",
+  "title": "realm wire types",
+  "description": "The JSON realm's API serves and its SDKs read, in the form a realm server writes it and its writes accept. The root validates a chamber; every other wire type is under $defs. Readers are more lenient than this schema, so that older SDKs survive newer servers: they ignore fields they do not know, keep a clause with an operator they do not know (it never matches) and a flag of a type they do not know (it cannot be served), and accept a null flag (it hides its parents' definitions and serves nothing). Writes are checked further than a schema can say: targeting rule ids are unique within a flag, a schedule ends after it starts, a number fits a 64-bit float, a flag's values satisfy its constraints and those of the flag in each chamber above, a constraints schema's bounds and enum agree with each other, and writes below a sealed flag leave it alone. Kept in step with pkg (pkg/wireschema_test.go) and sdk/typescript/src/types.ts (sdk/typescript/test/schema.test.ts).",
+  "$ref": "#/$defs/Chamber",
+  "$defs": {
+    "Chamber": {
+      "description": "A namespace of flags, as GET /v1/chambers/<path> serves it (in the data of the response) and PUT /v1/chambers/<path> takes it.",
+      "type": "object",
+      "properties": {
+        "rules": {
+          "description": "The chamber's flags, by key.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/Flag" }
+        }
+      },
+      "required": ["rules"],
+      "additionalProperties": false
+    },
+    "FlagType": {
+      "description": "The type of a flag's value. custom values are arbitrary JSON.",
+      "type": "string",
+      "enum": ["string", "number", "boolean", "custom"]
+    },
+    "Lifecycle": {
+      "description": "Whether a flag is meant to be removed once it has served its purpose (temporary: a release toggle or an experiment) or to stay (permanent: a setting or a kill switch).",
+      "type": "string",
+      "enum": ["temporary", "permanent"]
+    },
+    "Flag": {
+      "description": "A flag: a typed default value plus ordered targeting rules. The first rule that applies to a context serves its value; when none does, the default is served.",
+      "type": "object",
+      "properties": {
+        "type": { "$ref": "#/$defs/FlagType" },
+        "value": { "description": "The default value, of the flag's type." },
+        "description": { "description": "What the flag is for.", "type": "string" },
+        "owner": { "description": "Who is responsible for the flag: a team or a person.", "type": "string" },
+        "lifecycle": { "$ref": "#/$defs/Lifecycle" },
+        "constraints": { "$ref": "#/$defs/Constraints" },
+        "sealed": {
+          "description": "Whether chambers below the one that defines the flag are kept from overriding it.",
+          "type": "boolean"
+        },
+        "targeting": {
+          "description": "The targeting rules, in the order they are tried.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/TargetingRule" }
+        },
+        "pausedTargeting": {
+          "description": "The targeting rules while the flag's targeting is turned off: kept, never evaluated. A flag has rules in targeting or in pausedTargeting, not both.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/TargetingRule" }
+        }
+      },
+      "required": ["type", "value"],
+      "additionalProperties": false,
+      "not": {
+        "description": "rules in both targeting and pausedTargeting",
+        "required": ["targeting", "pausedTargeting"],
+        "properties": {
+          "targeting": { "minItems": 1 },
+          "pausedTargeting": { "minItems": 1 }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "string" } } },
+          "then": {
+            "properties": {
+              "value": { "type": "string" },
+              "targeting": { "items": { "properties": { "value": { "type": "string" } } } },
+              "pausedTargeting": { "items": { "properties": { "value": { "type": "string" } } } },
+              "constraints": {
+                "properties": { "type": { "const": "string" } },
+                "propertyNames": { "enum": ["type", "enum", "minLength", "maxLength"] }
+              }
+            }
+          }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "number" } } },
+          "then": {
+            "properties": {
+              "value": { "type": "number" },
+              "targeting": { "items": { "properties": { "value": { "type": "number" } } } },
+              "pausedTargeting": { "items": { "properties": { "value": { "type": "number" } } } },
+              "constraints": {
+                "properties": { "type": { "enum": ["number", "integer"] } },
+                "propertyNames": { "enum": ["type", "enum", "minimum", "maximum", "multipleOf"] }
+              }
+            }
+          }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "boolean" } } },
+          "then": {
+            "properties": {
+              "value": { "type": "boolean" },
+              "targeting": { "items": { "properties": { "value": { "type": "boolean" } } } },
+              "pausedTargeting": { "items": { "properties": { "value": { "type": "boolean" } } } },
+              "constraints": {
+                "properties": { "type": { "const": "boolean" } },
+                "propertyNames": { "enum": ["type", "enum"] }
+              }
+            }
+          }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "custom" } } },
+          "then": {
+            "description": "A custom flag's default may be any JSON value but null; its targeting values may be null.",
+            "properties": { "value": { "not": { "type": "null" } } }
+          }
+        }
+      ]
+    },
+    "TargetingRule": {
+      "description": "Serves value to the contexts that match every clause and fall within the rollout, while the schedule (if any) is in effect.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Identifies the rule, uniquely within its flag. realm.flag.evaluations names the default \"default\" and a rule without an id by its position (\"#2\"), so neither may be an id.",
+          "type": "string",
+          "not": { "anyOf": [{ "const": "default" }, { "pattern": "^#" }] }
+        },
+        "description": { "description": "A note for people, shown in the UI.", "type": "string" },
+        "clauses": {
+          "description": "Conditions that must all hold. A rule without clauses matches every context.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/Clause" }
+        },
+        "value": { "description": "The value served, of the flag's type (a custom flag's may be null)." },
+        "rollout": { "$ref": "#/$defs/Rollout" },
+        "schedule": { "$ref": "#/$defs/Schedule" }
+      },
+      "required": ["value"],
+      "additionalProperties": false
+    },
+    "Operator": {
+      "description": "The comparison a clause applies between a context attribute and its values.",
+      "type": "string",
+      "enum": ["in", "notIn", "startsWith", "semverGte", "semverLte"]
+    },
+    "Clause": {
+      "description": "A condition of a targeting rule, matched against one attribute of the context. A context without the attribute never matches.",
+      "type": "object",
+      "properties": {
+        "attribute": { "description": "The attribute matched; key names the context's key.", "type": "string", "minLength": 1 },
+        "op": { "$ref": "#/$defs/Operator" },
+        "values": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+      },
+      "required": ["attribute", "op", "values"],
+      "additionalProperties": false,
+      "if": {
+        "required": ["op"],
+        "properties": { "op": { "enum": ["semverGte", "semverLte"] } }
+      },
+      "then": {
+        "description": "A semver operator takes exactly one value: a semantic version, with or without a leading v, whose minor and patch versions may be left out.",
+        "properties": { "values": { "maxItems": 1, "items": { "$ref": "#/$defs/SemanticVersion" } } }
+      }
+    },
+    "SemanticVersion": {
+      "description": "A semantic version as the semver operators read it: 1.2.3, with an optional leading v, an optional pre-release and build after a full version, and a minor and patch that may be left out (1, 1.2).",
+      "type": "string",
+      "pattern": "^v?(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?)?)?$"
+    },
+    "Rollout": {
+      "description": "Limits a targeting rule to a sticky percentage of the contexts it matches; those not bucketed in go on to the next rule.",
+      "type": "object",
+      "properties": {
+        "percentage": { "description": "The portion of matching contexts that get the rule's value.", "type": "number", "minimum": 0, "maximum": 100 },
+        "bucketBy": { "description": "The attribute contexts are bucketed on; key when left out.", "type": "string" },
+        "seed": { "description": "The bucketing seed; the flag's key when left out. Rollouts that share a seed roll out to the same contexts.", "type": "string" }
+      },
+      "required": ["percentage"],
+      "additionalProperties": false
+    },
+    "Schedule": {
+      "description": "Limits a targeting rule to a window of time: from start (inclusive) until end (exclusive), judged by the evaluating host's clock. A bound left out leaves that side of the window open; one of them is required, and end must be after start.",
+      "type": "object",
+      "properties": {
+        "start": { "$ref": "#/$defs/Time" },
+        "end": { "$ref": "#/$defs/Time" }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "Time": {
+      "description": "An RFC 3339 time with a time zone, to the millisecond at most, as realm writes it.",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,3})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"
+    },
+    "Constraints": {
+      "description": "The subset of JSON Schema a flag's values are checked against when it is written. Keywords about one JSON type (minimum, maxLength, properties, ...) say nothing about values of another, and must be about the flag's type, or the schema's type when it names one.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["object", "array", "string", "number", "integer", "boolean", "null"] },
+        "enum": { "description": "The only values allowed, compared as JSON.", "type": "array", "minItems": 1 },
+        "minimum": { "description": "An inclusive bound on numbers.", "type": "number" },
+        "maximum": { "description": "An inclusive bound on numbers.", "type": "number" },
+        "multipleOf": { "description": "Numbers must be multiples of it.", "type": "number", "exclusiveMinimum": 0 },
+        "minLength": { "description": "An inclusive bound on the length of strings, in Unicode code points.", "type": "integer", "minimum": 0 },
+        "maxLength": { "description": "An inclusive bound on the length of strings, in Unicode code points.", "type": "integer", "minimum": 0 },
+        "properties": {
+          "description": "The schemas of an object's members, by name.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/Constraints" }
+        },
+        "required": {
+          "description": "The members every object must have.",
+          "type": "array",
+          "items": { "type": "string" },
+          "uniqueItems": true
+        },
+        "additionalProperties": {
+          "description": "When false, objects may have no members but those properties names.",
+          "type": "boolean"
+        },
+        "items": { "$ref": "#/$defs/Constraints" }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "required": ["type"], "properties": { "type": { "enum": ["number", "integer"] } } },
+          "then": { "propertyNames": { "enum": ["type", "enum", "minimum", "maximum", "multipleOf"] } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "string" } } },
+          "then": { "propertyNames": { "enum": ["type", "enum", "minLength", "maxLength"] } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "object" } } },
+          "then": { "propertyNames": { "enum": ["type", "enum", "properties", "required", "additionalProperties"] } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "array" } } },
+          "then": { "propertyNames": { "enum": ["type", "enum", "items"] } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "enum": ["boolean", "null"] } } },
+          "then": { "propertyNames": { "enum": ["type", "enum"] } }
+        }
+      ]
+    },
+    "EvaluationContext": {
+      "description": "Who flags are evaluated for: the body of POST /v1/evaluate/<path>. key identifies the subject (a user id, say); it is the key attribute, and the attribute rollouts bucket on by default.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string" },
+        "attributes": { "type": "object", "additionalProperties": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "EvaluatedFlag": {
+      "description": "The value a flag resolves to for a context, without its rules.",
+      "type": "object",
+      "properties": {
+        "type": { "$ref": "#/$defs/FlagType" },
+        "value": {}
+      },
+      "required": ["type", "value"],
+      "additionalProperties": false
+    },
+    "EvaluatedFlags": {
+      "description": "Flag results by flag key: the flags of POST /v1/evaluate/<path>'s response.",
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/EvaluatedFlag" }
+    }
+  }
+}

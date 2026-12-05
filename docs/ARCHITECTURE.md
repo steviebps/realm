@@ -58,6 +58,18 @@ writes every chamber with the names as documented, so only a chamber built
 by hand reads differently. Writes (`ParseChamber`) refuse more: unknown
 fields, types, operators, and lifecycles, and constraint violations.
 
+`sdk/schema/realm.schema.json` is a JSON Schema (draft 2020-12) of these
+types as the server writes them and its writes accept: a chamber at its
+root, and the flag, targeting rule, clause, rollout, schedule, constraints,
+evaluation context, and evaluated flags under `$defs`, for editors,
+validators, and an SDK in another language to start from. It is strict
+where reads are lenient, so a chamber a newer server sends can fail it and
+still be read; and writes check a few things no schema can say (unique rule
+ids, a schedule's order, constraints that agree with each other and with
+the chambers above). `pkg/wireschema_test.go` holds it to the Go types, and
+`sdk/typescript/test/schema.test.ts` to the TypeScript types and to the
+cases in `sdk/conformance`.
+
 The design rationale is in [design/targeting.md](design/targeting.md).
 
 ### Value resolution

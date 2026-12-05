@@ -170,6 +170,7 @@ model.
 | `client/http.go` | `HttpClient` used by both CLI and SDK (sends `Token` as a bearer API key) |
 | `auth/` | API keys, sessions, OIDC / GitHub providers, roles; `authtest/` is a fake OIDC issuer for tests |
 | `sdk/typescript/` | TypeScript SDK: `ServerClient` (local evaluation, a port of `pkg/targeting.go`; what it follows is a `Source` in `src/source.ts`: `ChamberSource` for `path`, `SubtreeSource` for `pathTemplate` via `src/template.ts` and `src/subtree.ts`, as the Go SDK's `pkg/snapshot.go`; `src/validate.ts` refuses the chambers Go's `json.Unmarshal` refuses), `BrowserClient` (server evaluation; `src/storage.ts` caches evaluated values per context for offline start), the `meter` option's `realm.flag.evaluations` in `src/metrics.ts` (structural OTel types, no dependency), visitor IDs (`src/visitor.ts`: a random key in a first-party cookie for visitors who aren't signed in, read by `serverVisitorId` from a request and `browserVisitorId` from `document.cookie`), and `@steviebps/realm-sdk/react` (`src/react.ts`: provider + hooks over a `BrowserClient`; server rendering and hydration read the client's construction-time `initialState` / `bootstrap`, made by `ServerClient.initialState`) |
+| `sdk/schema/` | `realm.schema.json`: a JSON Schema (draft 2020-12) of the wire types, as realm writes them and its writes accept (the root is a chamber; the rest are `$defs`), strict where reads are lenient. Held to the Go types, `shape` tables, and known types, operators, lifecycles, and constraint keywords by `pkg/wireschema_test.go`; to `src/types.ts`, and the conformance cases, by `sdk/typescript/test/schema.test.ts` |
 | `sdk/conformance/` | Cases the Go and TypeScript tests both run: `evaluation.json` (evaluation, the rule that serves each flag, and the chambers every SDK refuses to read; `pkg/conformance_test.go`), `subtree.json` (path-template resolution; `pkg/template_test.go`, `test/subtree.test.ts`), `stream.json` (how subtree stream events change the views held; `pkg/stream_conformance_test.go`, `test/subtree.test.ts`), `constraints.json` (constraint schemas and values; `pkg/schema_test.go`, `http/realm-ui/src/utils/constraints.test.ts`) |
 | `http/` | Server handler (`handler.go`), the chamber write module every PUT/PATCH/DELETE goes through (`write.go`: `chamberWriter.Write`, no HTTP in its interface), the chamber read module every read, evaluation, and their streams go through (`read.go`: `chamberReader`, who may be told why a chamber cannot be parsed), constraints across chambers (`constraints.go`), request lifecycle: per-request deadlines, request IDs, access log, panic recovery (`lifecycle.go`), evaluation endpoint and CORS (`evaluate.go`), subtree reads and watches (`subtree.go`), the per-change shared view cache that every stream reads through (`views.go`), server-sent event streams (`stream.go`: `openStream` owns the order a stream opens in, subscribe before reading and prepare before responding; `streamEvents` serves a chamber or evaluation stream) and their gzip (`compress.go`: `Accept-Encoding` parsing, a pooled per-batch deflate writer with sync flushes), stream broker (`broker.go`), auth middleware and `/v1/keys` (`auth.go`), request mapping (`agent.go`), UI serving (`ui.go`; files embedded by `assets.go` behind the `ui` build tag, `assets_stub.go` fallback), `realm-ui/` React app |
 | `api/response.go` | Shared HTTP response envelope |
@@ -213,7 +214,7 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 - **Writes are strict, reads are lenient.** The server parses chamber writes
   with `realm.ParseChamber`, which rejects unknown fields, operators, and flag
   types at every level (add a new field to its `shape` tables in
-  `pkg/chamber.go`), and names repeated within any object; plain `json.Unmarshal`, which the SDKs and the server's
+  `pkg/chamber.go`, and to `sdk/schema/realm.schema.json`), and names repeated within any object; plain `json.Unmarshal`, which the SDKs and the server's
   reads use, accepts them so older SDKs survive newer servers: an unknown
   operator never matches, and an unknown-type flag cannot be served. Unknown
   operators and types round-trip byte for byte.
@@ -223,8 +224,12 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   supported. Decode each value once: every `json.Unmarshal` a custom
   `UnmarshalJSON` makes of its input rescans it (`Flag.UnmarshalJSON` reads
   a flag in one pass; `BenchmarkChamberUnmarshal`, `BenchmarkParseChamber`).
-- **Wire types live in the TypeScript SDK.** `sdk/typescript/src/types.ts`
-  declares the JSON the API serves (`Chamber`, `Flag`, `TargetingRule`, …);
+- **Wire types live in the TypeScript SDK and the wire schema.**
+  `sdk/typescript/src/types.ts` declares the JSON the API serves (`Chamber`,
+  `Flag`, `TargetingRule`, …), and `sdk/schema/realm.schema.json` describes it
+  for any language: change all three (Go, TypeScript, schema) together, or
+  the schema tests fail. A field the Go type always writes (no `omitempty`)
+  is `required` in the schema and not optional in `types.ts`;
   the UI's `http/realm-ui/src/models/response.ts` re-exports them (type-only,
   so the Docker UI stage copies just that file) and declares only the shapes
   the UI alone reads. The UI holds chambers without null flags
@@ -260,7 +265,9 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   `Clause.validate`, match it in `Clause.Matches`, add table cases to `pkg/targeting_test.go`, port it to
   `sdk/typescript/src/evaluate.ts` (matching) and `src/validate.ts` (its values, as `Clause.validate`
   checks them on reads), add cases to
-  `sdk/conformance/evaluation.json`, and add a label in
+  `sdk/conformance/evaluation.json`, list it in `Operator` in
+  `sdk/schema/realm.schema.json` (with a condition on `Clause`'s values, as
+  the semver operators have, when it takes values of a form), and add a label in
   `http/realm-ui/src/utils/describe.ts`. No server change is needed —
   `http/handler.go` persists chambers by unmarshaling into `realm.Chamber` and
   re-marshaling, so tagged fields round-trip automatically.
@@ -268,7 +275,9 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   and check it in `Schema.validate` (`pkg/schema.go`), list it in
   `schemaKeywords` and `typeKeywords`, port both to
   `http/realm-ui/src/utils/constraints.ts`, add cases to
-  `sdk/conformance/constraints.json`, add it to `Schema` in
+  `sdk/conformance/constraints.json`, add it to `Constraints` in
+  `sdk/schema/realm.schema.json` (its `properties`, and the `propertyNames`
+  of the types it is about, there and in `Flag`'s conditions), add it to `Schema` in
   `sdk/typescript/src/types.ts` (the UI's `models/response.ts` re-exports the wire types from it),
   and describe it in `docs/design/constraints.md`.
 - **Add a storage backend:** implement `storage.Storage`, register it in
