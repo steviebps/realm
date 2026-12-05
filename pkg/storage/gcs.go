@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
-	"strings"
 
 	gcs "cloud.google.com/go/storage"
 	"github.com/steviebps/realm/helper/logging"
@@ -105,11 +103,6 @@ func (s *GCSStorage) Put(ctx context.Context, e StorageEntry) error {
 		return err
 	}
 
-	// Cancelling the writer's context is how an upload is abandoned: it ends
-	// the upload if Write fails before Close.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
 	w := s.bucket.Object(s.objectKey(e.Key)).NewWriter(ctx)
 	md5Array := md5.Sum(e.Value)
 	w.MD5 = md5Array[:]
@@ -179,16 +172,12 @@ func (s *GCSStorage) List(ctx context.Context, prefix string) ([]string, error) 
 		return nil, err
 	}
 
-	listPrefix := s.listPrefix(prefix)
-	query := &gcs.Query{Prefix: listPrefix, Delimiter: "/"}
-	// Only names are needed, so the listing fetches nothing else.
-	if err := query.SetAttrSelection([]string{"Name"}); err != nil {
-		recordError(span, err)
-		return nil, err
-	}
+	listing := s.listing(prefix)
+	query := &gcs.Query{Prefix: listing.Prefix, Delimiter: "/"}
+	// Only names are needed, so the listing fetches nothing else. "Name" is
+	// a known attribute, so this cannot fail.
+	_ = query.SetAttrSelection([]string{"Name"})
 	iter := s.bucket.Objects(ctx, query)
-
-	keys := make([]string, 0)
 	for {
 		attrs, err := iter.Next()
 		if errors.Is(err, iterator.Done) {
@@ -198,20 +187,14 @@ func (s *GCSStorage) List(ctx context.Context, prefix string) ([]string, error) 
 			recordError(span, err)
 			return nil, fmt.Errorf("failed to list objects: %w", err)
 		}
-
-		switch {
-		case attrs.Prefix != "":
-			// "subdirectory"
-			keys = append(keys, strings.TrimPrefix(attrs.Prefix, listPrefix))
-		case attrs.Name == entryIn(listPrefix):
-			// file
-			keys = append(keys, ".")
+		if attrs.Prefix != "" {
+			listing.addPrefix(attrs.Prefix)
+		} else {
+			listing.addObject(attrs.Name)
 		}
 	}
 
-	slices.Sort(keys)
-
-	return keys, nil
+	return listing.result(), nil
 }
 
 func (s *GCSStorage) Close(ctx context.Context) error {

@@ -2,7 +2,10 @@ package storage
 
 import (
 	"path"
+	"slices"
 	"strings"
+
+	"github.com/steviebps/realm/utils"
 )
 
 // objectEntryKey names the object holding the entry at a logical path in
@@ -10,48 +13,61 @@ import (
 const objectEntryKey string = "entry"
 
 // bucketLayout maps logical paths to object keys in bucket-backed stores
-// (GCSStorage, S3Storage), optionally under a key prefix so several realms
-// can share a bucket. The entry at "/a/b/" is the object "<prefix>/a/b/_entry".
+// (GCSStorage, S3Storage), and their listings back to the names List
+// returns. Keys may sit under a prefix so several realms can share a bucket:
+// the entry at "/a/b/" is the object "<prefix>/a/b/_entry".
 type bucketLayout struct {
-	// prefix is the key prefix without leading or trailing slashes; empty
-	// for the bucket's root.
+	// prefix is the key prefix with a trailing slash and no leading one
+	// ("realm/"), or empty for the bucket's root.
 	prefix string
 }
 
 // newBucketLayout returns the layout for a configured prefix, which may have
 // leading or trailing slashes.
 func newBucketLayout(prefix string) bucketLayout {
-	return bucketLayout{prefix: strings.Trim(prefix, "/")}
+	return bucketLayout{prefix: utils.EnsureTrailingSlash(strings.Trim(prefix, "/"))}
 }
 
 // objectKey returns the object key for a logical path under the prefix.
 func (l bucketLayout) objectKey(logicalPath string) string {
-	return l.withPrefix(objectKeyFor(logicalPath))
+	return l.prefix + objectKeyFor(logicalPath)
 }
 
-// listPrefix returns the object key prefix under which the children of the
-// logical path prefix are listed: it ends in "/" unless it is the bucket's
-// root.
-func (l bucketLayout) listPrefix(prefix string) string {
-	p := l.withPrefix(strings.TrimPrefix(prefix, "/"))
-	if p != "" && !strings.HasSuffix(p, "/") {
-		p += "/"
+// listing starts the listing of the children of the logical path prefix.
+// The caller lists the objects under its Prefix with the delimiter "/" and
+// adds each common prefix and object to it.
+func (l bucketLayout) listing(prefix string) *bucketListing {
+	p := utils.EnsureTrailingSlash(l.prefix + strings.TrimPrefix(prefix, "/"))
+	return &bucketListing{Prefix: p, entry: p + "_" + objectEntryKey, names: make([]string, 0)}
+}
+
+// bucketListing collects the names List returns from one delimited listing:
+// "child/" for each common prefix, and "." for the entry at the listed path.
+type bucketListing struct {
+	// Prefix is the object key prefix to list: it ends in "/" unless it is
+	// the bucket's root.
+	Prefix string
+	entry  string
+	names  []string
+}
+
+// addPrefix adds a common prefix of the listing, a child of the listed path.
+func (b *bucketListing) addPrefix(commonPrefix string) {
+	b.names = append(b.names, strings.TrimPrefix(commonPrefix, b.Prefix))
+}
+
+// addObject adds an object of the listing, which is the entry at the listed
+// path or an unrelated object.
+func (b *bucketListing) addObject(key string) {
+	if key == b.entry {
+		b.names = append(b.names, ".")
 	}
-	return p
 }
 
-// withPrefix places a relative object key under the prefix.
-func (l bucketLayout) withPrefix(key string) string {
-	if l.prefix == "" {
-		return key
-	}
-	return l.prefix + "/" + key
-}
-
-// entryIn returns the key of the entry object directly under a list prefix
-// (from listPrefix), which a listing reports as ".".
-func entryIn(listPrefix string) string {
-	return listPrefix + "_" + objectEntryKey
+// result returns the names added, sorted.
+func (b *bucketListing) result() []string {
+	slices.Sort(b.names)
+	return b.names
 }
 
 // objectKeyFor maps a logical path such as "/a/b/" to its object key "a/b/_entry".

@@ -26,12 +26,23 @@ func backends(t *testing.T) map[string]Storage {
 	if os.Getenv(etcdtest.EnvEndpoints) != "" {
 		confs["etcd"] = etcdtest.Options(t)
 	}
+	for _, name := range []string{"gcs", "s3"} {
+		if conf := bucketTestOptions(t, name); conf != nil {
+			confs[name] = conf
+		}
+	}
 	for name, conf := range confs {
 		s, err := StorageOptions[name](conf)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		t.Cleanup(func() { _ = s.Close(context.Background()) })
+		t.Cleanup(func() {
+			if _, ok := conf["bucket"]; ok {
+				// a shared bucket keeps what a test leaves
+				clearStorage(context.Background(), s, "/")
+			}
+			_ = s.Close(context.Background())
+		})
 		out[name] = s
 	}
 	return out
@@ -54,7 +65,7 @@ func TestListImmediateChildren(t *testing.T) {
 	ctx := context.Background()
 	// these backends share the "." / "child/" listing format
 	all := backends(t)
-	for _, name := range []string{"file", "bigcache", "postgres", "etcd"} {
+	for _, name := range []string{"file", "bigcache", "postgres", "etcd", "gcs", "s3"} {
 		s, ok := all[name]
 		if !ok {
 			continue

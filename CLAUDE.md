@@ -302,8 +302,10 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 - The S3 integration test runs only when `REALM_S3_TEST_ENDPOINT` and
   `REALM_S3_TEST_BUCKET` are set (see `pkg/storage/s3_test.go`); the GCS one
   only when `REALM_GCS_TEST_BUCKET` is set (with `STORAGE_EMULATOR_HOST` for
-  an emulator; see `pkg/storage/gcs_test.go`). Both run the contract in
-  `testBucketStorage` (`pkg/storage/bucket_test.go`).
+  an emulator; see `pkg/storage/gcs_test.go`). Those variables also add `s3`
+  and `gcs` to `backends` (`pkg/storage/backends_test.go`), each test under a
+  fresh key prefix that it clears afterwards; `testBucketStorage`
+  (`pkg/storage/bucket_test.go`) adds what is particular to buckets.
 - Postgres tests (`pkg/storage/postgres*_test.go`) run only when
   `REALM_POSTGRES_TEST_URL` is set; each gets a throwaway schema from
   `pkg/storage/pgtest`. etcd tests (`pkg/storage/etcd_test.go`) run only when

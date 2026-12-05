@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -184,12 +182,10 @@ func (s *S3Storage) List(ctx context.Context, prefix string) ([]string, error) {
 		return nil, err
 	}
 
-	listPrefix := s.listPrefix(prefix)
-
-	keys := make([]string, 0)
+	listing := s.listing(prefix)
 	paginator := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
 		Bucket:    aws.String(s.bucket),
-		Prefix:    aws.String(listPrefix),
+		Prefix:    aws.String(listing.Prefix),
 		Delimiter: aws.String("/"),
 	})
 	for paginator.HasMorePages() {
@@ -199,20 +195,14 @@ func (s *S3Storage) List(ctx context.Context, prefix string) ([]string, error) {
 			return nil, fmt.Errorf("failed to list objects: %w", err)
 		}
 		for _, cp := range page.CommonPrefixes {
-			// "subdirectory"
-			keys = append(keys, strings.TrimPrefix(aws.ToString(cp.Prefix), listPrefix))
+			listing.addPrefix(aws.ToString(cp.Prefix))
 		}
 		for _, obj := range page.Contents {
-			if aws.ToString(obj.Key) == entryIn(listPrefix) {
-				// file
-				keys = append(keys, ".")
-			}
+			listing.addObject(aws.ToString(obj.Key))
 		}
 	}
 
-	slices.Sort(keys)
-
-	return keys, nil
+	return listing.result(), nil
 }
 
 func (s *S3Storage) Close(ctx context.Context) error {
