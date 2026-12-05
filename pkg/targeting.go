@@ -35,14 +35,13 @@ const (
 	OpSemverLte Operator = "semverLte"
 )
 
+// operators lists the operators this version of realm implements.
+var operators = []Operator{OpIn, OpNotIn, OpStartsWith, OpSemverGte, OpSemverLte}
+
 // known reports whether this version of realm implements op. A clause with an
 // operator it does not know (one a newer realm added) never matches.
 func (op Operator) known() bool {
-	switch op {
-	case OpIn, OpNotIn, OpStartsWith, OpSemverGte, OpSemverLte:
-		return true
-	}
-	return false
+	return slices.Contains(operators, op)
 }
 
 // longScale is the maximum value representable by the 15 leading hex digits
@@ -253,8 +252,9 @@ type Schedule struct {
 
 type scheduleAlias Schedule
 
-// UnmarshalJSON ensures the schedule has a bound, ends after it starts, and
-// uses no more than millisecond precision, which every SDK can represent.
+// UnmarshalJSON ensures the schedule has a bound, ends after it starts, uses
+// no more than millisecond precision, which every SDK can represent, and can
+// be written back.
 func (s *Schedule) UnmarshalJSON(b []byte) error {
 	var alias scheduleAlias
 	if err := json.Unmarshal(b, &alias); err != nil {
@@ -270,6 +270,12 @@ func (s *Schedule) UnmarshalJSON(b []byte) error {
 	for _, t := range []time.Time{s.Start, s.End} {
 		if t.Nanosecond()%int(time.Millisecond) != 0 {
 			return fmt.Errorf("schedule time %s is more precise than a millisecond", t.Format(time.RFC3339Nano))
+		}
+		// time.Parse reads offsets up to +24:60, but RFC 3339 cannot write one
+		// of 24 hours or more: the only time it reads that it cannot write
+		var buf [64]byte
+		if _, err := t.AppendText(buf[:0]); err != nil {
+			return fmt.Errorf("schedule time %s has a time zone offset of 24 hours or more", t.Format(time.RFC3339Nano))
 		}
 	}
 	return nil

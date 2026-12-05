@@ -46,7 +46,9 @@ type conformance struct {
 	} `json:"refused"`
 }
 
-func TestConformance(t *testing.T) {
+// loadConformance reads sdk/conformance/evaluation.json.
+func loadConformance(t *testing.T) conformance {
+	t.Helper()
 	b, err := os.ReadFile("../sdk/conformance/evaluation.json")
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +57,11 @@ func TestConformance(t *testing.T) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		t.Fatal(err)
 	}
+	return c
+}
+
+func TestConformance(t *testing.T) {
+	c := loadConformance(t)
 
 	t.Run("buckets", func(t *testing.T) {
 		for _, tt := range c.Buckets {

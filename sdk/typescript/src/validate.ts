@@ -240,6 +240,10 @@ function scheduleProblem(schedule: unknown): string | undefined {
     const t = typeof s === 'string' ? parseTime(s) : undefined;
     if (t === undefined) return `schedule ${name} ${JSON.stringify(s)} is not an RFC 3339 time`;
     if (!t.millisecond) return `schedule time ${JSON.stringify(s)} is more precise than a millisecond`;
+    // Go cannot write an offset of 24 hours or more, so refuses to read one
+    if (Math.abs(t.offsetMinutes) >= 24 * 60) {
+      return `schedule time ${JSON.stringify(s)} has a time zone offset of 24 hours or more`;
+    }
     bounds.push(t.ms);
   }
   const [start, end] = bounds as [number, number];
@@ -281,10 +285,11 @@ const zeroTime = daysFromCivil(1, 1, 1) * 86_400_000;
 
 /**
  * Parses s as Go reads an RFC 3339 time, returning its milliseconds since
- * the epoch and whether it is a whole millisecond (Go's nanoseconds are
- * truncated to 9 digits first), or undefined when Go refuses it.
+ * the epoch, whether it is a whole millisecond (Go's nanoseconds are
+ * truncated to 9 digits first), and its time zone offset in minutes, or
+ * undefined when Go refuses it.
  */
-export function parseTime(s: string): { ms: number; millisecond: boolean } | undefined {
+export function parseTime(s: string): { ms: number; millisecond: boolean; offsetMinutes: number } | undefined {
   const m = rfc3339.exec(s);
   if (!m) return undefined;
   const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number) as [
@@ -298,20 +303,21 @@ export function parseTime(s: string): { ms: number; millisecond: boolean } | und
   if (month < 1 || month > 12 || day < 1 || day > daysIn(year, month)) return undefined;
   if (hour > 23 || minute > 59 || second > 59) return undefined;
   const fraction = (m[7] ?? '').slice(0, 9).padEnd(9, '0');
-  let offset = 0;
+  let offsetMinutes = 0;
   if (m[8] !== undefined) {
     const oh = Number(m[9]);
     const om = Number(m[10]);
-    // time.Parse allows up to 24:60
+    // time.Parse allows up to 24:60 (a schedule refuses 24 hours or more)
     if (oh > 24 || om > 60) return undefined;
-    offset = (m[8] === '-' ? -1 : 1) * (oh * 60 + om) * 60_000;
+    offsetMinutes = (m[8] === '-' ? -1 : 1) * (oh * 60 + om);
   }
+  const offset = offsetMinutes * 60_000;
   const ms =
     daysFromCivil(year, month, day) * 86_400_000 +
     ((hour * 60 + minute) * 60 + second) * 1000 +
     Number(fraction.slice(0, 3)) -
     offset;
-  return { ms, millisecond: /^0*$/.test(fraction.slice(3)) };
+  return { ms, millisecond: /^0*$/.test(fraction.slice(3)), offsetMinutes };
 }
 
 function daysIn(year: number, month: number): number {

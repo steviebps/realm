@@ -46,6 +46,30 @@ func TestChamberWritesRejectUnknownFields(t *testing.T) {
 	}
 }
 
+// TestChamberWritesRefuseUnwritableOffsets verifies that a schedule time
+// with a time zone offset of 24 hours or more, which time.Parse reads but
+// time.Time cannot write, is refused as the client's mistake rather than
+// failing when the chamber is stored.
+func TestChamberWritesRefuseUnwritableOffsets(t *testing.T) {
+	srv := newInheritableTestServer(t)
+
+	for _, test := range []struct {
+		offset string
+		want   int
+	}{
+		{"+23:59", http.StatusCreated},
+		{"+24:00", http.StatusBadRequest},
+	} {
+		t.Run(test.offset, func(t *testing.T) {
+			chamber := `{"rules":{"f":{"type":"boolean","value":false,"targeting":[{"value":true,"schedule":{"start":"2030-01-01T00:00:00` + test.offset + `"}}]}}}`
+			res, body := do(t, http.MethodPost, srv.URL+"/v1/chambers/offsets/", chamber, nil)
+			if res.StatusCode != test.want {
+				t.Fatalf("status = %d, want %d (errors %v)", res.StatusCode, test.want, body.Errors)
+			}
+		})
+	}
+}
+
 // TestReservedPathsCannotBeReachedByEncoding verifies that encoded slashes and
 // dot segments do not smuggle requests into realm's metadata, on a backend
 // that cleans the paths it is given.
