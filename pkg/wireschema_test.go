@@ -3,14 +3,14 @@ package realm
 import (
 	"encoding/json"
 	"maps"
-	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/steviebps/realm/sdk/schema"
 )
 
 // The wire schema, sdk/schema/realm.schema.json, describes the JSON realm
@@ -73,12 +73,8 @@ func sorted[S ~string](list []S) []string {
 
 func loadWireSchema(t *testing.T) schemaNode {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "sdk", "schema", "realm.schema.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var s schemaNode
-	if err := json.Unmarshal(b, &s); err != nil {
+	if err := json.Unmarshal(schema.Wire, &s); err != nil {
 		t.Fatal(err)
 	}
 	return s

@@ -57,7 +57,9 @@ or the TypeScript `ServerClient` (given a `meter`) returns, and each flag
 `POST /v1/evaluate` serves (a stream: its first event, then rule changes),
 counts in the OpenTelemetry counter `realm.flag.evaluations`, by `flag`,
 `path`, and `rule` (the serving rule's id, its position `#2`, or `default`),
-so an install can compare a rollout's cohort with the rest. Not yet built:
+so an install can compare a rollout's cohort with the rest. An OpenAPI 3.2 document (`sdk/schema/openapi.json`, served at
+`/v1/openapi.json`) describes the HTTP API and its streams, and tests hold
+it to the server's routes and real responses. Not yet built:
 revisioned streams (resume with `Last-Event-ID`, SDKs rejecting stale data);
 subtrees in the evaluation endpoint; with
 backends other than Postgres and etcd, run one replica. See
@@ -170,9 +172,9 @@ model.
 | `client/http.go` | `HttpClient` used by both CLI and SDK (sends `Token` as a bearer API key) |
 | `auth/` | API keys, sessions, OIDC / GitHub providers, roles; `authtest/` is a fake OIDC issuer for tests |
 | `sdk/typescript/` | TypeScript SDK: `ServerClient` (local evaluation, a port of `pkg/targeting.go`; what it follows is a `Source` in `src/source.ts`: `ChamberSource` for `path`, `SubtreeSource` for `pathTemplate` via `src/template.ts` and `src/subtree.ts`, as the Go SDK's `pkg/snapshot.go`; `src/validate.ts` refuses the chambers Go's `json.Unmarshal` refuses), `BrowserClient` (server evaluation; `src/storage.ts` caches evaluated values per context for offline start), the `meter` option's `realm.flag.evaluations` in `src/metrics.ts` (structural OTel types, no dependency), visitor IDs (`src/visitor.ts`: a random key in a first-party cookie for visitors who aren't signed in, read by `serverVisitorId` from a request and `browserVisitorId` from `document.cookie`), and `@steviebps/realm-sdk/react` (`src/react.ts`: provider + hooks over a `BrowserClient`; server rendering and hydration read the client's construction-time `initialState` / `bootstrap`, made by `ServerClient.initialState`) |
-| `sdk/schema/` | `realm.schema.json`: a JSON Schema (draft 2020-12) of the wire types, as realm writes them and its writes accept (the root is a chamber; the rest are `$defs`), strict where reads are lenient. Held to the Go types (`Schema` for constraint keywords), `shape` tables, and the `flagTypes`, `operators`, and `lifecycles` realm knows by `pkg/wireschema_test.go`; to `src/types.ts`, and the conformance cases, by `sdk/typescript/test/schema.test.ts` |
+| `sdk/schema/` | The API's contract, built into the server by `schema.go` and served at `/v1/openapi.json` and `/v1/realm.schema.json` (`http/contract.go`). `openapi.json`: an OpenAPI 3.2 document of every route, its responses, and its streams (`itemSchema`), referring to the wire schema beside it; held to the routes, methods, and public operations the server serves by `http/contract_test.go`, checked as OpenAPI by `sdk/typescript/test/openapi.test.ts`, and against a real server's responses and events by `test/openapi.e2e.test.ts` (`make e2e`). `realm.schema.json`: a JSON Schema (draft 2020-12) of the wire types, as realm writes them and its writes accept (the root is a chamber; the rest are `$defs`), strict where reads are lenient. Held to the Go types (`Schema` for constraint keywords), `shape` tables, and the `flagTypes`, `operators`, and `lifecycles` realm knows by `pkg/wireschema_test.go`; to `src/types.ts`, and the conformance cases, by `sdk/typescript/test/schema.test.ts` |
 | `sdk/conformance/` | Cases the Go and TypeScript tests both run: `evaluation.json` (evaluation, the rule that serves each flag, and the chambers every SDK refuses to read; `pkg/conformance_test.go`), `subtree.json` (path-template resolution; `pkg/template_test.go`, `test/subtree.test.ts`), `stream.json` (how subtree stream events change the views held; `pkg/stream_conformance_test.go`, `test/subtree.test.ts`), `constraints.json` (constraint schemas and values; `pkg/schema_test.go`, `http/realm-ui/src/utils/constraints.test.ts`) |
-| `http/` | Server handler (`handler.go`), the chamber write module every PUT/PATCH/DELETE goes through (`write.go`: `chamberWriter.Write`, no HTTP in its interface), the chamber read module every read, evaluation, and their streams go through (`read.go`: `chamberReader`, who may be told why a chamber cannot be parsed), constraints across chambers (`constraints.go`), request lifecycle: per-request deadlines, request IDs, access log, panic recovery (`lifecycle.go`), evaluation endpoint and CORS (`evaluate.go`), subtree reads and watches (`subtree.go`), the per-change shared view cache that every stream reads through (`views.go`), server-sent event streams (`stream.go`: `openStream` owns the order a stream opens in, subscribe before reading and prepare before responding; `streamEvents` serves a chamber or evaluation stream) and their gzip (`compress.go`: `Accept-Encoding` parsing, a pooled per-batch deflate writer with sync flushes), stream broker (`broker.go`), auth middleware and `/v1/keys` (`auth.go`), request mapping (`agent.go`), UI serving (`ui.go`; files embedded by `assets.go` behind the `ui` build tag, `assets_stub.go` fallback), `realm-ui/` React app |
+| `http/` | Server handler (`handler.go`), the chamber write module every PUT/PATCH/DELETE goes through (`write.go`: `chamberWriter.Write`, no HTTP in its interface), the chamber read module every read, evaluation, and their streams go through (`read.go`: `chamberReader`, who may be told why a chamber cannot be parsed), constraints across chambers (`constraints.go`), request lifecycle: per-request deadlines, request IDs, access log, panic recovery (`lifecycle.go`), evaluation endpoint and CORS (`evaluate.go`), subtree reads and watches (`subtree.go`), the per-change shared view cache that every stream reads through (`views.go`), the API's contract, `/v1/openapi.json` and `/v1/realm.schema.json`, and the `Link` to it on every API response (`contract.go`), server-sent event streams (`stream.go`: `openStream` owns the order a stream opens in, subscribe before reading and prepare before responding; `streamEvents` serves a chamber or evaluation stream) and their gzip (`compress.go`: `Accept-Encoding` parsing, a pooled per-batch deflate writer with sync flushes), stream broker (`broker.go`), auth middleware and `/v1/keys` (`auth.go`), request mapping (`agent.go`), UI serving (`ui.go`; files embedded by `assets.go` behind the `ui` build tag, `assets_stub.go` fallback), `realm-ui/` React app |
 | `api/response.go` | Shared HTTP response envelope |
 | `trace/otel.go` | OpenTelemetry setup |
 | `helper/logging/` | zerolog `TracedLogger` (context-aware, trace-correlated) |
@@ -289,6 +291,15 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   the shared contract tests hold it to what `Update` and the change feed need.
   List its options that never hold a secret in `loggableOption`
   (`cmd/server.go`): the server's debug log masks every other option.
+- **Add or change a route:** register it in `newRouter` (`http/handler.go`),
+  and describe it in `sdk/schema/openapi.json`: each method, query
+  parameter, status, header, and body (by `$ref` into `realm.schema.json`
+  for wire types), a stream's events in `itemSchema`, and `security: [{}]`
+  only if it answers without credentials (see `publicPaths`).
+  `http/contract_test.go` fails on a route or method the document leaves
+  out, and on a route public where the document says it is not, or the
+  reverse; add the operation to `test/openapi.e2e.test.ts`, whose run fails on
+  an operation it never sends.
 - **Add a CLI subcommand:** add a `*cobra.Command` in `cmd/`, register it in an
   `init()` with `rootCmd.AddCommand(...)`.
 

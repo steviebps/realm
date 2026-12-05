@@ -1,0 +1,2262 @@
+{
+  "openapi": "3.2.1",
+  "info": {
+    "title": "realm",
+    "version": "1",
+    "summary": "Feature flags in hierarchical chambers, served over HTTP.",
+    "description": "The HTTP API of a realm server. Flags live in chambers, at paths such as `/prod/web/`; a chamber inherits the flags of the chambers above it. The JSON types are defined by the wire schema, `realm.schema.json`, served beside this document at `/v1/realm.schema.json`, which this document refers to.\n\nSuccessful responses wrap their value as `{\"data\": …}`; failures carry `{\"errors\": [messages]}`. Server errors (500) carry only a generic message. Every response under `/v1/`, and of `/healthz` and `/readyz`, links to this document with `Link: </v1/openapi.json>; rel=\"describedby\"`, and carries an `X-Request-Id` (echoing a valid one the request sent).\n\nOperations need an API key or a session, except those whose `security` allows none (`[{}]`): health, readiness, this contract, sign-in, and `/v1/auth/me`. A server without an `auth` config takes every request without credentials. Invalid credentials are refused (401) on every route.\n\nWrites are strict and reads are lenient: a write is refused when the wire schema would refuse it (and for more, see docs/ARCHITECTURE.md), while SDKs read chambers a newer server writes, so a response of a newer server may fail this document's schemas and still be read.\n\nStreams are server-sent events (`text/event-stream`), described by each response's `itemSchema` as OpenAPI 3.2 models events: `event`, `data` (JSON, as `contentSchema` describes), and `id`. Streams send a comment (`: ping`) every 30 seconds, never send `retry`, do not read `Last-Event-ID`, and close after 20 to 25 minutes, when clients reconnect.",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    }
+  },
+  "tags": [
+    {
+      "name": "chambers",
+      "description": "Read, write, and watch chambers."
+    },
+    {
+      "name": "evaluation",
+      "description": "Evaluate a chamber's flags for a context on the server, for browsers and services that do not evaluate themselves."
+    },
+    {
+      "name": "metadata",
+      "description": "Change history and the attribute catalog."
+    },
+    {
+      "name": "auth",
+      "description": "Sign-in, the caller, and API keys. The sign-in and key routes exist only when the server's config has an `auth` section."
+    },
+    {
+      "name": "operations",
+      "description": "Health, readiness, and this contract."
+    }
+  ],
+  "servers": [
+    {
+      "url": "/",
+      "description": "The server serving this document."
+    }
+  ],
+  "security": [
+    {
+      "apiKey": []
+    },
+    {
+      "session": []
+    }
+  ],
+  "paths": {
+    "/v1/chambers/{path}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ChamberPath"
+        }
+      ],
+      "get": {
+        "tags": [
+          "chambers"
+        ],
+        "operationId": "getChamber",
+        "summary": "Read or watch a chamber",
+        "description": "Reads the chamber at the path. What is read depends on the query:\n\n- no query: the inherited view, the chamber's flags over those of the chambers above it (a chamber that does not exist is 404);\n- `inherit=false`: the chamber exactly as stored, with its `ETag`, which writes are checked against;\n- `inherit=layers`: the lineage the inherited view is built from (`Layers`), with the stored chamber's `ETag`;\n- `subtree=true`: the inherited view of the path and of every chamber below it (`Subtree`), root first and parents before children, gzipped when the request accepts it; the root is never 404;\n- `list=true` (or the `LIST` method): the names below the path (`Names`);\n- `watch=true`: a stream of the inherited view (`chamber` events), or with `subtree=true`, of every view of the subtree (`chamber`, `deleted`, and `synced` events).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Inherit"
+          },
+          {
+            "$ref": "#/components/parameters/Subtree"
+          },
+          {
+            "$ref": "#/components/parameters/List"
+          },
+          {
+            "$ref": "#/components/parameters/Watch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The chamber, its layers, its subtree, or the names below it; or with watch=true, a stream. A chamber stream sends a `chamber` event (the inherited view) on opening, when the chamber exists, and again after each change that alters it; it sends nothing when the chamber is deleted. A subtree stream sends a snapshot, a `chamber` event for the root and for each path below it that holds a chamber, then `deleted` for each path held before that is gone (after a resync), then `synced`; then `chamber` and `deleted` events as views change. It sends a snapshot again when more than 1,024 paths change at once.",
+            "headers": {
+              "X-Realm-Revision": {
+                "$ref": "#/components/headers/Revision"
+              },
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Content-Encoding": {
+                "$ref": "#/components/headers/ContentEncoding"
+              },
+              "Vary": {
+                "$ref": "#/components/headers/Vary"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "realm.schema.json#/$defs/Chamber"
+                        }
+                      },
+                      "required": [
+                        "data"
+                      ],
+                      "additionalProperties": false,
+                      "description": "The inherited view, or with inherit=false the stored chamber."
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/Layers"
+                        }
+                      },
+                      "required": [
+                        "data"
+                      ],
+                      "additionalProperties": false,
+                      "description": "inherit=layers"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/Subtree"
+                        }
+                      },
+                      "required": [
+                        "data"
+                      ],
+                      "additionalProperties": false,
+                      "description": "subtree=true"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/Names"
+                        }
+                      },
+                      "required": [
+                        "data"
+                      ],
+                      "additionalProperties": false,
+                      "description": "list=true"
+                    }
+                  ]
+                }
+              },
+              "text/event-stream": {
+                "itemSchema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ChamberEvent"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DeletedEvent"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SyncedEvent"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "description": "The subtree holds more chambers than the server serves at once (10,000 by default): read a smaller one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/TooManyStreams"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "chambers"
+        ],
+        "operationId": "putChamber",
+        "summary": "Create or replace a chamber",
+        "description": "Stores the chamber at the path, replacing any there. The body is checked strictly: see the wire schema. `If-Match` and `If-None-Match` make the write conditional on the stored chamber's ETag (`If-None-Match: *` creates only).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "realm.schema.json#/$defs/Chamber"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Stored. The body is `null`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "null"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/Timeout"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "chambers"
+        ],
+        "operationId": "patchChamber",
+        "summary": "Change flags of a chamber",
+        "description": "Replaces the flags the body names in the stored chamber, keeping the rest; it cannot remove a flag. The chamber must exist (otherwise 400).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "realm.schema.json#/$defs/Chamber"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Stored.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/Timeout"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "chambers"
+        ],
+        "operationId": "deleteChamber",
+        "summary": "Delete a chamber",
+        "description": "Deletes the chamber at the path, keeping the chambers below it; with `recursive=true`, deletes them too, in one change (not at `/`).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Recursive"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "recursive=true: what was deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Deleted"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Deleted."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          }
+        }
+      },
+      "additionalOperations": {
+        "LIST": {
+          "tags": [
+            "chambers"
+          ],
+          "operationId": "listChamber",
+          "summary": "List the names below a path",
+          "description": "As `GET` with `list=true`.",
+          "responses": {
+            "200": {
+              "description": "The names below the path.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "data": {
+                        "$ref": "#/components/schemas/Names"
+                      }
+                    },
+                    "required": [
+                      "data"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "500": {
+              "$ref": "#/components/responses/ServerError"
+            }
+          }
+        }
+      }
+    },
+    "/v1/evaluate/{path}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ChamberPath"
+        }
+      ],
+      "post": {
+        "tags": [
+          "evaluation"
+        ],
+        "operationId": "evaluate",
+        "summary": "Evaluate a chamber's flags",
+        "description": "Evaluates the inherited view of the chamber for the context in the body (an empty body is an empty context), and returns each flag's value, without its rules. Flags of types the server cannot serve are left out. With `watch=true` it streams the values (`flags` events): once, then whenever they change, by a write or when a schedule starts or ends.\n\nBrowsers may call it with an `evaluate` key: every response allows any origin (`Access-Control-Allow-Origin: *`, exposing `X-Realm-Revision` and `Retry-After`), and a CORS preflight (`OPTIONS` with `Access-Control-Request-Method`) is answered 204 before authentication. A read or write key, or the admin key, sent with an `Origin` header is refused (403).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Watch"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "realm.schema.json#/$defs/EvaluationContext"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Each flag's value; or with watch=true, a stream of them.",
+            "headers": {
+              "X-Realm-Revision": {
+                "$ref": "#/components/headers/Revision"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Evaluation"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "text/event-stream": {
+                "itemSchema": {
+                  "$ref": "#/components/schemas/FlagsEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/Timeout"
+          },
+          "413": {
+            "description": "The body is over 64 KiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/TooManyStreams"
+          }
+        }
+      }
+    },
+    "/v1/history/{path}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ChamberPath"
+        }
+      ],
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "operationId": "getHistory",
+        "summary": "Read a chamber's history",
+        "description": "Lists the changes to the chamber at the path, newest first (the last 200), without the chambers; with `revision`, returns that change with the chamber it stored.",
+        "parameters": [
+          {
+            "name": "revision",
+            "in": "query",
+            "description": "A revision of the chamber's history.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The changes, or one change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Revision"
+                          }
+                        }
+                      },
+                      "required": [
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/Revision"
+                        }
+                      },
+                      "required": [
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/catalog": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "operationId": "getCatalog",
+        "summary": "Read the attribute catalog",
+        "description": "The labels of known attribute values, by attribute (for the UI). Needs read access at `/`.",
+        "responses": {
+          "200": {
+            "description": "The catalog.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Catalog"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/v1/catalog/{attribute}": {
+      "parameters": [
+        {
+          "name": "attribute",
+          "in": "path",
+          "required": true,
+          "description": "An attribute, such as `tenant`.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "operationId": "getCatalogAttribute",
+        "summary": "Read an attribute's labels",
+        "responses": {
+          "200": {
+            "description": "The attribute's labels.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/CatalogValues"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "metadata"
+        ],
+        "operationId": "replaceCatalogAttribute",
+        "summary": "Replace an attribute's labels",
+        "description": "Admins only. `POST` does the same.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogValues"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Stored."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "metadata"
+        ],
+        "operationId": "patchCatalogAttribute",
+        "summary": "Change an attribute's labels",
+        "description": "Admins only. Sets the labels the body names; a null label removes the value.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The attribute's labels now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/CatalogValues"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "metadata"
+        ],
+        "operationId": "deleteCatalogAttribute",
+        "summary": "Remove an attribute from the catalog",
+        "description": "Admins only.",
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "metadata"
+        ],
+        "operationId": "postCatalogAttribute",
+        "summary": "Replace an attribute's labels",
+        "description": "Admins only. As `PUT`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogValues"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Stored."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/v1/auth/me": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "getMe",
+        "summary": "Describe the caller",
+        "description": "Who the caller is and what they may do, and the sign-in providers. Without credentials, `user` is null. Served with or without an `auth` config.",
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Me"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/v1/auth/login/{provider}": {
+      "parameters": [
+        {
+          "name": "provider",
+          "in": "path",
+          "required": true,
+          "description": "A sign-in provider's name, from the config.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "signIn",
+        "summary": "Start signing in",
+        "description": "Redirects the browser to the provider, setting a short-lived login cookie.",
+        "security": [
+          {}
+        ],
+        "parameters": [
+          {
+            "name": "returnTo",
+            "in": "query",
+            "description": "Where to return after signing in: a path under `/ui/` (otherwise `/ui/`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "To the provider.",
+            "headers": {
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "Set-Cookie": {
+                "$ref": "#/components/headers/SetCookie"
+              }
+            }
+          },
+          "404": {
+            "description": "No provider has that name.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The sign-in could not start.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The provider could not be reached.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/callback/{provider}": {
+      "parameters": [
+        {
+          "name": "provider",
+          "in": "path",
+          "required": true,
+          "description": "A sign-in provider's name, from the config.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "signInCallback",
+        "summary": "Finish signing in",
+        "description": "Where the provider returns the browser. Sets the session cookie and redirects to where the sign-in started.",
+        "security": [
+          {}
+        ],
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Signed in.",
+            "headers": {
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "Set-Cookie": {
+                "$ref": "#/components/headers/SetCookie"
+              }
+            }
+          },
+          "400": {
+            "description": "The sign-in expired or its state does not match.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The provider refused, or its identity could not be checked.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The config grants this identity no role.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No provider has that name.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "signOut",
+        "summary": "Sign out",
+        "security": [
+          {}
+        ],
+        "responses": {
+          "204": {
+            "description": "The session cookie is cleared.",
+            "headers": {
+              "Set-Cookie": {
+                "$ref": "#/components/headers/SetCookie"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/keys": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "listKeys",
+        "summary": "List API keys",
+        "description": "Admins only. Oldest first.",
+        "responses": {
+          "200": {
+            "description": "The keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Key"
+                      }
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "createKey",
+        "summary": "Create an API key",
+        "description": "Admins only. The key's token is returned once, here.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewKey"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The key, and its token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/CreatedKey"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/v1/keys/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "A key's id.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "revokeKey",
+        "summary": "Revoke an API key",
+        "description": "Admins only.",
+        "responses": {
+          "204": {
+            "description": "Revoked."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "operationId": "health",
+        "summary": "Liveness",
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "The server is up.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "const": "ok\n"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "operationId": "ready",
+        "summary": "Readiness",
+        "description": "Whether the server should receive traffic: its storage answers (checked at most once a second), and it is not shutting down.",
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "Ready.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "const": "ok\n"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not ready, and why.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "enum": [
+                    "draining\n",
+                    "storage unavailable\n"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "operationId": "getOpenAPI",
+        "summary": "This document",
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "The OpenAPI document of this server's API.",
+            "headers": {
+              "ETag": {
+                "description": "A strong ETag of the file, for revalidation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/openapi+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "openapi": {
+                      "type": "string"
+                    },
+                    "paths": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "openapi",
+                    "paths"
+                  ]
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged since the ETag the request sent (If-None-Match)."
+          }
+        }
+      }
+    },
+    "/v1/realm.schema.json": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "operationId": "getWireSchema",
+        "summary": "The wire schema",
+        "description": "The JSON Schema of the types this document refers to.",
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "The wire schema.",
+            "headers": {
+              "ETag": {
+                "description": "A strong ETag of the file, for revalidation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/schema+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "$defs": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "$defs"
+                  ]
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged since the ETag the request sent (If-None-Match)."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ChamberPath": {
+        "description": "A chamber path: rooted, ending in `/`.",
+        "type": "string",
+        "pattern": "^/(.+/)?$"
+      },
+      "Errors": {
+        "description": "Why a request failed.",
+        "type": "object",
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "errors"
+        ],
+        "additionalProperties": false
+      },
+      "Names": {
+        "description": "The names below a path, sorted by most storages: `.` for a chamber at the path itself, and `<name>/` for each path below it. Null on some storages for a path with nothing below it.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string"
+        }
+      },
+      "Deleted": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "description": "The paths of the chambers deleted, sorted.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChamberPath"
+            }
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "additionalProperties": false
+      },
+      "Layer": {
+        "description": "One chamber of a lineage: its flags when it is `ok`, or why it cannot be parsed when it is `invalid`; a `missing` chamber contributes nothing.",
+        "type": "object",
+        "properties": {
+          "path": {
+            "$ref": "#/components/schemas/ChamberPath"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "missing",
+              "invalid"
+            ]
+          },
+          "rules": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "realm.schema.json#/$defs/Flag"
+            }
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "Layers": {
+        "description": "The lineage of a chamber's inherited view.",
+        "type": "object",
+        "properties": {
+          "inheritable": {
+            "description": "Whether the server applies inheritance.",
+            "type": "boolean"
+          },
+          "layers": {
+            "description": "The chamber, then each parent chamber its view consults, nearest first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Layer"
+            }
+          },
+          "sources": {
+            "description": "For each flag served at the path, the path of the chamber whose definition is served. Null exactly when `error` is set.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ChamberPath"
+            }
+          },
+          "sealedBy": {
+            "description": "For each flag a parent seals, the farthest parent sealing it.",
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ChamberPath"
+            }
+          },
+          "hidden": {
+            "description": "For each sealed flag defined anyway below its seal, the chambers defining it, nearest first.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/ChamberPath"
+              }
+            }
+          },
+          "error": {
+            "description": "Why the inherited view cannot be built.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "inheritable",
+          "layers",
+          "sources"
+        ],
+        "additionalProperties": false
+      },
+      "View": {
+        "description": "The inherited view of a path of a subtree: its flags, or why they cannot be built.",
+        "type": "object",
+        "properties": {
+          "path": {
+            "$ref": "#/components/schemas/ChamberPath"
+          },
+          "rules": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "realm.schema.json#/$defs/Flag"
+            }
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "rules"
+            ]
+          },
+          {
+            "required": [
+              "error"
+            ]
+          }
+        ]
+      },
+      "Subtree": {
+        "description": "The views of a path and of each path below it that holds a chamber, root first and parents before children.",
+        "type": "object",
+        "properties": {
+          "chambers": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/View"
+                }
+              ],
+              "properties": {
+                "path": true,
+                "rules": true,
+                "error": true,
+                "revision": {
+                  "description": "The storage revision of the view, when the storage tracks revisions.",
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "unevaluatedProperties": false
+            }
+          }
+        },
+        "required": [
+          "chambers"
+        ],
+        "additionalProperties": false
+      },
+      "Evaluation": {
+        "type": "object",
+        "properties": {
+          "flags": {
+            "$ref": "realm.schema.json#/$defs/EvaluatedFlags"
+          }
+        },
+        "required": [
+          "flags"
+        ],
+        "additionalProperties": false
+      },
+      "Revision": {
+        "description": "One change to a chamber. A listing leaves out `chamber`.",
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "actor": {
+            "description": "Who made the change: a user's email, `key:<name> (<id>)`, `key:admin`, or without auth the X-Realm-Actor the request sent (`anonymous` by default).",
+            "type": "string"
+          },
+          "operation": {
+            "enum": [
+              "put",
+              "patch",
+              "delete"
+            ]
+          },
+          "etag": {
+            "description": "The chamber's ETag after the change; absent for deletes.",
+            "type": "string"
+          },
+          "chamber": {
+            "description": "The chamber stored by the change.",
+            "oneOf": [
+              {
+                "$ref": "realm.schema.json#/$defs/Chamber"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "revision",
+          "time",
+          "actor",
+          "operation"
+        ],
+        "additionalProperties": false
+      },
+      "Catalog": {
+        "description": "Labels of attribute values, by attribute, then value.",
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogValues": {
+        "type": "object",
+        "properties": {
+          "values": {
+            "description": "Labels by value.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "values"
+        ],
+        "additionalProperties": false
+      },
+      "CatalogChange": {
+        "type": "object",
+        "properties": {
+          "values": {
+            "description": "Labels by value; null removes the value.",
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "required": [
+          "values"
+        ],
+        "additionalProperties": false
+      },
+      "Principal": {
+        "description": "The caller of a request.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "user",
+              "key",
+              "adminKey",
+              "anonymous"
+            ]
+          },
+          "id": {
+            "description": "A user's email, a key's id, `admin` for the admin key, or the anonymous caller's name.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "description": "The sign-in provider of a user.",
+            "type": "string"
+          },
+          "role": {
+            "description": "A user's role on every chamber (`admin` for the admin key and anonymous callers).",
+            "enum": [
+              "none",
+              "viewer",
+              "editor",
+              "admin"
+            ]
+          },
+          "paths": {
+            "description": "A user's higher roles at and beneath paths.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "$ref": "#/components/schemas/ChamberPath"
+                },
+                "role": {
+                  "enum": [
+                    "none",
+                    "viewer",
+                    "editor",
+                    "admin"
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "role"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "access": {
+            "description": "What a key may do.",
+            "enum": [
+              "evaluate",
+              "read",
+              "write"
+            ]
+          },
+          "path": {
+            "description": "The path a key's access is limited to.",
+            "$ref": "#/components/schemas/ChamberPath"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "role"
+        ],
+        "additionalProperties": false
+      },
+      "Me": {
+        "type": "object",
+        "properties": {
+          "authEnabled": {
+            "type": "boolean"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Principal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "canEdit": {
+            "description": "Whether the caller may write at `/`.",
+            "type": "boolean"
+          },
+          "isAdmin": {
+            "type": "boolean"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "type": {
+                  "enum": [
+                    "oidc",
+                    "github"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "displayName",
+                "type"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "authEnabled",
+          "user",
+          "canEdit",
+          "isAdmin",
+          "providers"
+        ],
+        "additionalProperties": false
+      },
+      "Key": {
+        "description": "An API key, without its secret.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "access": {
+            "enum": [
+              "evaluate",
+              "read",
+              "write"
+            ]
+          },
+          "path": {
+            "$ref": "#/components/schemas/ChamberPath"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "access",
+          "path",
+          "createdAt",
+          "createdBy"
+        ],
+        "additionalProperties": false
+      },
+      "NewKey": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "access": {
+            "enum": [
+              "evaluate",
+              "read",
+              "write"
+            ]
+          },
+          "path": {
+            "description": "The path the key's access is limited to: `/` when empty.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "access"
+        ],
+        "additionalProperties": false
+      },
+      "CreatedKey": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/Key"
+          },
+          "token": {
+            "description": "The key's token, sent as `Authorization: Bearer <token>`. Shown only once.",
+            "type": "string",
+            "pattern": "^realm_[^_]+_[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "key",
+          "token"
+        ],
+        "additionalProperties": false
+      },
+      "ChamberEvent": {
+        "description": "A view: of a chamber stream, the inherited chamber; of a subtree stream, a path's view (without id when it cannot be built).",
+        "type": "object",
+        "properties": {
+          "event": {
+            "const": "chamber"
+          },
+          "data": {
+            "type": "string",
+            "contentMediaType": "application/json",
+            "contentSchema": {
+              "oneOf": [
+                {
+                  "$ref": "realm.schema.json#/$defs/Chamber"
+                },
+                {
+                  "$ref": "#/components/schemas/View"
+                }
+              ]
+            }
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$",
+            "description": "The storage revision the data was read at, when the storage tracks revisions (as X-Realm-Revision)."
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "DeletedEvent": {
+        "description": "Subtree streams: a path no longer holds a chamber.",
+        "type": "object",
+        "properties": {
+          "event": {
+            "const": "deleted"
+          },
+          "data": {
+            "type": "string",
+            "contentMediaType": "application/json",
+            "contentSchema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "$ref": "#/components/schemas/ChamberPath"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "SyncedEvent": {
+        "description": "Subtree streams: the snapshot is complete.",
+        "type": "object",
+        "properties": {
+          "event": {
+            "const": "synced"
+          },
+          "data": {
+            "type": "string",
+            "contentMediaType": "application/json",
+            "contentSchema": {
+              "type": "object",
+              "properties": {
+                "chambers": {
+                  "description": "The views the snapshot holds.",
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "chambers"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "FlagsEvent": {
+        "description": "Each flag's value.",
+        "type": "object",
+        "properties": {
+          "event": {
+            "const": "flags"
+          },
+          "data": {
+            "type": "string",
+            "contentMediaType": "application/json",
+            "contentSchema": {
+              "$ref": "#/components/schemas/Evaluation"
+            }
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$",
+            "description": "The storage revision the data was read at, when the storage tracks revisions (as X-Realm-Revision)."
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "parameters": {
+      "ChamberPath": {
+        "name": "path",
+        "in": "path",
+        "required": true,
+        "description": "A chamber path, without its leading `/`: segments separated by `/`, such as `prod/web/` (empty for the root chamber, `/`). Slashes may be sent as they are or as `%2F`; a trailing slash is optional. Paths under `_realm/` are reserved, and `..` is refused.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Inherit": {
+        "name": "inherit",
+        "in": "query",
+        "description": "`false` reads the chamber as stored; `layers` reads its lineage. Neither combines with `subtree=true`, and `layers` does not combine with `watch=true`.",
+        "schema": {
+          "enum": [
+            "true",
+            "false",
+            "layers"
+          ]
+        }
+      },
+      "Subtree": {
+        "name": "subtree",
+        "in": "query",
+        "description": "Read, or with `watch=true` stream, the views of the path and of every chamber below it.",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      "List": {
+        "name": "list",
+        "in": "query",
+        "description": "List the names below the path.",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      "Watch": {
+        "name": "watch",
+        "in": "query",
+        "description": "Stream server-sent events instead (exactly `true`).",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      "Recursive": {
+        "name": "recursive",
+        "in": "query",
+        "description": "Delete the chambers below the path too.",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      "IfMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "description": "Write only if the stored chamber has one of these ETags (`*`: any).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "IfNoneMatch": {
+        "name": "If-None-Match",
+        "in": "header",
+        "description": "Write only if the stored chamber has none of these ETags (`*`: only if there is no chamber).",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "headers": {
+      "Revision": {
+        "description": "The storage revision of the response: the highest among the chamber and the parents its view merges. Absent when the storage does not track revisions.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        }
+      },
+      "ETag": {
+        "description": "The stored chamber's ETag, for If-Match and If-None-Match.",
+        "schema": {
+          "type": "string",
+          "pattern": "^\"[0-9a-f]{24}\"$"
+        }
+      },
+      "ContentEncoding": {
+        "description": "`gzip` for a subtree read or stream when the request accepts it.",
+        "schema": {
+          "const": "gzip"
+        }
+      },
+      "Vary": {
+        "description": "Subtree reads and streams vary by `Accept-Encoding`.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Location": {
+        "schema": {
+          "type": "string"
+        }
+      },
+      "SetCookie": {
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "The request is invalid: its path, query, or body.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "No credentials where the route needs them, or invalid credentials on any route.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        },
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "const": "Bearer realm=\"realm\""
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The caller may not do this, here.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "There is nothing at the path.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "Timeout": {
+        "description": "The body did not arrive in time.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "A chamber above cannot be parsed, so chambers below it cannot be written until it is fixed; or the chamber kept changing under the write.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "PreconditionFailed": {
+        "description": "The stored chamber does not match If-Match or If-None-Match.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        },
+        "headers": {
+          "ETag": {
+            "$ref": "#/components/headers/ETag"
+          }
+        }
+      },
+      "TooLarge": {
+        "description": "The body is over 4 MiB, or the change is larger than the storage takes at once.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "TooManyStreams": {
+        "description": "The server holds as many streams as it serves: try again later.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            }
+          }
+        }
+      },
+      "ServerError": {
+        "description": "The server failed. The message is generic, except for a chamber that cannot be parsed, which a caller who may read it is told about.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "apiKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An API key's token (`realm_<id>_<secret>`), or the admin key of the server's config. Keys are scoped to a path, with `evaluate`, `read`, or `write` access. A server without an `auth` config takes requests without credentials."
+      },
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "realm_session",
+        "description": "A signed-in user's session (`__Host-realm_session` over HTTPS). Writes with a session must come from the server's own origin."
+      }
+    }
+  }
+}

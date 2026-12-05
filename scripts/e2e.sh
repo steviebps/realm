@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end checks against a real realm server: the CLI, the HTTP API,
-# subtree reads and watches, the Go SDK, the TypeScript SDK, graceful
-# shutdown, and a server bootstrapped by a config-declared admin key.
+# subtree reads and watches, the Go SDK, the TypeScript SDK, every response
+# and stream event against the OpenAPI document (sdk/schema/openapi.json),
+# graceful shutdown, and a server bootstrapped by a config-declared admin key.
 #
 #   go build -o realm . && (cd sdk/typescript && npm ci) && ./scripts/e2e.sh ./realm
 #
@@ -168,7 +169,7 @@ echo "== Go SDK"
 (cd "$root" && REALM_E2E_ADDRESS="$addr" go test -count=1 -run '^TestE2E' ./pkg/)
 
 echo "== TypeScript SDK"
-(cd "$root/sdk/typescript" && REALM_E2E_ADDRESS="$addr" npx vitest run test/e2e.test.ts)
+(cd "$root/sdk/typescript" && REALM_E2E_ADDRESS="$addr" npx vitest run test/e2e.test.ts test/openapi.e2e.test.ts)
 
 echo "== graceful shutdown with an open stream"
 curl -sN "$addr/v1/chambers/e2e/?watch=true" >/dev/null &
@@ -250,6 +251,9 @@ curl -s -H "Authorization: Bearer $admin" "$auth_addr/v1/history/prod/app/" | gr
 cli "$admin" keys revoke "$id" 2>/dev/null || fail "admin key could not revoke $id"
 [ "$(tok=$token status GET "$auth_addr/v1/chambers/prod/app/")" = 401 ] || fail "revoked key still works"
 [ "$(tok=$admin status GET "$auth_addr/v1/keys")" = 200 ] || fail "admin key stopped working"
+
+echo "== the API's responses against its OpenAPI document, with auth"
+(cd "$root/sdk/typescript" && REALM_E2E_ADMIN_ADDRESS="$auth_addr" REALM_E2E_ADMIN_KEY="$admin" npx vitest run test/openapi.e2e.test.ts)
 
 kill -TERM "$pid"
 wait "$pid" 2>/dev/null || true

@@ -21,6 +21,7 @@ import (
 	"github.com/steviebps/realm/helper/logging"
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
+	"github.com/steviebps/realm/sdk/schema"
 	"github.com/steviebps/realm/utils"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
@@ -97,12 +98,46 @@ func NewHandler(ctx context.Context, config HandlerConfig) (http.Handler, error)
 			return nil, err
 		}
 	}
-	return handle(ctx, config, authn), nil
+	return handle(ctx, config, authn, newRouter(ctx, config, authn)), nil
 }
 
-func handle(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator) http.Handler {
+// handle puts the middleware every request goes through around the routes
+// of mux.
+func handle(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator, mux *router) http.Handler {
 	logger := logging.Ctx(ctx)
-	mux := http.NewServeMux()
+	timeoutHandler := wrapWithTimeout(withCORS(evaluatePrefix, withPrincipal(authn, mux)), hc.RequestTimeout)
+	// One span per request, around authentication too, so refused requests
+	// are traced and measured like the rest.
+	instrumented := otelhttp.NewHandler(wrapCommonHandler(timeoutHandler), "realm",
+		otelhttp.WithFilter(traced),
+		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
+			return r.Method + " " + routeOf(r.URL.Path)
+		}),
+	)
+	return withLifecycle(instrumented, logger, hc.RequestTimeout)
+}
+
+// router is a ServeMux that remembers the patterns registered on it, so that
+// tests can hold the OpenAPI document (sdk/schema/openapi.json) to the
+// routes the server serves.
+type router struct {
+	*http.ServeMux
+	patterns []string
+}
+
+func (r *router) Handle(pattern string, h http.Handler) {
+	r.ServeMux.Handle(pattern, h)
+	r.patterns = append(r.patterns, pattern)
+}
+
+func (r *router) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	r.Handle(pattern, http.HandlerFunc(h))
+}
+
+// newRouter registers the server's routes, each behind the middleware handle
+// puts around them all.
+func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator) *router {
+	mux := &router{ServeMux: http.NewServeMux()}
 	brk := newBroker(hc.MaxStreams)
 
 	if uiExists {
@@ -149,22 +184,15 @@ func handle(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator) ht
 	// Readiness: storage answers and the server is not draining. Also public
 	// and untraced.
 	mux.HandleFunc("GET /readyz", handleReady(storage.Raw(hc.Storage), hc.Draining))
-
-	timeoutHandler := wrapWithTimeout(withCORS(evaluatePrefix, withPrincipal(authn, mux)), hc.RequestTimeout)
-	// One span per request, around authentication too, so refused requests
-	// are traced and measured like the rest.
-	instrumented := otelhttp.NewHandler(wrapCommonHandler(timeoutHandler), "realm",
-		otelhttp.WithFilter(traced),
-		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
-			return r.Method + " " + routeOf(r.URL.Path)
-		}),
-	)
-	return withLifecycle(instrumented, logger, hc.RequestTimeout)
+	// The API's contract (see contract.go). Public (see publicPaths).
+	mux.Handle("GET "+openAPIPath, serveContract(schema.OpenAPI, "application/openapi+json"))
+	mux.Handle("GET "+wireSchemaPath, serveContract(schema.Wire, "application/schema+json"))
+	return mux
 }
 
 // routes are the registered route prefixes, used to name spans with low
 // cardinality.
-var routes = []string{"/v1/chambers/", "/v1/evaluate/", "/v1/history/", "/v1/catalog", "/v1/auth/", "/v1/keys", "/ui/"}
+var routes = []string{"/v1/chambers/", "/v1/evaluate/", "/v1/history/", "/v1/catalog", "/v1/auth/", "/v1/keys", openAPIPath, wireSchemaPath, "/ui/"}
 
 // routeOf returns the route prefix serving path, or "other".
 func routeOf(path string) string {
@@ -226,6 +254,9 @@ func wrapCommonHandler(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
 		h.Set("Referrer-Policy", "no-referrer")
+		if isAPIPath(r.URL.Path) {
+			h.Set("Link", describedBy)
+		}
 		if r.TLS != nil {
 			// served over HTTPS by realm itself: keep browsers on HTTPS
 			h.Set("Strict-Transport-Security", "max-age=31536000")

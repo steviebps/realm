@@ -12,11 +12,13 @@ import (
 	"github.com/steviebps/realm/utils"
 )
 
-// publicPaths need no credentials: liveness, readiness, the UI's static assets, and
-// sign-in itself. Every other route refuses requests without them. A path
-// ending in "/" also covers the path without it, so "/ui" reaches the
-// router's redirect to "/ui/".
-var publicPaths = []string{"/healthz", "/readyz", "/ui/", "/v1/auth/"}
+// publicPaths need no credentials: liveness, readiness, the UI's static assets,
+// sign-in itself, and the API's contract. Every other route refuses requests
+// without them. Each covers the paths it prefixes, so a route added beneath
+// one is public too: TestOpenAPISecurity holds every route to the document's
+// security. A path ending in "/" also covers the path without it, so "/ui"
+// reaches the router's redirect to "/ui/".
+var publicPaths = []string{"/healthz", "/readyz", "/ui/", "/v1/auth/", openAPIPath, wireSchemaPath}
 
 func isPublic(path string) bool {
 	return slices.ContainsFunc(publicPaths, func(p string) bool {
