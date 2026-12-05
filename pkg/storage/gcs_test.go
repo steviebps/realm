@@ -3,6 +3,7 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 
 	gcs "cloud.google.com/go/storage"
@@ -33,5 +34,32 @@ func TestGCSErrorMapsNotFound(t *testing.T) {
 				t.Errorf("gcsError(%v) = %v, want the error passed on", tt.err, err)
 			}
 		})
+	}
+}
+
+// TestGCSStorageIntegration runs against a real Google Cloud Storage bucket or
+// an emulator. It is skipped unless REALM_GCS_TEST_BUCKET is set; credentials
+// come from the standard Google chain, or none with STORAGE_EMULATOR_HOST,
+// e.g. against fake-gcs-server:
+//
+//	mkdir -p /tmp/gcs/realm-test
+//	fake-gcs-server -scheme http -port 4443 -data /tmp/gcs
+//	STORAGE_EMULATOR_HOST=localhost:4443 REALM_GCS_TEST_BUCKET=realm-test go test ./pkg/storage -run GCS
+//
+// Each run writes under a fresh prefix and deletes what it wrote.
+func TestGCSStorageIntegration(t *testing.T) {
+	bucket := os.Getenv("REALM_GCS_TEST_BUCKET")
+	if bucket == "" {
+		t.Skip("REALM_GCS_TEST_BUCKET not set")
+	}
+
+	testBucketStorage(t, func(prefix string) (Storage, error) {
+		return NewGCSStorage(map[string]string{"bucket": bucket, "prefix": prefix})
+	})
+}
+
+func TestNewGCSStorageRequiresBucket(t *testing.T) {
+	if _, err := NewGCSStorage(map[string]string{"prefix": "realm"}); err == nil {
+		t.Fatal("NewGCSStorage without a bucket: expected an error")
 	}
 }

@@ -367,7 +367,7 @@ resumes from `Last-Event-ID` yet.
 | `file` | `file.go` | JSON files on disk |
 | `boltdb` | `boltdb.go` | embedded bbolt key/value store; `Transactional` (one process) |
 | `bigcache` | `bigcache.go` | in-memory (dev / cache tier) |
-| `gcs` | `gcs.go` | Google Cloud Storage |
+| `gcs` | `gcs.go` | Google Cloud Storage (`bucket`, `prefix`, `endpoint`); same object layout as `s3` (`bucket.go`) |
 | `s3` | `s3.go` | Amazon S3 or S3-compatible (`bucket`, `region`, `prefix`, `endpoint`, `force_path_style`) |
 | `postgres` | `postgres.go` | PostgreSQL (`url`, `max_conns`); `Transactional` and `Watchable`, safe for many replicas |
 | `etcd` | `etcd.go` | etcd v3 (`endpoints`, `prefix`, auth and TLS options); `Transactional` and `Watchable`, safe for many replicas |
