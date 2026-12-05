@@ -234,8 +234,9 @@ func TestContractServed(t *testing.T) {
 			}
 
 			res, body = serve(t, h, http.MethodGet, tt.path, http.Header{"Accept-Encoding": {"gzip"}})
-			if res.Header.Get("Content-Encoding") != "gzip" || res.Header.Get("ETag") != etag {
-				t.Fatalf("gzip: Content-Encoding %q, ETag %q", res.Header.Get("Content-Encoding"), res.Header.Get("ETag"))
+			// a range of one encoding must never be joined to the other
+			if zipped := res.Header.Get("ETag"); res.Header.Get("Content-Encoding") != "gzip" || zipped == "" || zipped == etag {
+				t.Fatalf("gzip: Content-Encoding %q, ETag %q (plain: %q)", res.Header.Get("Content-Encoding"), zipped, etag)
 			}
 			zr, err := gzip.NewReader(strings.NewReader(body))
 			if err != nil {
