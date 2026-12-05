@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -75,10 +76,13 @@ const (
 	LifecyclePermanent Lifecycle = "permanent"
 )
 
-// known reports whether this version of realm knows l. Reads accept any
-// lifecycle; ParseChamber refuses one it does not know.
+// lifecycles lists the lifecycles this version of realm knows.
+var lifecycles = []Lifecycle{LifecycleTemporary, LifecyclePermanent}
+
+// known reports whether this version of realm knows l, or l is unset. Reads
+// accept any lifecycle; ParseChamber refuses one it does not know.
 func (l Lifecycle) known() bool {
-	return l == "" || l == LifecycleTemporary || l == LifecyclePermanent
+	return l == "" || slices.Contains(lifecycles, l)
 }
 
 // flagFields holds a flag's fields beside its Rule, decoded from any flag,

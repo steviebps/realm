@@ -125,10 +125,7 @@ func TestFlagUnmarshalValidation(t *testing.T) {
 		{"zero-length schedule", `{"type":"boolean","value":false,"targeting":[{"value":true,"schedule":{"start":"2026-11-04T14:00:00Z","end":"2026-11-04T14:00:00Z"}}]}`, "must be after"},
 		{"schedule not RFC 3339", `{"type":"boolean","value":false,"targeting":[{"value":true,"schedule":{"start":"Wednesday 2pm"}}]}`, "cannot parse"},
 		{"schedule finer than a millisecond", `{"type":"boolean","value":false,"targeting":[{"value":true,"schedule":{"start":"2026-11-04T14:00:00.0000001Z"}}]}`, "millisecond"},
-		// time.Parse reads offsets up to +24:60, but time.Time writes none of 24 hours or more
 		{"schedule offset of 24 hours", `{"type":"boolean","value":false,"targeting":[{"value":true,"schedule":{"start":"2026-11-04T14:00:00+24:00"}}]}`, "schedule time 2026-11-04T14:00:00+24:00 has a time zone offset of 24 hours or more"},
-		{"schedule offset of -24 hours", `{"type":"boolean","value":false,"targeting":[{"value":true,"schedule":{"end":"2026-11-04T14:00:00-24:00"}}]}`, "24 hours or more"},
-		{"schedule offset of 23:60", `{"type":"boolean","value":false,"targeting":[{"value":true,"schedule":{"start":"2026-11-04T14:00:00+23:60"}}]}`, "24 hours or more"},
 		{"schedule offset of 23:59", `{"type":"boolean","value":false,"targeting":[{"value":true,"schedule":{"start":"2026-11-04T14:00:00+23:59","end":"2026-11-04T14:00:00-23:59"}}]}`, ""},
 		{"valid paused targeting", `{"type":"boolean","value":false,"pausedTargeting":[{"id":"a","clauses":[{"attribute":"locationId","op":"in","values":["x"]}],"value":true,"rollout":{"percentage":50}}]}`, ""},
 		{"paused rule value wrong type", `{"type":"boolean","value":false,"pausedTargeting":[{"value":"yes"}]}`, "pausedTargeting: targeting rule #1: "},

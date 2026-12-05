@@ -3,6 +3,7 @@ import { Ajv2020 } from 'ajv/dist/2020.js';
 import formats from 'ajv-formats';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { isFlagType, isOperator } from '../src/validate.js';
 
 // The wire schema, sdk/schema/realm.schema.json, describes the JSON realm
 // writes and its writes accept. These tests hold it to the TypeScript SDK's
@@ -90,89 +91,96 @@ describe('the wire schema and the conformance cases', () => {
   });
 });
 
-// The declarations of src/types.ts: each interface's properties, whether
-// optional, and each union of string literals.
+// The string literals of a union type, sorted, or undefined when type is not one.
+function literals(type: ts.TypeNode | undefined): string[] | undefined {
+  if (!type || !ts.isUnionTypeNode(type)) return undefined;
+  const values = type.types.map((t) =>
+    ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) ? t.literal.text : '',
+  );
+  return values.includes('') ? undefined : values.sort();
+}
+
+// The declarations of src/types.ts: each interface's properties, and each
+// type alias.
 function declarations() {
   const file = ts.createSourceFile(
     'types.ts',
     readFileSync(new URL('../src/types.ts', import.meta.url), 'utf8'),
     ts.ScriptTarget.Latest,
   );
-  const literals = (type: ts.TypeNode | undefined): string[] | undefined => {
-    if (!type || !ts.isUnionTypeNode(type)) return undefined;
-    const values = type.types.map((t) =>
-      ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) ? t.literal.text : undefined,
-    );
-    return values.every((v) => v !== undefined) ? (values as string[]).sort() : undefined;
-  };
-  const interfaces = new Map<string, Map<string, { optional: boolean; literals?: string[] }>>();
-  const unions = new Map<string, string[]>();
-  const others: string[] = [];
+  const interfaces = new Map<string, Map<string, ts.PropertySignature>>();
+  const aliases = new Map<string, ts.TypeNode>();
   for (const statement of file.statements) {
     if (ts.isInterfaceDeclaration(statement)) {
-      const props = new Map<string, { optional: boolean; literals?: string[] }>();
+      const props = new Map<string, ts.PropertySignature>();
       for (const member of statement.members) {
-        if (ts.isPropertySignature(member) && ts.isIdentifier(member.name)) {
-          props.set(member.name.text, {
-            optional: member.questionToken !== undefined,
-            literals: literals(member.type),
-          });
-        }
+        if (ts.isPropertySignature(member) && ts.isIdentifier(member.name)) props.set(member.name.text, member);
       }
       interfaces.set(statement.name.text, props);
     } else if (ts.isTypeAliasDeclaration(statement)) {
-      const values = literals(statement.type);
-      if (values) unions.set(statement.name.text, values);
-      else others.push(statement.name.text);
+      aliases.set(statement.name.text, statement.type);
     }
   }
-  return { interfaces, unions, others };
+  return { interfaces, aliases };
 }
 
 describe('the wire schema and src/types.ts', () => {
-  const { interfaces, unions, others } = declarations();
-  // the $defs each type of src/types.ts declares
-  const objects: Record<string, string> = {
-    Chamber: 'Chamber',
-    Flag: 'Flag',
-    TargetingRule: 'TargetingRule',
-    Clause: 'Clause',
-    Rollout: 'Rollout',
-    Schedule: 'Schedule',
-    Schema: 'Constraints',
-    EvaluationContext: 'EvaluationContext',
-    EvaluatedFlag: 'EvaluatedFlag',
-  };
-  const enums: Record<string, string> = { FlagType: 'FlagType', Operator: 'Operator', Lifecycle: 'Lifecycle' };
-  const maps: Record<string, string> = { EvaluatedFlags: 'EvaluatedFlags' };
+  const { interfaces, aliases } = declarations();
+  const objects = [
+    'Chamber',
+    'Flag',
+    'TargetingRule',
+    'Clause',
+    'Rollout',
+    'Schedule',
+    'Schema',
+    'EvaluationContext',
+    'EvaluatedFlag',
+  ];
+  const enums = ['FlagType', 'Operator', 'Lifecycle'];
+  const wire = [...objects, ...enums, 'EvaluatedFlags'];
+  // the $defs entry of a type: types.ts names constraints Schema
+  const defOf = (name: string) => (name === 'Schema' ? 'Constraints' : name);
   // JSON only the TypeScript SDK reads and writes
-  const sdkOnly = new Set(['InitialState']);
-  // $defs that declare no type of their own: the format of a string
-  const formatsOnly = new Set(['SemanticVersion', 'Time']);
+  const sdkOnly = ['InitialState'];
+  // $defs that declare no type of their own: string formats, and the keywords constraints on each type may have
+  const parts = [
+    'SemanticVersion',
+    'Time',
+    'NumberConstraints',
+    'StringConstraints',
+    'ObjectConstraints',
+    'ArrayConstraints',
+    'BooleanConstraints',
+  ];
 
   it('declares every wire type', () => {
-    const declared = [...interfaces.keys(), ...unions.keys(), ...others].filter((name) => !sdkOnly.has(name));
-    expect(declared.sort()).toEqual([...Object.keys(objects), ...Object.keys(enums), ...Object.keys(maps)].sort());
-    const defs = Object.keys(schema.$defs).filter((name) => !formatsOnly.has(name));
-    expect(defs.sort()).toEqual([...Object.values(objects), ...Object.values(enums), ...Object.values(maps)].sort());
+    expect([...interfaces.keys(), ...aliases.keys()].sort()).toEqual([...wire, ...sdkOnly].sort());
+    expect(Object.keys(schema.$defs).sort()).toEqual([...wire.map(defOf), ...parts].sort());
   });
 
-  it.each(Object.entries(objects))('%s has the properties of $defs/%s', (name, def) => {
+  it.each(objects)('%s has the properties of its $defs entry', (name) => {
     const props = interfaces.get(name)!;
-    const node = schema.$defs[def]!;
+    const node = schema.$defs[defOf(name)]!;
     expect([...props.keys()].sort()).toEqual(Object.keys(node.properties ?? {}).sort());
     // what the server always writes, the schema requires, and the type does not make optional
-    const required = [...props].filter(([, p]) => !p.optional).map(([n]) => n);
+    const required = [...props].filter(([, p]) => !p.questionToken).map(([n]) => n);
     expect(required.sort()).toEqual([...(node.required ?? [])].sort());
   });
 
-  it.each(Object.entries(enums))('%s lists the values of $defs/%s', (name, def) => {
-    expect(unions.get(name)).toEqual([...schema.$defs[def]!.enum!].sort());
+  it.each(enums)('%s lists the values of its $defs entry', (name) => {
+    expect(literals(aliases.get(name))).toEqual([...schema.$defs[name]!.enum!].sort());
   });
 
   it('Schema.type lists the types of $defs/Constraints', () => {
-    expect(interfaces.get('Schema')!.get('type')!.literals).toEqual(
+    expect(literals(interfaces.get('Schema')!.get('type')!.type)).toEqual(
       [...schema.$defs.Constraints!.properties!.type!.enum!].sort(),
     );
+  });
+
+  // Their sets hold only values of the types, which list the values of the schema.
+  it('reads accept every flag type and operator of the schema', () => {
+    expect(schema.$defs.FlagType!.enum!.filter((t) => !isFlagType(t))).toEqual([]);
+    expect(schema.$defs.Operator!.enum!.filter((op) => !isOperator(op))).toEqual([]);
   });
 });

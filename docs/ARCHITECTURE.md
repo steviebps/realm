@@ -45,10 +45,9 @@ value of another type than its flag's, a null value (but a custom flag's
 targeting value), a clause without an attribute or values, a semver clause
 without exactly one valid version, a rollout percentage outside [0, 100], a
 schedule without a bound, out of order, not RFC 3339 to the millisecond, or
-with a time zone offset of 24 hours or more (which `time.Parse` reads but
-realm could not write back), duplicate rule ids, or a removed field. One
-such flag refuses the whole chamber. A flag of an unknown type and a clause with an unknown operator are
-not errors: they are kept as they were read and never served or matched, so
+with a time zone offset of 24 hours or more, duplicate rule ids, or a
+removed field. One such flag refuses the whole chamber. A flag of an
+unknown type and a clause with an unknown operator are not errors: they are kept as they were read and never served or matched, so
 older SDKs survive newer servers. The TypeScript SDK refuses exactly the same
 chambers (`sdk/typescript/src/validate.ts`); `sdk/conformance/evaluation.json`
 lists them under `refused`, and both SDKs' tests run it. Both read a null
@@ -65,9 +64,12 @@ root, and the flag, targeting rule, clause, rollout, schedule, constraints,
 evaluation context, and evaluated flags under `$defs`, for editors,
 validators, and an SDK in another language to start from. It is strict
 where reads are lenient, so a chamber a newer server sends can fail it and
-still be read; and writes check a few things no schema can say (unique rule
-ids, a schedule's order, constraints that agree with each other and with
-the chambers above). `pkg/wireschema_test.go` holds it to the Go types, and
+still be read. Writes check what no schema can say, too: targeting rule ids
+are unique within a flag, a schedule ends after it starts, a number fits a
+64-bit float, a flag's values satisfy its constraints and those of the flag
+in each chamber above, a constraints schema's bounds and enum agree with
+each other, and writes below a sealed flag leave it alone.
+`pkg/wireschema_test.go` holds it to the Go types, and
 `sdk/typescript/test/schema.test.ts` to the TypeScript types and to the
 cases in `sdk/conformance`.
 

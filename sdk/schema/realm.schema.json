@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/steviebps/realm/master/sdk/schema/realm.schema.json",
   "title": "realm wire types",
-  "description": "The JSON realm's API serves and its SDKs read, in the form a realm server writes it and its writes accept. The root validates a chamber; every other wire type is under $defs. Readers are more lenient than this schema, so that older SDKs survive newer servers: they ignore fields they do not know, keep a clause with an operator they do not know (it never matches) and a flag of a type they do not know (it cannot be served), and accept a null flag (it hides its parents' definitions and serves nothing). Writes are checked further than a schema can say: targeting rule ids are unique within a flag, a schedule ends after it starts, a number fits a 64-bit float, a flag's values satisfy its constraints and those of the flag in each chamber above, a constraints schema's bounds and enum agree with each other, and writes below a sealed flag leave it alone. Kept in step with pkg (pkg/wireschema_test.go) and sdk/typescript/src/types.ts (sdk/typescript/test/schema.test.ts).",
+  "description": "The JSON realm's API serves and its SDKs read, in the form a realm server writes it and its writes accept. The root validates a chamber; every other wire type is under $defs. Readers are more lenient than this schema, so that older SDKs survive newer servers, and writes check more than a schema can say: see docs/ARCHITECTURE.md.",
   "$ref": "#/$defs/Chamber",
   "$defs": {
     "Chamber": {
@@ -65,49 +65,40 @@
       },
       "allOf": [
         {
-          "if": { "required": ["type"], "properties": { "type": { "const": "string" } } },
+          "if": { "properties": { "type": { "const": "string" } } },
           "then": {
             "properties": {
               "value": { "type": "string" },
               "targeting": { "items": { "properties": { "value": { "type": "string" } } } },
               "pausedTargeting": { "items": { "properties": { "value": { "type": "string" } } } },
-              "constraints": {
-                "properties": { "type": { "const": "string" } },
-                "propertyNames": { "enum": ["type", "enum", "minLength", "maxLength"] }
-              }
+              "constraints": { "$ref": "#/$defs/StringConstraints", "properties": { "type": { "const": "string" } } }
             }
           }
         },
         {
-          "if": { "required": ["type"], "properties": { "type": { "const": "number" } } },
+          "if": { "properties": { "type": { "const": "number" } } },
           "then": {
             "properties": {
               "value": { "type": "number" },
               "targeting": { "items": { "properties": { "value": { "type": "number" } } } },
               "pausedTargeting": { "items": { "properties": { "value": { "type": "number" } } } },
-              "constraints": {
-                "properties": { "type": { "enum": ["number", "integer"] } },
-                "propertyNames": { "enum": ["type", "enum", "minimum", "maximum", "multipleOf"] }
-              }
+              "constraints": { "$ref": "#/$defs/NumberConstraints", "properties": { "type": { "enum": ["number", "integer"] } } }
             }
           }
         },
         {
-          "if": { "required": ["type"], "properties": { "type": { "const": "boolean" } } },
+          "if": { "properties": { "type": { "const": "boolean" } } },
           "then": {
             "properties": {
               "value": { "type": "boolean" },
               "targeting": { "items": { "properties": { "value": { "type": "boolean" } } } },
               "pausedTargeting": { "items": { "properties": { "value": { "type": "boolean" } } } },
-              "constraints": {
-                "properties": { "type": { "const": "boolean" } },
-                "propertyNames": { "enum": ["type", "enum"] }
-              }
+              "constraints": { "$ref": "#/$defs/BooleanConstraints", "properties": { "type": { "const": "boolean" } } }
             }
           }
         },
         {
-          "if": { "required": ["type"], "properties": { "type": { "const": "custom" } } },
+          "if": { "properties": { "type": { "const": "custom" } } },
           "then": {
             "description": "A custom flag's default may be any JSON value but null; its targeting values may be null.",
             "properties": { "value": { "not": { "type": "null" } } }
@@ -152,10 +143,7 @@
       },
       "required": ["attribute", "op", "values"],
       "additionalProperties": false,
-      "if": {
-        "required": ["op"],
-        "properties": { "op": { "enum": ["semverGte", "semverLte"] } }
-      },
+      "if": { "properties": { "op": { "enum": ["semverGte", "semverLte"] } } },
       "then": {
         "description": "A semver operator takes exactly one value: a semantic version, with or without a leading v, whose minor and patch versions may be left out.",
         "properties": { "values": { "maxItems": 1, "items": { "$ref": "#/$defs/SemanticVersion" } } }
@@ -225,25 +213,45 @@
       "allOf": [
         {
           "if": { "required": ["type"], "properties": { "type": { "enum": ["number", "integer"] } } },
-          "then": { "propertyNames": { "enum": ["type", "enum", "minimum", "maximum", "multipleOf"] } }
+          "then": { "$ref": "#/$defs/NumberConstraints" }
         },
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "string" } } },
-          "then": { "propertyNames": { "enum": ["type", "enum", "minLength", "maxLength"] } }
+          "then": { "$ref": "#/$defs/StringConstraints" }
         },
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "object" } } },
-          "then": { "propertyNames": { "enum": ["type", "enum", "properties", "required", "additionalProperties"] } }
+          "then": { "$ref": "#/$defs/ObjectConstraints" }
         },
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "array" } } },
-          "then": { "propertyNames": { "enum": ["type", "enum", "items"] } }
+          "then": { "$ref": "#/$defs/ArrayConstraints" }
         },
         {
           "if": { "required": ["type"], "properties": { "type": { "enum": ["boolean", "null"] } } },
-          "then": { "propertyNames": { "enum": ["type", "enum"] } }
+          "then": { "$ref": "#/$defs/BooleanConstraints" }
         }
       ]
+    },
+    "NumberConstraints": {
+      "description": "The keywords constraints on numbers may have.",
+      "propertyNames": { "enum": ["type", "enum", "minimum", "maximum", "multipleOf"] }
+    },
+    "StringConstraints": {
+      "description": "The keywords constraints on strings may have.",
+      "propertyNames": { "enum": ["type", "enum", "minLength", "maxLength"] }
+    },
+    "ObjectConstraints": {
+      "description": "The keywords constraints on objects may have.",
+      "propertyNames": { "enum": ["type", "enum", "properties", "required", "additionalProperties"] }
+    },
+    "ArrayConstraints": {
+      "description": "The keywords constraints on arrays may have.",
+      "propertyNames": { "enum": ["type", "enum", "items"] }
+    },
+    "BooleanConstraints": {
+      "description": "The keywords constraints on booleans and nulls may have.",
+      "propertyNames": { "enum": ["type", "enum"] }
     },
     "EvaluationContext": {
       "description": "Who flags are evaluated for: the body of POST /v1/evaluate/<path>. key identifies the subject (a user id, say); it is the key attribute, and the attribute rollouts bucket on by default.",

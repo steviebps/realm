@@ -3,6 +3,7 @@ package realm
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 // Rule is a typed value: a type ("string", "number", "boolean", or "custom")
@@ -85,13 +86,12 @@ func (t *Rule) assertType(data json.RawMessage) error {
 	return &UnsupportedTypeError{t.Type}
 }
 
+// flagTypes lists the flag types this version of realm can serve.
+var flagTypes = []string{"string", "number", "boolean", "custom"}
+
 // knownType reports whether this version of realm can serve flags of type t.
 func knownType(t string) bool {
-	switch t {
-	case "string", "number", "boolean", "custom":
-		return true
-	}
-	return false
+	return slices.Contains(flagTypes, t)
 }
 
 type UnsupportedTypeError struct {

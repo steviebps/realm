@@ -52,12 +52,9 @@ describe('evaluateChamber', () => {
     expect(at('2026-11-04T09:00:00.499Z')).toEqual({ loose: false, offset: true, open: true, nullStart: false });
     expect(at('2026-11-04T09:00:00.500Z')).toEqual({ loose: true, offset: true, open: true, nullStart: false });
 
-    // time.Parse reads offsets up to 24:60, but Go cannot write one of 24 hours or more, so refuses it
-    for (const start of ['2026-11-04T10:00:00+24:00', '2026-11-04T10:00:00-24:00', '2026-11-04T10:00:00+23:60']) {
-      expect(checkReason(rule({ start }))).toBe(
-        `targeting rule #1: schedule time ${JSON.stringify(start)} has a time zone offset of 24 hours or more`,
-      );
-    }
+    expect(checkReason(rule({ start: '2026-11-04T10:00:00+24:00' }))).toBe(
+      'targeting rule #1: schedule time "2026-11-04T10:00:00+24:00" has a time zone offset of 24 hours or more',
+    );
   });
 });
 

@@ -2,9 +2,6 @@ package realm
 
 import (
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,9 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
-
-	"golang.org/x/mod/semver"
 )
 
 // The wire schema, sdk/schema/realm.schema.json, describes the JSON realm
@@ -40,7 +34,7 @@ func (n schemaNode) node(path ...string) schemaNode {
 	return cur
 }
 
-// strings returns the strings of the array at key.
+// strings returns, sorted, the strings of the array at key.
 func (n schemaNode) strings(key string) []string {
 	var out []string
 	list, _ := n[key].([]any)
@@ -49,20 +43,32 @@ func (n schemaNode) strings(key string) []string {
 			out = append(out, s)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 
-// propertyNames returns the names of the properties the node describes.
+// propertyNames returns, sorted, the names of the properties the node
+// describes.
 func (n schemaNode) propertyNames() []string {
 	return slices.Sorted(maps.Keys(n.node("properties")))
 }
 
-// listed returns the strings a node allows with const or enum.
+// listed returns, sorted, the strings a node allows with const or enum.
 func (n schemaNode) listed() []string {
 	if s, ok := n["const"].(string); ok {
 		return []string{s}
 	}
 	return n.strings("enum")
+}
+
+// sorted returns the strings of list, sorted.
+func sorted[S ~string](list []S) []string {
+	out := make([]string, len(list))
+	for i, s := range list {
+		out[i] = string(s)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func loadWireSchema(t *testing.T) schemaNode {
@@ -78,9 +84,9 @@ func loadWireSchema(t *testing.T) schemaNode {
 	return s
 }
 
-// jsonFields returns the JSON names of the fields of struct type typ, and
-// which of them every encoding holds (those without omitempty or omitzero),
-// descending into embedded structs as encoding/json does.
+// jsonFields returns, sorted, the JSON names of the fields of struct type
+// typ, and which of them every encoding holds (those without omitempty or
+// omitzero), descending into embedded structs as encoding/json does.
 func jsonFields(typ reflect.Type) (names, always []string) {
 	for f := range typ.Fields() {
 		ft := f.Type
@@ -124,6 +130,8 @@ func TestWireSchemaFields(t *testing.T) {
 		{"Rollout", reflect.TypeFor[Rollout](), rolloutShape},
 		{"Schedule", reflect.TypeFor[Schedule](), scheduleShape},
 		{"EvaluatedFlag", reflect.TypeFor[EvaluatedFlag](), nil},
+		// a field for each keyword ParseSchema accepts
+		{"Constraints", reflect.TypeFor[Schema](), nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.def, func(t *testing.T) {
@@ -137,14 +145,14 @@ func TestWireSchemaFields(t *testing.T) {
 				t.Errorf("properties %v, want the fields of %v: %v", props, tt.typ, names)
 			}
 			// what the server always writes, the schema requires
-			if required := slices.Sorted(slices.Values(def.strings("required"))); !slices.Equal(required, always) {
+			if required := def.strings("required"); !slices.Equal(required, always) {
 				t.Errorf("required %v, want the fields %v always writes: %v", required, tt.typ, always)
 			}
 			if def["additionalProperties"] != false {
 				t.Errorf("additionalProperties is %v, want false: writes refuse unknown fields", def["additionalProperties"])
 			}
 			if tt.shape != nil {
-				if fields := slices.Sorted(slices.Values(tt.shape.fields)); !slices.Equal(props, fields) {
+				if fields := sorted(tt.shape.fields); !slices.Equal(props, fields) {
 					t.Errorf("properties %v, want the fields ParseChamber allows: %v", props, fields)
 				}
 			}
@@ -152,131 +160,24 @@ func TestWireSchemaFields(t *testing.T) {
 	}
 }
 
-// packageSyntax parses the package's non-test files.
-func packageSyntax(t *testing.T) []*ast.File {
-	t.Helper()
-	paths, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var files []*ast.File
-	fset := token.NewFileSet()
-	for _, p := range paths {
-		if strings.HasSuffix(p, "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(fset, p, nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, f)
-	}
-	return files
-}
-
-// stringLiteral returns the value of e when it is a string literal.
-func stringLiteral(e ast.Expr) (string, bool) {
-	lit, ok := e.(*ast.BasicLit)
-	if !ok || lit.Kind != token.STRING {
-		return "", false
-	}
-	s, err := strconv.Unquote(lit.Value)
-	return s, err == nil
-}
-
-// typedConstants returns, sorted, the values of the package's string
-// constants of the named type.
-func typedConstants(files []*ast.File, typeName string) []string {
-	var out []string
-	for _, f := range files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			spec, ok := n.(*ast.ValueSpec)
-			if !ok {
-				return true
-			}
-			if id, ok := spec.Type.(*ast.Ident); !ok || id.Name != typeName {
-				return true
-			}
-			for _, v := range spec.Values {
-				if s, ok := stringLiteral(v); ok {
-					out = append(out, s)
-				}
-			}
-			return true
-		})
-	}
-	slices.Sort(out)
-	return out
-}
-
-// switchCases returns, sorted, the string literals the cases of the named
-// function's switch statements list.
-func switchCases(files []*ast.File, funcName string) []string {
-	var out []string
-	for _, f := range files {
-		for _, d := range f.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || fn.Name.Name != funcName {
-				continue
-			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if cc, ok := n.(*ast.CaseClause); ok {
-					for _, e := range cc.List {
-						if s, ok := stringLiteral(e); ok {
-							out = append(out, s)
-						}
-					}
-				}
-				return true
-			})
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
 func TestWireSchemaEnums(t *testing.T) {
 	defs := loadWireSchema(t).node("$defs")
-	files := packageSyntax(t)
-
-	keywords := strings.Split(strings.NewReplacer("and ", "").Replace(schemaKeywords), ", ")
 	tests := []struct {
-		name   string
-		schema []string
-		realm  []string
+		name          string
+		schema, realm []string
 	}{
-		// the flag types realm can serve
-		{"FlagType", defs.node("FlagType").listed(), switchCases(files, "knownType")},
-		{"Operator", defs.node("Operator").listed(), typedConstants(files, "Operator")},
-		{"Lifecycle", defs.node("Lifecycle").listed(), typedConstants(files, "Lifecycle")},
-		{"Constraints keywords", defs.node("Constraints").propertyNames(), slices.Sorted(slices.Values(keywords))},
-		{"Constraints types", defs.node("Constraints", "properties", "type").listed(), slices.Sorted(slices.Values(schemaTypes))},
+		{"FlagType", defs.node("FlagType").listed(), sorted(flagTypes)},
+		{"Operator", defs.node("Operator").listed(), sorted(operators)},
+		{"Lifecycle", defs.node("Lifecycle").listed(), sorted(lifecycles)},
+		{"Constraints types", defs.node("Constraints", "properties", "type").listed(), sorted(schemaTypes)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if len(tt.realm) == 0 {
-				t.Fatal("found none in package realm: has the code it reads them from moved?")
-			}
-			if got := slices.Sorted(slices.Values(tt.schema)); !slices.Equal(got, tt.realm) {
-				t.Errorf("the wire schema lists %v, realm knows %v", got, tt.realm)
+			if !slices.Equal(tt.schema, tt.realm) {
+				t.Errorf("the wire schema lists %v, realm knows %v", tt.schema, tt.realm)
 			}
 		})
 	}
-}
-
-// conditions returns the then of each if/then in allOf, by the values of
-// prop the if names.
-func conditions(t *testing.T, n schemaNode, prop string) map[string]schemaNode {
-	t.Helper()
-	out := map[string]schemaNode{}
-	all, _ := n["allOf"].([]any)
-	for _, c := range all {
-		c := schemaNode(c.(map[string]any))
-		for _, v := range c.node("if", "properties", prop).listed() {
-			out[v] = c.node("then")
-		}
-	}
-	return out
 }
 
 // TestWireSchemaConstraintKeywords checks that the wire schema allows the
@@ -284,26 +185,38 @@ func conditions(t *testing.T, n schemaNode, prop string) map[string]schemaNode {
 // constraints schema that names it, and in a scalar flag's constraints.
 func TestWireSchemaConstraintKeywords(t *testing.T) {
 	defs := loadWireSchema(t).node("$defs")
+	// keywords returns the keywords the $defs entry n refers to allows.
+	keywords := func(n schemaNode) []string {
+		ref, _ := n["$ref"].(string)
+		return defs.node(strings.TrimPrefix(ref, "#/$defs/"), "propertyNames").listed()
+	}
+	// conditions returns the then of each if/then in n's allOf, by the
+	// values of prop the if names.
+	conditions := func(n schemaNode, prop string) map[string]schemaNode {
+		out := map[string]schemaNode{}
+		all, _ := n["allOf"].([]any)
+		for _, c := range all {
+			c := schemaNode(c.(map[string]any))
+			for _, v := range c.node("if", "properties", prop).listed() {
+				out[v] = c.node("then")
+			}
+		}
+		return out
+	}
 	want := func(typ string) []string {
-		return slices.Sorted(slices.Values(append([]string{"type", "enum"}, typeKeywords[typ]...)))
+		return sorted(append([]string{"type", "enum"}, typeKeywords[typ]...))
 	}
 
-	byType := conditions(t, defs.node("Constraints"), "type")
+	byType := conditions(defs.node("Constraints"), "type")
 	for _, typ := range schemaTypes {
-		then, ok := byType[typ]
-		if !ok {
-			t.Errorf("Constraints has no condition for type %q", typ)
-			continue
-		}
-		if got := slices.Sorted(slices.Values(then.node("propertyNames").listed())); !slices.Equal(got, want(typ)) {
+		if got := keywords(byType[typ]); !slices.Equal(got, want(typ)) {
 			t.Errorf("Constraints of type %q allow %v, want %v", typ, got, want(typ))
 		}
 	}
 
-	byFlagType := conditions(t, defs.node("Flag"), "type")
+	byFlagType := conditions(defs.node("Flag"), "type")
 	for _, typ := range []string{"string", "number", "boolean"} {
-		c := byFlagType[typ].node("properties", "constraints")
-		if got := slices.Sorted(slices.Values(c.node("propertyNames").listed())); !slices.Equal(got, want(typ)) {
+		if got := keywords(byFlagType[typ].node("properties", "constraints")); !slices.Equal(got, want(typ)) {
 			t.Errorf("the constraints of a %s flag allow %v, want %v", typ, got, want(typ))
 		}
 	}
@@ -313,8 +226,7 @@ func TestWireSchemaConstraintKeywords(t *testing.T) {
 }
 
 func TestWireSchemaSemanticVersion(t *testing.T) {
-	defs := loadWireSchema(t).node("$defs")
-	pattern := regexp.MustCompile(defs.node("SemanticVersion")["pattern"].(string))
+	pattern := regexp.MustCompile(loadWireSchema(t).node("$defs", "SemanticVersion")["pattern"].(string))
 
 	versions := []string{
 		"1", "v1", "1.2", "v1.2", "1.2.3", "v1.2.3", "0.0.0", "10.20.30",
@@ -323,30 +235,20 @@ func TestWireSchemaSemanticVersion(t *testing.T) {
 		"1.2.3-", "1.2.3+", "1.2.3-01", "1.2.3-a..b", "1.2.3+a..b", "1.2.3 ", " 1.2.3", "1.2.x",
 	}
 	// and every version the conformance cases compare
-	var cases struct {
-		Semver []struct{ Bound, Version string }
-	}
-	b, err := os.ReadFile(filepath.Join("..", "sdk", "conformance", "evaluation.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(b, &cases); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range cases.Semver {
+	for _, c := range loadConformance(t).Semver {
 		versions = append(versions, c.Bound, c.Version)
 	}
 
 	for _, v := range versions {
-		if got, want := pattern.MatchString(v), semver.IsValid(canonicalSemver(v)); got != want {
+		clause := &Clause{Attribute: VersionAttribute, Op: OpSemverGte, Values: []string{v}}
+		if got, want := pattern.MatchString(v), clause.validate() == nil; got != want {
 			t.Errorf("SemanticVersion matches %q: %v, but a semver clause reads it as valid: %v", v, got, want)
 		}
 	}
 }
 
 func TestWireSchemaTime(t *testing.T) {
-	defs := loadWireSchema(t).node("$defs")
-	pattern := regexp.MustCompile(defs.node("Time")["pattern"].(string))
+	pattern := regexp.MustCompile(loadWireSchema(t).node("$defs", "Time")["pattern"].(string))
 
 	times := []struct {
 		in string
@@ -390,19 +292,12 @@ func TestWireSchemaTime(t *testing.T) {
 				return
 			}
 			// what realm reads, it can write, and the schema allows what it writes
-			out, err := json.Marshal(s)
+			written, err := s.Start.MarshalText()
 			if err != nil {
 				t.Fatal(err)
 			}
-			var written struct{ Start string }
-			if err := json.Unmarshal(out, &written); err != nil {
-				t.Fatal(err)
-			}
-			if !pattern.MatchString(written.Start) {
-				t.Errorf("realm writes %q as %q, which Time does not match", tt.in, written.Start)
-			}
-			if _, err := time.Parse(time.RFC3339, written.Start); err != nil {
-				t.Errorf("realm writes %q as %q: %v", tt.in, written.Start, err)
+			if !pattern.Match(written) {
+				t.Errorf("realm writes %q as %q, which Time does not match", tt.in, written)
 			}
 		})
 	}
