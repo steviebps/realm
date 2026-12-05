@@ -6,7 +6,7 @@
   "$ref": "#/$defs/Chamber",
   "$defs": {
     "Chamber": {
-      "description": "A namespace of flags, as GET /v1/chambers/<path> serves it (in the data of the response) and PUT /v1/chambers/<path> takes it.",
+      "description": "A namespace of flags, as `GET /v1/chambers/{path}` serves it (in the data of the response) and `POST /v1/chambers/{path}` takes it.",
       "type": "object",
       "properties": {
         "rules": {
@@ -254,7 +254,7 @@
       "propertyNames": { "enum": ["type", "enum"] }
     },
     "EvaluationContext": {
-      "description": "Who flags are evaluated for: the body of POST /v1/evaluate/<path>. key identifies the subject (a user id, say); it is the key attribute, and the attribute rollouts bucket on by default.",
+      "description": "Who flags are evaluated for: the body of `POST /v1/evaluate/{path}`. key identifies the subject (a user id, say); it is the key attribute, and the attribute rollouts bucket on by default.",
       "type": "object",
       "properties": {
         "key": { "type": "string" },
@@ -273,7 +273,7 @@
       "additionalProperties": false
     },
     "EvaluatedFlags": {
-      "description": "Flag results by flag key: the flags of POST /v1/evaluate/<path>'s response.",
+      "description": "Flag results by flag key: the flags of the response of `POST /v1/evaluate/{path}`.",
       "type": "object",
       "additionalProperties": { "$ref": "#/$defs/EvaluatedFlag" }
     }
