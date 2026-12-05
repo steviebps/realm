@@ -26,15 +26,38 @@ func backends(t *testing.T) map[string]Storage {
 	if os.Getenv(etcdtest.EnvEndpoints) != "" {
 		confs["etcd"] = etcdtest.Options(t)
 	}
+	for _, name := range []string{"gcs", "s3"} {
+		if conf := bucketTestOptions(t, name); conf != nil {
+			confs[name] = conf
+		}
+	}
 	for name, conf := range confs {
 		s, err := StorageOptions[name](conf)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		t.Cleanup(func() { _ = s.Close(context.Background()) })
+		t.Cleanup(func() {
+			if _, ok := conf["bucket"]; ok {
+				// a shared bucket keeps what a test leaves
+				clearStorage(t, s, "/")
+			}
+			_ = s.Close(context.Background())
+		})
 		out[name] = s
 	}
 	return out
+}
+
+// testBigCache returns an in-memory store, for tests that need any one
+// backend.
+func testBigCache(t *testing.T) Storage {
+	t.Helper()
+	s, err := NewBigCacheStorage(map[string]string{})
+	if err != nil {
+		t.Fatalf("bigcache: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	return s
 }
 
 func TestDeleteMissingIsNotFound(t *testing.T) {
@@ -50,11 +73,30 @@ func TestDeleteMissingIsNotFound(t *testing.T) {
 	}
 }
 
+func TestDeleteRemovesEntry(t *testing.T) {
+	ctx := context.Background()
+	for name, s := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			mustPut(t, s, "/a/b/", `{}`)
+			mustPut(t, s, "/a/", `{}`)
+			if err := s.Delete(ctx, "/a/b/"); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			if _, err := s.Get(ctx, "/a/b/"); !isNotFoundErr(err) {
+				t.Errorf("Get after Delete: expected NotFoundError, got %v", err)
+			}
+			if got := valueOf(t, s, "/a/"); got != `{}` {
+				t.Errorf("the parent's entry = %s after deleting its child", got)
+			}
+		})
+	}
+}
+
 func TestListImmediateChildren(t *testing.T) {
 	ctx := context.Background()
 	// these backends share the "." / "child/" listing format
 	all := backends(t)
-	for _, name := range []string{"file", "bigcache", "postgres", "etcd"} {
+	for _, name := range []string{"file", "bigcache", "postgres", "etcd", "gcs", "s3"} {
 		s, ok := all[name]
 		if !ok {
 			continue

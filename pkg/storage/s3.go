@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -21,11 +19,11 @@ import (
 )
 
 // S3Storage stores entries as objects in an Amazon S3 (or S3-compatible)
-// bucket, using the same object layout as GCSStorage.
+// bucket, using the same object layout as GCSStorage (see bucketLayout).
 type S3Storage struct {
+	bucketLayout
 	client *s3.Client
 	bucket string
-	prefix string
 	tracer trace.Tracer
 }
 
@@ -72,10 +70,10 @@ func NewS3Storage(conf map[string]string) (Storage, error) {
 	})
 
 	return &S3Storage{
-		client: client,
-		bucket: conf["bucket"],
-		prefix: strings.Trim(conf["prefix"], "/"),
-		tracer: otel.Tracer("github.com/steviebps/realm"),
+		bucketLayout: newBucketLayout(conf["prefix"]),
+		client:       client,
+		bucket:       conf["bucket"],
+		tracer:       otel.Tracer("github.com/steviebps/realm"),
 	}, nil
 }
 
@@ -184,15 +182,10 @@ func (s *S3Storage) List(ctx context.Context, prefix string) ([]string, error) {
 		return nil, err
 	}
 
-	listPrefix := s.withPrefix(strings.TrimPrefix(prefix, "/"))
-	if listPrefix != "" && !strings.HasSuffix(listPrefix, "/") {
-		listPrefix += "/"
-	}
-
-	keys := make([]string, 0)
+	listing := s.listing(prefix)
 	paginator := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
 		Bucket:    aws.String(s.bucket),
-		Prefix:    aws.String(listPrefix),
+		Prefix:    aws.String(listing.Prefix),
 		Delimiter: aws.String("/"),
 	})
 	for paginator.HasMorePages() {
@@ -202,36 +195,16 @@ func (s *S3Storage) List(ctx context.Context, prefix string) ([]string, error) {
 			return nil, fmt.Errorf("failed to list objects: %w", err)
 		}
 		for _, cp := range page.CommonPrefixes {
-			// "subdirectory"
-			keys = append(keys, strings.TrimPrefix(aws.ToString(cp.Prefix), listPrefix))
+			listing.addPrefix(aws.ToString(cp.Prefix))
 		}
 		for _, obj := range page.Contents {
-			if strings.HasSuffix(aws.ToString(obj.Key), "_"+objectEntryKey) {
-				// file
-				keys = append(keys, ".")
-			}
+			listing.addObject(aws.ToString(obj.Key))
 		}
 	}
 
-	slices.Sort(keys)
-
-	return keys, nil
+	return listing.result(), nil
 }
 
 func (s *S3Storage) Close(ctx context.Context) error {
 	return nil
-}
-
-// objectKey returns the object key for a logical path under the configured
-// prefix, using the layout shared with GCSStorage (see objectKeyFor).
-func (s *S3Storage) objectKey(logicalPath string) string {
-	return s.withPrefix(objectKeyFor(logicalPath))
-}
-
-// withPrefix places a relative object key under the configured prefix.
-func (s *S3Storage) withPrefix(key string) string {
-	if s.prefix == "" {
-		return key
-	}
-	return s.prefix + "/" + key
 }

@@ -336,7 +336,7 @@ func loggableOption(name string) bool {
 	switch name {
 	case "shards", "life_window", "clean_window", // bigcache
 		"cache", "source", // cacheable
-		"endpoints", "prefix", "username", // etcd (and s3's prefix)
+		"endpoints", "prefix", "username", // etcd (and gcs's and s3's prefix)
 		"ca_file", "cert_file", "key_file", // etcd
 		"path",                                             // file, boltdb
 		"bucket", "region", "endpoint", "force_path_style", // gcs, s3

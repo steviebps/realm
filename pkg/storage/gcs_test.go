@@ -35,3 +35,24 @@ func TestGCSErrorMapsNotFound(t *testing.T) {
 		})
 	}
 }
+
+// TestGCSStorageIntegration runs against a real Google Cloud Storage bucket or
+// an emulator. It is skipped unless REALM_GCS_TEST_BUCKET is set; credentials
+// come from the standard Google chain, or none with STORAGE_EMULATOR_HOST.
+// The variable also adds gcs to the contract tests every backend runs
+// (backends), so run the whole package, e.g. against fake-gcs-server:
+//
+//	mkdir -p /tmp/gcs/realm-test
+//	fake-gcs-server -scheme http -port 4443 -data /tmp/gcs
+//	STORAGE_EMULATOR_HOST=localhost:4443 REALM_GCS_TEST_BUCKET=realm-test go test ./pkg/storage
+//
+// Each test writes under a fresh prefix and deletes what it wrote.
+func TestGCSStorageIntegration(t *testing.T) {
+	testBucketStorage(t, "gcs")
+}
+
+func TestNewGCSStorageRequiresBucket(t *testing.T) {
+	if _, err := NewGCSStorage(map[string]string{"prefix": "realm"}); err == nil {
+		t.Fatal("NewGCSStorage without a bucket: expected an error")
+	}
+}
