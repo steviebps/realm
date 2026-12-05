@@ -12,14 +12,14 @@ import (
 	"github.com/steviebps/realm/utils"
 )
 
-// publicPaths need no credentials: liveness, readiness, the UI's static assets, and
-// sign-in itself. Every other route refuses requests without them. A path
-// ending in "/" also covers the path without it, so "/ui" reaches the
-// router's redirect to "/ui/".
+// publicPaths need no credentials: liveness, readiness, the UI's static assets,
+// sign-in itself, and the API's contract (see isContractPath). Every other
+// route refuses requests without them. A path ending in "/" also covers the
+// path without it, so "/ui" reaches the router's redirect to "/ui/".
 var publicPaths = []string{"/healthz", "/readyz", "/ui/", "/v1/auth/"}
 
 func isPublic(path string) bool {
-	return slices.ContainsFunc(publicPaths, func(p string) bool {
+	return isContractPath(path) || slices.ContainsFunc(publicPaths, func(p string) bool {
 		return strings.HasPrefix(path, p) || path == strings.TrimSuffix(p, "/")
 	})
 }

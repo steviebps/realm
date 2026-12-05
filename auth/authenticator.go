@@ -201,7 +201,8 @@ func (a *Authenticator) sameOrigin(r *http.Request) bool {
 func (a *Authenticator) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(LoginPath, a.handleLogin)
-	mux.HandleFunc(CallbackPath, a.handleCallback)
+	// providers redirect back with GET; the callback reads only the query
+	mux.HandleFunc("GET "+CallbackPath, a.handleCallback)
 	mux.HandleFunc(LogoutPath, a.handleLogout)
 	return mux
 }

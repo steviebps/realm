@@ -73,6 +73,23 @@ each other, and writes below a sealed flag leave it alone.
 `sdk/typescript/test/schema.test.ts` to the TypeScript types and to the
 cases in `sdk/conformance`.
 
+`sdk/schema/openapi.json` is an OpenAPI 3.2 document of the HTTP API: each
+route, method, query parameter, status, and header, with bodies by
+reference to the wire schema (`realm.schema.json#/$defs/…`, beside it), and
+the server-sent event streams as OpenAPI 3.2 describes them (`itemSchema`: an
+item per event, its `data` described by `contentSchema`). The server serves
+both, built into the binary (package `sdk/schema`), at `/v1/openapi.json`
+and `/v1/realm.schema.json`, without credentials, and every API response
+links to the document (`Link: </v1/openapi.json>; rel="describedby"`). The
+document is held to the server three ways: `http/contract_test.go` checks
+that every route the server registers (`newRouter` records them) is in it,
+and that the server answers each method it gives a path and refuses the
+rest; `sdk/typescript/test/openapi.test.ts` checks that it is a valid
+OpenAPI 3.2 document whose references resolve; and the end-to-end run
+(`scripts/e2e.sh`, `test/openapi.e2e.test.ts`) sends every operation it
+describes to a real server, with and without auth, and checks each response
+and stream event against it (`test/contract.ts`).
+
 The design rationale is in [design/targeting.md](design/targeting.md).
 
 ### Value resolution
@@ -112,7 +129,7 @@ locations at once. `seed` defaults to the flag key.
 ```
 realm client … ┐
 Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─► http.Handler ─► Storage
-                ┘        (OTel headers)         (GET/PUT/PATCH/DELETE/LIST)
+                ┘        (OTel headers)         (GET/POST/PATCH/DELETE/LIST)
 ```
 
 - **`client/http.go`** — the `HttpClient` used by both the CLI and the SDK;
