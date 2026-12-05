@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { checkExchange, operations, seen } from './contract.js';
+import { readEvents, type ServerSentEvent } from '../src/sse.js';
+import { checkExchange, type Exchange, operations, seen } from './contract.js';
 
 // Checks a real server's responses and stream events against the OpenAPI
 // document, sdk/schema/openapi.json, through every operation it describes.
@@ -16,60 +17,48 @@ const needAuth = ['listKeys', 'createKey', 'revokeKey', 'signIn', 'signInCallbac
 
 const problems: string[] = [];
 
-interface Sent {
-  status: number;
-  headers: Headers;
-  body: string;
-}
-
 /**
- * Sends a request and checks the response against the document. A stream is
- * read until `until` holds for the text read so far (or five seconds pass),
- * then closed.
+ * Sends a request and checks the response against the document. A stream's
+ * events are read as the SDKs read them, until `until` holds for those read
+ * so far, then the stream is closed; it fails if that takes five seconds.
  */
 async function send(
   url: string,
-  init: RequestInit & { until?: (text: string) => boolean; token?: string } = {},
-): Promise<Sent> {
+  init: RequestInit & { until?: (events: ServerSentEvent[]) => boolean; token?: string } = {},
+): Promise<Exchange> {
   const { until, token, ...rest } = init;
   const abort = new AbortController();
   const headers = new Headers(rest.headers);
   if (token) headers.set('Authorization', `Bearer ${token}`);
   const res = await fetch(url, { ...rest, headers, signal: abort.signal, redirect: 'manual' });
-  let body = '';
+  const x: Exchange = { method: rest.method ?? 'GET', url, status: res.status, headers: res.headers, body: '' };
   if (res.headers.get('content-type')?.startsWith('text/event-stream')) {
-    const reader = res.body!.getReader();
-    const decoder = new TextDecoder();
-    const deadline = setTimeout(() => abort.abort(), 5000);
-    try {
-      while (!until?.(body)) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        body += decoder.decode(value, { stream: true });
-      }
-    } catch (e) {
+    const events: ServerSentEvent[] = [];
+    await readEvents(
+      res.body!,
+      (event) => {
+        events.push(event);
+        if (until?.(events)) abort.abort();
+      },
+      5000,
+    ).catch((e: unknown) => {
       if (!abort.signal.aborted) throw e;
-    } finally {
-      clearTimeout(deadline);
-      abort.abort();
-    }
-    expect(until?.(body), `${rest.method ?? 'GET'} ${url}: the stream ended early: ${body}`).toBe(true);
+    });
+    expect(until?.(events), `${x.method} ${url}: the stream ended early: ${JSON.stringify(events)}`).toBe(true);
+    x.events = events;
   } else {
-    body = await res.text();
+    x.body = await res.text();
   }
-  problems.push(...(await checkExchange({ method: rest.method ?? 'GET', url, status: res.status, headers: res.headers, body })));
-  return { status: res.status, headers: res.headers, body };
+  problems.push(...(await checkExchange(x)));
+  return x;
 }
 
 const json = (body: unknown): RequestInit => ({ body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
-const events = (name: string, n = 1) => (text: string) => text.split(`event: ${name}\n`).length > n;
+const sent = (name: string) => (events: ServerSentEvent[]) => events.some((e) => e.event === name);
 
 /** Fails unless every operation in ids has been sent, and its response checked. */
 function expectExercised(ids: (id: string) => boolean) {
-  const missing = operations()
-    .filter(({ op }) => ids(op.operationId as string))
-    .filter(({ method, template }) => ![...seen].some((s) => s.startsWith(`${method} ${template} `)))
-    .map(({ op }) => op.operationId);
+  const missing = operations.map(({ op }) => op.operationId as string).filter((id) => ids(id) && !seen.has(id));
   expect(missing).toEqual([]);
 }
 
@@ -115,15 +104,15 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
   });
 
   it('streams chambers and subtrees', async () => {
-    const chamber = await send(`${base}child/?watch=true`, { until: events('chamber') });
+    const chamber = await send(`${base}child/?watch=true`, { until: sent('chamber') });
     expect(chamber.status).toBe(200);
 
     expect((await send(`${base}gone/`, { method: 'POST', ...json({ rules: {} }) })).status).toBe(201);
-    const tree = send(`${base}?subtree=true&watch=true`, { until: events('deleted') });
+    const tree = send(`${base}?subtree=true&watch=true`, { until: sent('deleted') });
     // once the snapshot is sent, a deletion follows it
     setTimeout(() => void send(`${base}gone/`, { method: 'DELETE' }), 300);
-    const { body } = await tree;
-    expect(body).toContain('event: synced\n');
+    const { events } = await tree;
+    expect(events!.map((e) => e.event)).toContain('synced');
   });
 
   it('evaluates flags, and streams them', async () => {
@@ -132,7 +121,7 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
     expect((await send(evaluate, { method: 'POST' })).status).toBe(200);
     expect((await send(evaluate, { method: 'POST', ...json({ key: 1 }) })).status).toBe(400);
     expect((await send(`${address}/v1/evaluate/contract/none/`, { method: 'POST' })).status).toBe(404);
-    const stream = await send(`${evaluate}?watch=true`, { method: 'POST', ...json({ key: 'vip' }), until: events('flags') });
+    const stream = await send(`${evaluate}?watch=true`, { method: 'POST', ...json({ key: 'vip' }), until: sent('flags') });
     expect(stream.status).toBe(200);
   });
 

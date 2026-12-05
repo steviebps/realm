@@ -83,8 +83,10 @@ and `/v1/realm.schema.json`, without credentials, and every API response
 links to the document (`Link: </v1/openapi.json>; rel="describedby"`). The
 document is held to the server three ways: `http/contract_test.go` checks
 that every route the server registers (`newRouter` records them) is in it,
-and that the server answers each method it gives a path and refuses the
-rest; `sdk/typescript/test/openapi.test.ts` checks that it is a valid
+that the server answers each method it gives a path and refuses the rest,
+and that exactly the operations it makes public (`security: [{}]`) answer
+without credentials on a server with auth (`publicPaths` are prefixes, so a
+route added beneath one would be public too); `sdk/typescript/test/openapi.test.ts` checks that it is a valid
 OpenAPI 3.2 document whose references resolve; and the end-to-end run
 (`scripts/e2e.sh`, `test/openapi.e2e.test.ts`) sends every operation it
 describes to a real server, with and without auth, and checks each response

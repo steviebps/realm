@@ -200,10 +200,10 @@ func (a *Authenticator) sameOrigin(r *http.Request) bool {
 // and LogoutPath.
 func (a *Authenticator) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc(LoginPath, a.handleLogin)
+	mux.HandleFunc("GET "+LoginPath, a.handleLogin)
 	// providers redirect back with GET; the callback reads only the query
 	mux.HandleFunc("GET "+CallbackPath, a.handleCallback)
-	mux.HandleFunc(LogoutPath, a.handleLogout)
+	mux.HandleFunc("POST "+LogoutPath, a.handleLogout)
 	return mux
 }
 
@@ -245,10 +245,6 @@ func (a *Authenticator) setCookie(w http.ResponseWriter, name, value, path strin
 // handleLogin starts a sign-in: GET /v1/auth/login/<provider>?returnTo=/ui/…
 func (a *Authenticator) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if r.Method != http.MethodGet {
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-		return
-	}
 	name := strings.TrimPrefix(r.URL.Path, LoginPath)
 	p, ok := a.providers[name]
 	if !ok {
@@ -338,10 +334,6 @@ func (a *Authenticator) handleCallback(w http.ResponseWriter, r *http.Request) {
 
 // handleLogout ends the session: POST /v1/auth/logout
 func (a *Authenticator) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-		return
-	}
 	a.setCookie(w, SessionCookie, "", "/", -1)
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -98,12 +98,13 @@ func NewHandler(ctx context.Context, config HandlerConfig) (http.Handler, error)
 			return nil, err
 		}
 	}
-	return handle(ctx, config, authn), nil
+	return handle(ctx, config, authn, newRouter(ctx, config, authn)), nil
 }
 
-func handle(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator) http.Handler {
+// handle puts the middleware every request goes through around the routes
+// of mux.
+func handle(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator, mux *router) http.Handler {
 	logger := logging.Ctx(ctx)
-	mux := newRouter(ctx, hc, authn)
 	timeoutHandler := wrapWithTimeout(withCORS(evaluatePrefix, withPrincipal(authn, mux)), hc.RequestTimeout)
 	// One span per request, around authentication too, so refused requests
 	// are traced and measured like the rest.
@@ -183,16 +184,15 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 	// Readiness: storage answers and the server is not draining. Also public
 	// and untraced.
 	mux.HandleFunc("GET /readyz", handleReady(storage.Raw(hc.Storage), hc.Draining))
-	// The API's contract: the OpenAPI document, and the wire schema it
-	// refers to, side by side. Public (see publicPaths).
-	mux.Handle("GET "+contractPrefix+schema.OpenAPIFile, serveContract(schema.OpenAPI, "application/openapi+json"))
-	mux.Handle("GET "+contractPrefix+schema.WireFile, serveContract(schema.Wire, "application/schema+json"))
+	// The API's contract (see contract.go). Public (see publicPaths).
+	mux.Handle("GET "+openAPIPath, serveContract(schema.OpenAPI, "application/openapi+json"))
+	mux.Handle("GET "+wireSchemaPath, serveContract(schema.Wire, "application/schema+json"))
 	return mux
 }
 
 // routes are the registered route prefixes, used to name spans with low
 // cardinality.
-var routes = []string{"/v1/chambers/", "/v1/evaluate/", "/v1/history/", "/v1/catalog", "/v1/auth/", "/v1/keys", "/ui/"}
+var routes = []string{"/v1/chambers/", "/v1/evaluate/", "/v1/history/", "/v1/catalog", "/v1/auth/", "/v1/keys", openAPIPath, wireSchemaPath, "/ui/"}
 
 // routeOf returns the route prefix serving path, or "other".
 func routeOf(path string) string {

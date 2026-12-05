@@ -2,7 +2,8 @@
 // for tests to check against: the wire schema (realm.schema.json), a JSON
 // Schema of the JSON types realm reads and writes, and the OpenAPI document
 // (openapi.json), which describes the HTTP API and refers to the wire
-// schema's types by relative reference.
+// schema's types by relative reference ("realm.schema.json#/$defs/…"), so the
+// two are served side by side.
 package schema
 
 import _ "embed"
@@ -13,16 +14,7 @@ import _ "embed"
 //go:embed realm.schema.json
 var Wire []byte
 
-// OpenAPI is the OpenAPI document of the HTTP API, openapi.json. Its
-// schemas refer to the wire schema as "realm.schema.json", relative to the
-// document, so the two are served side by side.
+// OpenAPI is the OpenAPI document of the HTTP API, openapi.json.
 //
 //go:embed openapi.json
 var OpenAPI []byte
-
-// The names the two are served by, side by side, so the OpenAPI document's
-// relative references resolve.
-const (
-	WireFile    = "realm.schema.json"
-	OpenAPIFile = "openapi.json"
-)

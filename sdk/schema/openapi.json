@@ -4,7 +4,7 @@
     "title": "realm",
     "version": "1",
     "summary": "Feature flags in hierarchical chambers, served over HTTP.",
-    "description": "The HTTP API of a realm server. Flags live in chambers, at paths such as `/prod/web/`; a chamber inherits the flags of the chambers above it. The JSON types are defined by the wire schema, `realm.schema.json`, served beside this document at `/v1/realm.schema.json`, which this document refers to.\n\nSuccessful responses wrap their value as `{\"data\": …}`; failures carry `{\"errors\": [messages]}`. Server errors (500) carry only a generic message. Every response under `/v1/`, and of `/healthz` and `/readyz`, links to this document with `Link: </v1/openapi.json>; rel=\"describedby\"`, and carries an `X-Request-Id` (echoing a valid one the request sent).\n\nWrites are strict and reads are lenient: a write is refused when the wire schema would refuse it (and for more, see docs/ARCHITECTURE.md), while SDKs read chambers a newer server writes, so a response of a newer server may fail this document's schemas and still be read.\n\nStreams are server-sent events (`text/event-stream`), described by each response's `itemSchema` as OpenAPI 3.2 models events: `event`, `data` (JSON, as `contentSchema` describes), and `id`. Streams send a comment (`: ping`) every 30 seconds, never send `retry`, do not read `Last-Event-ID`, and close after 20 to 25 minutes, when clients reconnect.",
+    "description": "The HTTP API of a realm server. Flags live in chambers, at paths such as `/prod/web/`; a chamber inherits the flags of the chambers above it. The JSON types are defined by the wire schema, `realm.schema.json`, served beside this document at `/v1/realm.schema.json`, which this document refers to.\n\nSuccessful responses wrap their value as `{\"data\": …}`; failures carry `{\"errors\": [messages]}`. Server errors (500) carry only a generic message. Every response under `/v1/`, and of `/healthz` and `/readyz`, links to this document with `Link: </v1/openapi.json>; rel=\"describedby\"`, and carries an `X-Request-Id` (echoing a valid one the request sent).\n\nOperations need an API key or a session, except those whose `security` allows none (`[{}]`): health, readiness, this contract, sign-in, and `/v1/auth/me`. A server without an `auth` config takes every request without credentials. Invalid credentials are refused (401) on every route.\n\nWrites are strict and reads are lenient: a write is refused when the wire schema would refuse it (and for more, see docs/ARCHITECTURE.md), while SDKs read chambers a newer server writes, so a response of a newer server may fail this document's schemas and still be read.\n\nStreams are server-sent events (`text/event-stream`), described by each response's `itemSchema` as OpenAPI 3.2 models events: `event`, `data` (JSON, as `contentSchema` describes), and `id`. Streams send a comment (`: ping`) every 30 seconds, never send `retry`, do not read `Last-Event-ID`, and close after 20 to 25 minutes, when clients reconnect.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -44,8 +44,7 @@
     },
     {
       "session": []
-    },
-    {}
+    }
   ],
   "paths": {
     "/v1/chambers/{path}": {
@@ -258,39 +257,13 @@
             "$ref": "#/components/responses/Timeout"
           },
           "409": {
-            "description": "A chamber above cannot be parsed, so chambers below it cannot be written until it is fixed; or the chamber kept changing under the write.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Errors"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "The stored chamber does not match If-Match or If-None-Match.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Errors"
-                }
-              }
-            },
-            "headers": {
-              "ETag": {
-                "$ref": "#/components/headers/ETag"
-              }
-            }
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "413": {
-            "description": "The body is over 4 MiB, or the change is larger than the storage takes at once.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Errors"
-                }
-              }
-            }
+            "$ref": "#/components/responses/TooLarge"
           }
         }
       },
@@ -347,39 +320,13 @@
             "$ref": "#/components/responses/Timeout"
           },
           "409": {
-            "description": "A chamber above cannot be parsed, so chambers below it cannot be written until it is fixed; or the chamber kept changing under the write.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Errors"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "The stored chamber does not match If-Match or If-None-Match.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Errors"
-                }
-              }
-            },
-            "headers": {
-              "ETag": {
-                "$ref": "#/components/headers/ETag"
-              }
-            }
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "413": {
-            "description": "The body is over 4 MiB, or the change is larger than the storage takes at once.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Errors"
-                }
-              }
-            }
+            "$ref": "#/components/responses/TooLarge"
           }
         }
       },
@@ -440,39 +387,13 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "A chamber above cannot be parsed, so chambers below it cannot be written until it is fixed; or the chamber kept changing under the write.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Errors"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "The stored chamber does not match If-Match or If-None-Match.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Errors"
-                }
-              }
-            },
-            "headers": {
-              "ETag": {
-                "$ref": "#/components/headers/ETag"
-              }
-            }
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "413": {
-            "description": "The body is over 4 MiB, or the change is larger than the storage takes at once.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Errors"
-                }
-              }
-            }
+            "$ref": "#/components/responses/TooLarge"
           }
         }
       },
@@ -936,7 +857,10 @@
         ],
         "operationId": "getMe",
         "summary": "Describe the caller",
-        "description": "Who the caller is and what they may do, and the sign-in providers. Public: without credentials, `user` is null. Served with or without an `auth` config.",
+        "description": "Who the caller is and what they may do, and the sign-in providers. Without credentials, `user` is null. Served with or without an `auth` config.",
+        "security": [
+          {}
+        ],
         "responses": {
           "200": {
             "description": "The caller.",
@@ -1450,6 +1374,11 @@
   },
   "components": {
     "schemas": {
+      "ChamberPath": {
+        "description": "A chamber path: rooted, ending in `/`.",
+        "type": "string",
+        "pattern": "^/(.+/)?$"
+      },
       "Errors": {
         "description": "Why a request failed.",
         "type": "object",
@@ -1484,9 +1413,7 @@
             "description": "The paths of the chambers deleted, sorted.",
             "type": "array",
             "items": {
-              "type": "string",
-              "pattern": "^/(.+/)?$",
-              "description": "A chamber path: rooted, ending in `/`."
+              "$ref": "#/components/schemas/ChamberPath"
             }
           }
         },
@@ -1500,9 +1427,7 @@
         "type": "object",
         "properties": {
           "path": {
-            "type": "string",
-            "pattern": "^/(.+/)?$",
-            "description": "A chamber path: rooted, ending in `/`."
+            "$ref": "#/components/schemas/ChamberPath"
           },
           "status": {
             "enum": [
@@ -1549,18 +1474,14 @@
               "null"
             ],
             "additionalProperties": {
-              "type": "string",
-              "pattern": "^/(.+/)?$",
-              "description": "A chamber path: rooted, ending in `/`."
+              "$ref": "#/components/schemas/ChamberPath"
             }
           },
           "sealedBy": {
             "description": "For each flag a parent seals, the farthest parent sealing it.",
             "type": "object",
             "additionalProperties": {
-              "type": "string",
-              "pattern": "^/(.+/)?$",
-              "description": "A chamber path: rooted, ending in `/`."
+              "$ref": "#/components/schemas/ChamberPath"
             }
           },
           "hidden": {
@@ -1569,9 +1490,7 @@
             "additionalProperties": {
               "type": "array",
               "items": {
-                "type": "string",
-                "pattern": "^/(.+/)?$",
-                "description": "A chamber path: rooted, ending in `/`."
+                "$ref": "#/components/schemas/ChamberPath"
               }
             }
           },
@@ -1592,9 +1511,7 @@
         "type": "object",
         "properties": {
           "path": {
-            "type": "string",
-            "pattern": "^/(.+/)?$",
-            "description": "A chamber path: rooted, ending in `/`."
+            "$ref": "#/components/schemas/ChamberPath"
           },
           "rules": {
             "type": "object",
@@ -1796,9 +1713,7 @@
               "type": "object",
               "properties": {
                 "path": {
-                  "type": "string",
-                  "pattern": "^/(.+/)?$",
-                  "description": "A chamber path: rooted, ending in `/`."
+                  "$ref": "#/components/schemas/ChamberPath"
                 },
                 "role": {
                   "enum": [
@@ -1825,9 +1740,8 @@
             ]
           },
           "path": {
-            "description": "A chamber path: rooted, ending in `/`.",
-            "type": "string",
-            "pattern": "^/(.+/)?$"
+            "description": "The path a key's access is limited to.",
+            "$ref": "#/components/schemas/ChamberPath"
           }
         },
         "required": [
@@ -1914,9 +1828,7 @@
             ]
           },
           "path": {
-            "type": "string",
-            "pattern": "^/(.+/)?$",
-            "description": "A chamber path: rooted, ending in `/`."
+            "$ref": "#/components/schemas/ChamberPath"
           },
           "createdAt": {
             "type": "string",
@@ -2027,9 +1939,7 @@
               "type": "object",
               "properties": {
                 "path": {
-                  "type": "string",
-                  "pattern": "^/(.+/)?$",
-                  "description": "A chamber path: rooted, ending in `/`."
+                  "$ref": "#/components/schemas/ChamberPath"
                 }
               },
               "required": [
@@ -2263,6 +2173,41 @@
       },
       "Timeout": {
         "description": "The body did not arrive in time.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "A chamber above cannot be parsed, so chambers below it cannot be written until it is fixed; or the chamber kept changing under the write.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "PreconditionFailed": {
+        "description": "The stored chamber does not match If-Match or If-None-Match.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        },
+        "headers": {
+          "ETag": {
+            "$ref": "#/components/headers/ETag"
+          }
+        }
+      },
+      "TooLarge": {
+        "description": "The body is over 4 MiB, or the change is larger than the storage takes at once.",
         "content": {
           "application/json": {
             "schema": {

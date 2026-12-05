@@ -2,6 +2,7 @@ package http
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
@@ -19,32 +20,62 @@ import (
 )
 
 // The OpenAPI document, sdk/schema/openapi.json, describes the HTTP API.
-// These tests hold it to the routes the server registers and the methods
-// each serves; sdk/typescript/test/openapi.test.ts checks real responses and
-// stream events against it.
+// These tests hold it to the routes the server registers, the methods each
+// serves, and which of them answer without credentials;
+// sdk/typescript/test/openapi.e2e.test.ts checks real responses and stream
+// events against it.
 
 // openAPIDocument is the part of the OpenAPI document these tests read.
 type openAPIDocument struct {
-	OpenAPI string                                `json:"openapi"`
-	Paths   map[string]map[string]json.RawMessage `json:"paths"`
+	Security []map[string][]string                 `json:"security"`
+	Paths    map[string]map[string]json.RawMessage `json:"paths"`
+}
+
+// openAPIOperation is the part of an operation these tests read.
+type openAPIOperation struct {
+	// Security is nil when the operation takes the document's.
+	Security []map[string][]string `json:"security"`
 }
 
 // fixedMethods are the methods a path item holds as fields; any other is
 // one of its additionalOperations.
 var fixedMethods = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace", "query"}
 
-// methods returns the methods the document gives template, upper case.
-func (d openAPIDocument) methods(template string) []string {
+// operations returns the operations the document gives template, by upper
+// case method.
+func (d openAPIDocument) operations(t *testing.T, template string) map[string]openAPIOperation {
+	t.Helper()
 	item := d.Paths[template]
-	var out []string
+	raw := map[string]json.RawMessage{}
 	for _, m := range fixedMethods {
-		if _, ok := item[m]; ok {
-			out = append(out, strings.ToUpper(m))
+		if op, ok := item[m]; ok {
+			raw[strings.ToUpper(m)] = op
 		}
 	}
-	var extra map[string]json.RawMessage
-	_ = json.Unmarshal(item["additionalOperations"], &extra)
-	return append(out, slices.Sorted(maps.Keys(extra))...)
+	if extra, ok := item["additionalOperations"]; ok {
+		if err := json.Unmarshal(extra, &raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ops := map[string]openAPIOperation{}
+	for m, r := range raw {
+		var op openAPIOperation
+		if err := json.Unmarshal(r, &op); err != nil {
+			t.Fatal(err)
+		}
+		ops[m] = op
+	}
+	return ops
+}
+
+// public reports whether op may be called without credentials: its
+// security, or the document's, allows the empty requirement.
+func (d openAPIDocument) public(op openAPIOperation) bool {
+	security := op.Security
+	if security == nil {
+		security = d.Security
+	}
+	return slices.ContainsFunc(security, func(r map[string][]string) bool { return len(r) == 0 })
 }
 
 func loadOpenAPI(t *testing.T) openAPIDocument {
@@ -68,20 +99,18 @@ func samplePath(template string) string {
 	})
 }
 
-// unexposed are the registered routes the document leaves out, and why.
-var unexposed = map[string]string{
-	"/ui/": "the web UI's pages and assets, not the API",
-}
+// uiRoute is the one registered route the document leaves out: the web UI's
+// pages and assets, which are not the API. It is public: its files hold no
+// data, which the UI reads from the API with the user's session.
+const uiRoute = "/ui/"
+
+const contractAdminKey = "contract-test-admin-key-0123456789abcdef"
 
 // newContractServer returns the server's routes, and the handler serving
 // them, with every route registered: auth is configured, with an admin key.
 func newContractServer(t *testing.T) (*router, http.Handler) {
 	t.Helper()
-	stg, err := storage.NewBigCacheStorage(map[string]string{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	inh, err := storage.NewInheritableStorage(stg)
+	inh, err := storage.NewInheritableStorage(newBigCache(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,27 +121,23 @@ func newContractServer(t *testing.T) (*router, http.Handler) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	hc := HandlerConfig{Storage: inh, RequestTimeout: DefaultHandlerTimeout, MaxStreams: DefaultMaxStreams, MaxSubtreeChambers: DefaultMaxSubtreeChambers}
-	return newRouter(ctx, hc, authn), handle(ctx, hc, authn)
+	mux := newRouter(ctx, hc, authn)
+	return mux, handle(ctx, hc, authn, mux)
 }
 
-const contractAdminKey = "contract-test-admin-key-0123456789abcdef"
-
-// probe sends a request with the admin key and returns its status and body.
-func probe(t *testing.T, h http.Handler, method, path string) (status int, body string) {
+// serve sends a request to h and returns the response, its body read.
+func serve(t *testing.T, h http.Handler, method, path string, header http.Header) (*http.Response, string) {
 	t.Helper()
 	req := httptest.NewRequest(method, path, nil)
-	req.Header.Set("Authorization", "Bearer "+contractAdminKey)
+	maps.Copy(req.Header, header)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	b, _ := io.ReadAll(rec.Result().Body)
-	return rec.Code, string(b)
+	res := rec.Result()
+	body, _ := io.ReadAll(res.Body)
+	return res, string(body)
 }
 
-func TestOpenAPIVersion(t *testing.T) {
-	if v := loadOpenAPI(t).OpenAPI; !strings.HasPrefix(v, "3.2.") {
-		t.Errorf("openapi %q, want 3.2.x: event streams are described with itemSchema", v)
-	}
-}
+var asAdmin = http.Header{"Authorization": {"Bearer " + contractAdminKey}}
 
 // TestOpenAPIRoutes checks that every route the server registers is in the
 // document, and that every path of the document reaches a route.
@@ -122,21 +147,17 @@ func TestOpenAPIRoutes(t *testing.T) {
 
 	covered := map[string]bool{}
 	for template := range doc.Paths {
-		for _, method := range doc.methods(template) {
+		for method := range doc.operations(t, template) {
 			req := httptest.NewRequest(method, samplePath(template), nil)
-			_, pattern := mux.Handler(req)
-			if pattern == "" {
+			if _, pattern := mux.Handler(req); pattern != "" {
+				covered[pattern] = true
+			} else {
 				t.Errorf("%s %s: no route serves %s", method, template, req.URL.Path)
-				continue
 			}
-			covered[pattern] = true
 		}
 	}
 	for _, pattern := range mux.patterns {
-		if _, ok := unexposed[pattern]; ok {
-			continue
-		}
-		if !covered[pattern] {
+		if !covered[pattern] && pattern != uiRoute {
 			t.Errorf("the server registers %q, which no path of the document reaches", pattern)
 		}
 	}
@@ -148,66 +169,91 @@ var probeMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", 
 
 // TestOpenAPIMethods checks that the server serves each method the document
 // gives a path, and that the document gives each method the server serves.
+// Most routes take every method and refuse those they do not serve
+// themselves, so each method is sent: a route serves it unless it answers
+// 405, or the router answers 404.
 func TestOpenAPIMethods(t *testing.T) {
 	doc := loadOpenAPI(t)
 	_, h := newContractServer(t)
 	for template := range doc.Paths {
-		documented := doc.methods(template)
+		ops := doc.operations(t, template)
 		for _, method := range probeMethods {
-			status, body := probe(t, h, method, samplePath(template))
-			served := status != http.StatusMethodNotAllowed && body != "404 page not found\n"
-			if served != slices.Contains(documented, method) {
-				t.Errorf("%s %s: the server answers %d, but the document gives the path %v", method, template, status, documented)
+			res, body := serve(t, h, method, samplePath(template), asAdmin)
+			served := res.StatusCode != http.StatusMethodNotAllowed && body != "404 page not found\n"
+			if _, documented := ops[method]; served != documented {
+				t.Errorf("%s %s: the server answers %d, but the document gives the path %v", method, template, res.StatusCode, slices.Sorted(maps.Keys(ops)))
 			}
 		}
 	}
 }
 
-// TestContractServed checks that the contract is served without
-// credentials, as the files built into the binary, revalidated by ETag, and
-// that every API response links to the OpenAPI document.
+// TestOpenAPISecurity checks that exactly the operations the document makes
+// public answer requests without credentials, on a server with auth: a
+// route added beneath a public prefix (see publicPaths) is public too, and
+// this is where that shows.
+func TestOpenAPISecurity(t *testing.T) {
+	doc := loadOpenAPI(t)
+	_, h := newContractServer(t)
+	for template := range doc.Paths {
+		for method, op := range doc.operations(t, template) {
+			res, _ := serve(t, h, method, samplePath(template), nil)
+			if refused := res.StatusCode == http.StatusUnauthorized; refused == doc.public(op) {
+				t.Errorf("%s %s without credentials: %d, but the document makes it public: %v", method, template, res.StatusCode, doc.public(op))
+			}
+		}
+	}
+	if res, _ := serve(t, h, http.MethodGet, uiRoute, nil); res.StatusCode == http.StatusUnauthorized {
+		t.Errorf("GET %s without credentials: 401, want the UI's page", uiRoute)
+	}
+}
+
+// TestContractServed checks that the contract is served as the files built
+// into the binary, gzipped when asked and revalidated by ETag, and that
+// every API response links to the OpenAPI document.
 func TestContractServed(t *testing.T) {
 	_, h := newContractServer(t)
-	get := func(path string, header http.Header) *http.Response {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		maps.Copy(req.Header, header)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		return rec.Result()
-	}
-
 	for _, tt := range []struct {
-		file        string
+		path        string
 		content     []byte
 		contentType string
 	}{
-		{schema.OpenAPIFile, schema.OpenAPI, "application/openapi+json"},
-		{schema.WireFile, schema.Wire, "application/schema+json"},
+		{openAPIPath, schema.OpenAPI, "application/openapi+json"},
+		{wireSchemaPath, schema.Wire, "application/schema+json"},
 	} {
-		t.Run(tt.file, func(t *testing.T) {
-			res := get("/v1/"+tt.file, nil)
-			body, _ := io.ReadAll(res.Body)
-			if res.StatusCode != http.StatusOK || !bytes.Equal(body, tt.content) {
-				t.Fatalf("GET /v1/%s without credentials = %d, want 200 and the embedded file", tt.file, res.StatusCode)
+		t.Run(tt.path, func(t *testing.T) {
+			res, body := serve(t, h, http.MethodGet, tt.path, nil)
+			if res.StatusCode != http.StatusOK || body != string(tt.content) {
+				t.Fatalf("GET %s = %d, want 200 and the embedded file", tt.path, res.StatusCode)
 			}
 			if got := res.Header.Get("Content-Type"); got != tt.contentType {
 				t.Errorf("Content-Type %q, want %q", got, tt.contentType)
 			}
 			etag := res.Header.Get("ETag")
-			if res := get("/v1/"+tt.file, http.Header{"If-None-Match": {etag}}); etag == "" || res.StatusCode != http.StatusNotModified {
+			if res, _ := serve(t, h, http.MethodGet, tt.path, http.Header{"If-None-Match": {etag}}); etag == "" || res.StatusCode != http.StatusNotModified {
 				t.Errorf("revalidating ETag %q = %d, want 304", etag, res.StatusCode)
+			}
+
+			res, body = serve(t, h, http.MethodGet, tt.path, http.Header{"Accept-Encoding": {"gzip"}})
+			if res.Header.Get("Content-Encoding") != "gzip" || res.Header.Get("ETag") != etag {
+				t.Fatalf("gzip: Content-Encoding %q, ETag %q", res.Header.Get("Content-Encoding"), res.Header.Get("ETag"))
+			}
+			zr, err := gzip.NewReader(strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if unzipped, _ := io.ReadAll(zr); !bytes.Equal(unzipped, tt.content) {
+				t.Error("the gzipped file is not the embedded file")
 			}
 		})
 	}
 
 	// the refused, too, are told where the API is described
-	for _, path := range []string{"/v1/chambers/", "/v1/openapi.json", "/healthz"} {
-		if got := get(path, nil).Header.Get("Link"); got != `</v1/openapi.json>; rel="describedby"` {
-			t.Errorf("GET %s: Link %q", path, got)
+	for _, path := range []string{"/v1/chambers/", openAPIPath, "/healthz"} {
+		if res, _ := serve(t, h, http.MethodGet, path, nil); res.Header.Get("Link") != describedBy {
+			t.Errorf("GET %s: Link %q", path, res.Header.Get("Link"))
 		}
 	}
-	if got := get("/ui/", nil).Header.Get("Link"); got != "" {
-		t.Errorf("GET /ui/: Link %q, want none: the UI is not the API", got)
+	if res, _ := serve(t, h, http.MethodGet, uiRoute, nil); res.Header.Get("Link") != "" {
+		t.Errorf("GET %s: Link %q, want none: the UI is not the API", uiRoute, res.Header.Get("Link"))
 	}
 }
