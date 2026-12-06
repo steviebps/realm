@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Alert, Badge, Button, Label, Spinner, TextInput, ThemeProvider } from 'flowbite-react';
-import { HiKey, HiLogout } from 'react-icons/hi';
+import { HiBookOpen, HiKey, HiLogout } from 'react-icons/hi';
 import { QueryClient, QueryClientProvider, useMutation, useQuery } from '@tanstack/react-query';
 import { BrowserRouter as Router, Routes, Route, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeInit } from '../.flowbite-react/init';
@@ -183,7 +183,13 @@ const Content = () => {
             <RealmMark className="h-6 w-6 text-primary-700 dark:text-primary-400" />
             realm
           </Link>
-          {me.authEnabled ? <UserMenu path={path} /> : <ActorField />}
+          <div className="flex flex-wrap items-center gap-3">
+            {/* the server's API reference (docs.html), outside the app's routes */}
+            <Button size="xs" color="light" href="/v1/docs">
+              <HiBookOpen className="mr-1" /> API docs
+            </Button>
+            {me.authEnabled ? <UserMenu path={path} /> : <ActorField />}
+          </div>
         </div>
       </header>
       <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-6 px-4 py-6">
