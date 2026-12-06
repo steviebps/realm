@@ -63,30 +63,44 @@ func isAPIPath(path string) bool {
 // front) for requests that accept it. Each encoding has its own ETag, as its
 // bytes differ: a range of one must never be joined to the other.
 func serveFile(content []byte, contentType string) http.Handler {
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	_, _ = zw.Write(content)
-	_ = zw.Close()
-	plain := servedFile{content, etagOf(content)}
-	zipped := servedFile{buf.Bytes(), etagOf(buf.Bytes())}
+	plain := servedFile{content, etagOf(content), false}
+	zipped := gzipFile(content)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Type", contentType)
 		// cached copies are revalidated, cheaply, against the ETag
 		h.Set("Cache-Control", "no-cache")
 		varyByEncoding(w)
-		file := plain
 		if acceptsGzip(r) {
-			h.Set("Content-Encoding", "gzip")
-			file = zipped
+			zipped.serve(w, r)
+			return
 		}
-		h.Set("ETag", file.etag)
-		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(file.body))
+		plain.serve(w, r)
 	})
 }
 
-// servedFile is one encoding of a file serveFile serves.
+// servedFile is one encoding of a file served from memory.
 type servedFile struct {
-	body []byte
-	etag string
+	body    []byte
+	etag    string
+	gzipped bool
+}
+
+// gzipFile returns content gzipped, to serve with Content-Encoding gzip.
+func gzipFile(content []byte) servedFile {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, _ = zw.Write(content)
+	_ = zw.Close()
+	return servedFile{buf.Bytes(), etagOf(buf.Bytes()), true}
+}
+
+// serve writes f, with its ETag (and Content-Encoding), answering
+// conditional and range requests. The caller sets Content-Type.
+func (f servedFile) serve(w http.ResponseWriter, r *http.Request) {
+	if f.gzipped {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
+	w.Header().Set("ETag", f.etag)
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(f.body))
 }
