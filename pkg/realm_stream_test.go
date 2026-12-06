@@ -169,6 +169,7 @@ func TestRealmRecoversWhenServerIsDownAtStart(t *testing.T) {
 
 	for _, streaming := range []bool{false, true} {
 		t.Run(fmt.Sprintf("streaming=%v", streaming), func(t *testing.T) {
+			shortTimings(t)
 			mu.Lock()
 			up = false
 			mu.Unlock()

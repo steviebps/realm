@@ -288,9 +288,12 @@ after about 20 minutes so clients reconnect and are re-authenticated; shutdown
 cancels every stream (`http.Server.BaseContext`). The Go SDK (`pkg/refresh.go`), and the TypeScript SDK alike (`src/transport.ts`, with the same constants), reopens a stream that receives nothing (not even
 a heartbeat) for 75 seconds and retries with jittered backoff, honoring
 `Retry-After` (up to 5 minutes) and waiting minutes after 401, 403, or 404. While the stream is
-down (three attempts in a row, or a minute, without a delivery), it also polls
-at the polling interval, so a server at its stream cap or a proxy that buffers
-streams cannot freeze its flags. It falls back to polling only when the server
+down (three attempts in a row, or a minute, without a delivery, a stream open
+all the while included), it also polls, so a server at its stream cap or a
+proxy that buffers streams cannot freeze its flags: at once and then with
+backoff while it has no chamber, and then at the polling interval, holding off
+as a `Retry-After` or a refusal asks (`sdk/conformance/refresh.json` holds both
+SDKs to these timings). It falls back to polling only when the server
 answers a watch with a chamber (a server that predates streaming), and tries
 the stream again every 5 minutes. It applies only `chamber` events, and
 rejects a payload that is not a chamber (null, or `rules` absent or null),

@@ -1,0 +1,258 @@
+{
+  "description": "How an SDK keeps a chamber current: when it reads and watches, how it backs off and retries, when it polls while its stream is down, and what it serves meanwhile. Each case starts, at 2000-01-01T00:00:00Z on the clock, a client of the chamber /app/ (streaming or polling, with 'pollingInterval' in milliseconds) against a scripted server, and lists its exchanges in order. Each exchange is the next request the client must make: a 'read' (GET /v1/chambers/app/) or a 'watch' (GET /v1/chambers/app/?watch=true), made between 'after'[0] and 'after'[1] milliseconds (inclusive) after the previous request (the first: after the client starts), and answered with 'respond'. A response is a 'chamber' (200, the envelope of the chamber whose string flag msg is that value; to a watch, a server that does not stream), a 'status' with optional 'headers' (and the error envelope), a 'body' (200, sent as written), or 'events': a stream (200, text/event-stream) sending each event 'at' milliseconds after the request, an event's data being its 'chamber' (as a stream sends one) or its 'data', as written, and closing 'close' milliseconds after the request, or held open until the client closes it; like the server, it sends a comment (': ping') every 30 seconds while open, unless it is 'silent'. 'serves' is the value of msg the client serves (with the fallback 'default') once the response is applied, until the next request. After the last exchange the case runs 'end' milliseconds more, and no other request may come before then. Waits are random within bounds (backoff and jitter), so the windows hold every value an SDK may pick; cases are timed so that requests never race. The rules, with the delays an SDK uses: a poll every pollingInterval, varied by up to a tenth either way; after a transient failure (another status, a response that is not a chamber, a stream that ends without delivering), a retry after a random delay in [d/2, d), d doubling from one second to 30 (and when polling, to the polling interval, if shorter), no sooner than the Retry-After (seconds, or a date, at most five minutes) of a 429 or 503; after a 401, 403, or 404, a retry in [d/2, d), d doubling from a minute to five; a success resets both. A stream is watched as soon as the first read succeeds (after a backoff when it failed), and reopened after a backoff when it ends; one that delivers resets the backoff. Events of other names, and data that is not a chamber, are skipped, and the stream stays open. A stream silent for 75 seconds is closed and reopened. While the stream is down (three attempts in a row without delivering, or a minute since a stream last delivered or streaming began, whether a stream is open or not), the client also polls, until the stream delivers again: first at once when it has no chamber, and otherwise once its chamber is a minute (or the polling interval, if shorter) old; after a failed poll, with the backoff of any refresh while it has no chamber, and otherwise on the polling interval, waiting no less than a Retry-After asks, or a minute after a 401, 403, or 404. A server that answers a watch with the chamber does not stream: the client applies it, polls, and tries the stream again every five minutes, varied by up to a tenth.",
+  "cases": [
+    {
+      "name": "polling reads the chamber on the interval",
+      "streaming": false,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "read", "after": [54000, 66000], "respond": {"chamber": "b"}, "serves": "b"},
+        {"request": "read", "after": [54000, 66000], "respond": {"chamber": "b"}, "serves": "b"}
+      ]
+    },
+    {
+      "name": "polling retries a transient failure with backoff, which a success resets",
+      "streaming": false,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "read", "after": [54000, 66000], "respond": {"status": 500}, "serves": "a"},
+        {"request": "read", "after": [500, 1000], "respond": {"status": 502}, "serves": "a"},
+        {"request": "read", "after": [1000, 2000], "respond": {"status": 500}, "serves": "a"},
+        {"request": "read", "after": [2000, 4000], "respond": {"chamber": "b"}, "serves": "b"},
+        {"request": "read", "after": [54000, 66000], "respond": {"status": 500}, "serves": "b"},
+        {"request": "read", "after": [500, 1000], "respond": {"chamber": "c"}, "serves": "c"}
+      ]
+    },
+    {
+      "name": "polling caps the backoff at the polling interval",
+      "streaming": false,
+      "pollingInterval": 3000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "read", "after": [2700, 3300], "respond": {"status": 500}, "serves": "a"},
+        {"request": "read", "after": [500, 1000], "respond": {"status": 500}, "serves": "a"},
+        {"request": "read", "after": [1000, 2000], "respond": {"status": 500}, "serves": "a"},
+        {"request": "read", "after": [1500, 3000], "respond": {"status": 500}, "serves": "a"},
+        {"request": "read", "after": [1500, 3000], "respond": {"chamber": "b"}, "serves": "b"}
+      ]
+    },
+    {
+      "name": "polling waits as long as a 429's or 503's Retry-After asks, up to five minutes",
+      "streaming": false,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "read", "after": [54000, 66000], "respond": {"status": 503, "headers": {"Retry-After": "120"}}, "serves": "a"},
+        {"request": "read", "after": [120000, 120000], "respond": {"status": 429, "headers": {"Retry-After": "3600"}}, "serves": "a"},
+        {"request": "read", "after": [300000, 300000], "respond": {"status": 500, "headers": {"Retry-After": "120"}}, "serves": "a"},
+        {"request": "read", "after": [2000, 4000], "respond": {"chamber": "b"}, "serves": "b"}
+      ]
+    },
+    {
+      "name": "polling waits until a Retry-After given as a date",
+      "streaming": false,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"status": 503, "headers": {"Retry-After": "Sat, 01 Jan 2000 00:02:00 GMT"}}, "serves": "default"},
+        {"request": "read", "after": [120000, 120000], "respond": {"chamber": "a"}, "serves": "a"}
+      ]
+    },
+    {
+      "name": "polling retries a refused key or a missing chamber after minutes",
+      "streaming": false,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "read", "after": [54000, 66000], "respond": {"status": 401}, "serves": "a"},
+        {"request": "read", "after": [30000, 60000], "respond": {"status": 403}, "serves": "a"},
+        {"request": "read", "after": [60000, 120000], "respond": {"status": 404}, "serves": "a"},
+        {"request": "read", "after": [120000, 240000], "respond": {"status": 404}, "serves": "a"},
+        {"request": "read", "after": [150000, 300000], "respond": {"status": 404}, "serves": "a"},
+        {"request": "read", "after": [150000, 300000], "respond": {"chamber": "b"}, "serves": "b"},
+        {"request": "read", "after": [54000, 66000], "respond": {"status": 404}, "serves": "b"},
+        {"request": "read", "after": [30000, 60000], "respond": {"chamber": "c"}, "serves": "c"}
+      ]
+    },
+    {
+      "name": "polling serves the fallback until the first read succeeds",
+      "streaming": false,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"status": 500}, "serves": "default"},
+        {"request": "read", "after": [500, 1000], "respond": {"status": 503}, "serves": "default"},
+        {"request": "read", "after": [1000, 2000], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "read", "after": [54000, 66000], "respond": {"chamber": "a"}, "serves": "a"}
+      ]
+    },
+    {
+      "name": "polling keeps the last chamber when a response is not one",
+      "streaming": false,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "read", "after": [54000, 66000], "respond": {"body": "{\"data\":null}"}, "serves": "a"},
+        {"request": "read", "after": [500, 1000], "respond": {"body": "<html>Sign in</html>"}, "serves": "a"},
+        {"request": "read", "after": [1000, 2000], "respond": {"body": "{\"data\":{\"rules\":null}}"}, "serves": "a"},
+        {"request": "read", "after": [2000, 4000], "respond": {"body": "{\"data\":[]}"}, "serves": "a"},
+        {"request": "read", "after": [4000, 8000], "respond": {"chamber": "b"}, "serves": "b"}
+      ]
+    },
+    {
+      "name": "streaming reads the chamber, then watches it",
+      "streaming": true,
+      "pollingInterval": 60000,
+      "end": 600000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"events": [{"event": "chamber", "chamber": "b", "at": 0}, {"event": "chamber", "chamber": "c", "at": 10000}]}, "serves": "c"}
+      ]
+    },
+    {
+      "name": "streaming reopens a stream the server closes, after the shortest backoff when it delivered",
+      "streaming": true,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"events": [{"event": "chamber", "chamber": "b", "at": 0}], "close": 60000}, "serves": "b"},
+        {"request": "watch", "after": [60500, 61000], "respond": {"events": [{"event": "chamber", "chamber": "c", "at": 0}], "close": 60000}, "serves": "c"},
+        {"request": "watch", "after": [60500, 61000], "respond": {"events": [{"event": "chamber", "chamber": "d", "at": 0}]}, "serves": "d"}
+      ]
+    },
+    {
+      "name": "streaming skips events that are not chambers, and keeps the stream open",
+      "streaming": true,
+      "pollingInterval": 60000,
+      "end": 120000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"events": [
+          {"event": "chamber", "data": "{\"rules\":null}", "at": 0},
+          {"event": "chamber", "data": "not JSON", "at": 1000},
+          {"event": "chamber", "data": "null", "at": 2000},
+          {"event": "other", "chamber": "x", "at": 3000},
+          {"event": "chamber", "chamber": "b", "at": 4000},
+          {"event": "chamber", "data": "[]", "at": 5000}
+        ]}, "serves": "b"}
+      ]
+    },
+    {
+      "name": "streaming retries a failing stream with backoff, and polls after three failures until it delivers",
+      "streaming": true,
+      "pollingInterval": 30000,
+      "end": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"status": 500}, "serves": "a"},
+        {"request": "watch", "after": [500, 1000], "respond": {"status": 502}, "serves": "a"},
+        {"request": "watch", "after": [1000, 2000], "respond": {"events": [], "close": 40000}, "serves": "a"},
+        {"request": "read", "after": [40000, 40000], "respond": {"chamber": "b"}, "serves": "b"},
+        {"request": "watch", "after": [2000, 4000], "respond": {"events": [{"event": "chamber", "chamber": "c", "at": 0}]}, "serves": "c"}
+      ]
+    },
+    {
+      "name": "streaming polls once an open stream has delivered nothing for a minute, and reopens it when silent for 75 seconds",
+      "streaming": true,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"events": [], "silent": true}, "serves": "a"},
+        {"request": "read", "after": [60000, 60000], "respond": {"chamber": "b"}, "serves": "b"},
+        {"request": "watch", "after": [15500, 16000], "respond": {"events": [{"event": "chamber", "chamber": "c", "at": 0}]}, "serves": "c"}
+      ]
+    },
+    {
+      "name": "streaming polls a minute after the stream last delivered, even while it waits minutes to retry a refused stream",
+      "streaming": true,
+      "pollingInterval": 400000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"status": 401}, "serves": "a"},
+        {"request": "watch", "after": [30000, 60000], "respond": {"status": 401}, "serves": "a"},
+        {"request": "read", "after": [0, 30000], "respond": {"chamber": "b"}, "serves": "b"},
+        {"request": "watch", "after": [30000, 120000], "respond": {"events": [{"event": "chamber", "chamber": "c", "at": 0}]}, "serves": "c"}
+      ]
+    },
+    {
+      "name": "streaming polls at once, and retries with backoff, while it has no chamber",
+      "streaming": true,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"status": 500}, "serves": "default"},
+        {"request": "watch", "after": [500, 1000], "respond": {"status": 500}, "serves": "default"},
+        {"request": "watch", "after": [1000, 2000], "respond": {"status": 500}, "serves": "default"},
+        {"request": "watch", "after": [2000, 4000], "respond": {"status": 500}, "serves": "default"},
+        {"request": "read", "after": [0, 0], "respond": {"status": 500}, "serves": "default"},
+        {"request": "read", "after": [500, 1000], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [3000, 7500], "respond": {"events": [{"event": "chamber", "chamber": "b", "at": 0}]}, "serves": "b"}
+      ]
+    },
+    {
+      "name": "streaming's polls, once it has the chamber, keep to the interval, and hold off as a Retry-After or a refusal asks",
+      "streaming": true,
+      "pollingInterval": 30000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"status": 500}, "serves": "a"},
+        {"request": "watch", "after": [500, 1000], "respond": {"events": []}, "serves": "a"},
+        {"request": "read", "after": [59000, 59500], "respond": {"status": 503, "headers": {"Retry-After": "120"}}, "serves": "a"},
+        {"request": "read", "after": [120000, 120000], "respond": {"status": 401}, "serves": "a"},
+        {"request": "read", "after": [60000, 60000], "respond": {"status": 500}, "serves": "a"},
+        {"request": "read", "after": [27000, 33000], "respond": {"chamber": "b"}, "serves": "b"},
+        {"request": "read", "after": [27000, 33000], "respond": {"chamber": "c"}, "serves": "c"}
+      ]
+    },
+    {
+      "name": "streaming retries a refused stream after minutes",
+      "streaming": true,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"status": 401}, "serves": "a"},
+        {"request": "watch", "after": [30000, 60000], "respond": {"events": [{"event": "chamber", "chamber": "b", "at": 0}]}, "serves": "b"}
+      ]
+    },
+    {
+      "name": "streaming retries a missing chamber's stream after minutes",
+      "streaming": true,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"status": 404}, "serves": "a"},
+        {"request": "watch", "after": [30000, 60000], "respond": {"events": [{"event": "chamber", "chamber": "b", "at": 0}]}, "serves": "b"}
+      ]
+    },
+    {
+      "name": "streaming waits as long as a 503's Retry-After asks",
+      "streaming": true,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"status": 503, "headers": {"Retry-After": "20"}}, "serves": "a"},
+        {"request": "watch", "after": [20000, 20000], "respond": {"events": [{"event": "chamber", "chamber": "b", "at": 0}]}, "serves": "b"}
+      ]
+    },
+    {
+      "name": "streaming backs off before the first watch when the first read failed",
+      "streaming": true,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"status": 500}, "serves": "default"},
+        {"request": "watch", "after": [500, 1000], "respond": {"events": [{"event": "chamber", "chamber": "a", "at": 0}]}, "serves": "a"}
+      ]
+    },
+    {
+      "name": "streaming polls a server that answers a watch with the chamber, and tries the stream again every five minutes",
+      "streaming": true,
+      "pollingInterval": 400000,
+      "end": 600000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"chamber": "b"}, "serves": "b"},
+        {"request": "read", "after": [60000, 60000], "respond": {"chamber": "c"}, "serves": "c"},
+        {"request": "watch", "after": [210000, 270000], "respond": {"events": [{"event": "chamber", "chamber": "d", "at": 0}]}, "serves": "d"}
+      ]
+    }
+  ]
+}

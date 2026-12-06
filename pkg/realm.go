@@ -361,7 +361,7 @@ func (rlm *Realm) Start() error {
 		r.firstErr = err
 		close(r.first)
 		if rlm.streaming {
-			rlm.stream(ctx)
+			rlm.stream(ctx, err)
 		} else {
 			rlm.poll(ctx, err)
 		}

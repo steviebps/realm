@@ -497,6 +497,7 @@ func TestStopCancelsTheFirstLoad(t *testing.T) {
 func TestRepeatedStartReportsState(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		t.Run(fmt.Sprintf("streaming=%v", streaming), func(t *testing.T) {
+			shortTimings(t)
 			var gets atomic.Int32
 			var status atomic.Int32
 			status.Store(http.StatusServiceUnavailable)

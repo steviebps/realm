@@ -395,8 +395,9 @@ export class Transport {
   // attempt too. In a browser, coming back online cuts a backoff short. An
   // event that cannot be used is reported, leaving the stream open, unless it
   // shows the server does not stream subtrees (a NotSubtreeError), which ends
-  // the stream. While the stream goes several attempts in a row without
-  // delivering an event, it runs poll as well, until one arrives. A server
+  // the stream. While the stream goes three attempts in a row, or a minute
+  // (a stream open all the while included), without delivering an event, it
+  // runs poll as well, until one arrives. A server
   // that answers a watch with the data itself does not stream: the data is
   // applied, and it polls, trying the stream again every few minutes.
   async #watch(
@@ -409,9 +410,12 @@ export class Transport {
     poll: (signal: AbortSignal) => Promise<void>,
   ): Promise<void> {
     const backoff = new Backoff();
-    // The fallback polling, while it runs.
+    // The fallback polling, while it runs, and the timer that starts it
+    // once the stream has delivered nothing for fallbackDelay.
     let polling: AbortController | undefined;
+    let down: ReturnType<typeof setTimeout> | undefined;
     const stopPolling = () => {
+      clearTimeout(down);
       polling?.abort();
       polling = undefined;
     };
@@ -420,10 +424,16 @@ export class Transport {
     let failures = 0;
     let failingSince = Date.now();
     const startPolling = () => {
+      clearTimeout(down);
       if (polling) return;
       polling = new AbortController();
       poll(polling.signal).catch((e: unknown) => this.report(asError(e)));
     };
+    const pollWhenDown = () => {
+      clearTimeout(down);
+      down = setTimeout(startPolling, failingSince + fallbackDelay - Date.now());
+    };
+    pollWhenDown();
     if (failure) await sleep(backoff.next(failure), signal, true);
     while (!signal.aborted) {
       let applied = false;
@@ -500,9 +510,10 @@ export class Transport {
       }
       if (applied) {
         failingSince = Date.now();
+        pollWhenDown();
       } else {
         failures++;
-        if (failures >= fallbackAttempts || Date.now() - failingSince >= fallbackDelay) startPolling();
+        if (failures >= fallbackAttempts) startPolling();
       }
       await sleep(backoff.next(error), signal, true);
     }
@@ -526,10 +537,12 @@ export class Transport {
   // first load failed) and, as the main refresh, after any failure, it
   // retries sooner, with backoff. As a failing stream's fallback it is not
   // the main refresh: the stream retries on its own, so once the feed has
-  // data, polling keeps to the interval, and its successes keep the data
-  // current without counting as the stream's recovery. Its first poll comes
-  // once the data is a minute (or the interval, if shorter) old, as in the Go
-  // SDK, rather than a whole interval after the stream went down.
+  // data, polling keeps to the interval, holding off as long as a failure
+  // asks (holdOff), and its successes keep the data current without counting
+  // as the stream's recovery. Its first poll comes at once when the feed has
+  // no data, and otherwise once the data is a minute (or the interval, if
+  // shorter) old, rather than a whole interval after the stream went down. All
+  // as in the Go SDK.
   async #poll(
     load: (signal: AbortSignal) => Promise<void>,
     interval: number,
@@ -540,24 +553,28 @@ export class Transport {
     main: boolean,
   ): Promise<void> {
     const backoff = new Backoff();
-    let error = failure;
-    let retrying = !state.loaded;
-    let wait = main || retrying ? undefined : state.refreshed + Math.min(fallbackDelay, interval) - Date.now();
+    // The next wait (undefined: the interval), and whether it is a backoff.
+    let wait: number | undefined;
+    let retrying = false;
+    if (!main) wait = state.loaded ? state.refreshed + Math.min(fallbackDelay, interval) - Date.now() : 0;
+    else if (failure) [wait, retrying] = [backoff.next(failure, interval), true];
     while (!signal.aborted) {
-      await sleep(wait ?? (retrying ? backoff.next(error, interval) : jitter(interval)), signal, retrying);
-      wait = undefined;
+      // a timer would wait a millisecond at least
+      const ms = wait ?? jitter(interval);
+      if (ms > 0) await sleep(ms, signal, retrying);
       if (signal.aborted) return;
       try {
         await load(signal);
       } catch (e) {
         if (signal.aborted) return;
-        error = asError(e);
+        const error = asError(e);
         monitor.failed(error, 'requests');
         retrying = main || !state.loaded;
+        wait = retrying ? backoff.next(error, interval) : Math.max(jitter(interval), holdOff(error));
         continue;
       }
       if (signal.aborted) return;
-      error = undefined;
+      wait = undefined;
       retrying = false;
       backoff.reset();
       if (main) monitor.succeeded();
@@ -616,6 +633,14 @@ function slow(error: Error | undefined): boolean {
   if (error instanceof NotSubtreeError) return true;
   const status = error instanceof RealmError ? error.status : undefined;
   return status === 401 || status === 403 || status === 404;
+}
+
+// holdOff is the least a fallback poll that failed with error waits before
+// polling again, once the feed has data: a minute after a failure retrying
+// soon would not fix (see slow), else what a Retry-After asked for.
+function holdOff(error: Error): number {
+  if (slow(error)) return initialSlowBackoff;
+  return error instanceof RealmError ? (error.retryAfter ?? 0) : 0;
 }
 
 /**
