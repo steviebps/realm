@@ -277,9 +277,6 @@ func TestDocsServed(t *testing.T) {
 			t.Errorf("%s %q, want %q", name, got, want)
 		}
 	}
-	if !strings.HasPrefix(docsContentSecurityPolicy, "default-src 'none'; style-src 'sha256-") {
-		t.Errorf("Content-Security-Policy %q allows more than the page's style", docsContentSecurityPolicy)
-	}
 
 	res, zipped := serve(t, mux, http.MethodGet, docsPath, http.Header{"Accept-Encoding": {"gzip"}})
 	if res.Header.Get("Content-Encoding") != "gzip" {

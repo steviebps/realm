@@ -27,11 +27,7 @@ var pageTemplate string
 //go:embed style.css
 var style string
 
-var tmpl = template.Must(template.New("page").Funcs(template.FuncMap{
-	"lower": strings.ToLower,
-	// the class of a status: s2 for 2XX, s4 for 4XX, …
-	"statusClass": func(status string) string { return "s" + status[:1] },
-}).Parse(pageTemplate))
+var tmpl = template.Must(template.New("page").Funcs(template.FuncMap{"lower": strings.ToLower}).Parse(pageTemplate))
 
 // StyleHash is the hash of the page's one style element, as a
 // Content-Security-Policy source ('sha256-…'): the page has no other
@@ -44,31 +40,22 @@ var StyleHash = func() string {
 // Render renders the API reference of openapi, an OpenAPI document, and
 // wire, the wire schema it refers to as "realm.schema.json".
 func Render(openapi, wire []byte) ([]byte, error) {
-	r := &renderer{doc: &document{}, wire: &Schema{}}
-	for _, doc := range []struct {
-		name string
-		data []byte
-		into any
-	}{{"openapi.json", openapi, r.doc}, {"realm.schema.json", wire, r.wire}} {
-		if err := decodeStrict(doc.data, doc.into); err != nil {
-			if strings.Contains(err.Error(), "unknown field") {
-				err = fmt.Errorf("%w: %w", err, errUnsupported)
-			}
-			return nil, fmt.Errorf("%s: %w", doc.name, err)
-		}
+	r := &renderer{doc: &document{}, wire: &jsonSchema{}, anchors: map[string]bool{}}
+	if err := decode(openapi, r.doc); err != nil {
+		return nil, fmt.Errorf("openapi.json: %w", err)
+	}
+	if err := decode(wire, r.wire); err != nil {
+		return nil, fmt.Errorf("realm.schema.json: %w", err)
 	}
 	p := r.page()
 	if r.err != nil {
 		return nil, r.err
 	}
-	if err := uniqueAnchors(p); err != nil {
-		return nil, err
-	}
 	var b bytes.Buffer
 	if err := tmpl.Execute(&b, p); err != nil {
 		return nil, err
 	}
-	return b.Bytes(), nil
+	return bytes.Clone(b.Bytes()), nil
 }
 
 func (r *renderer) page() page {
@@ -79,24 +66,24 @@ func (r *renderer) page() page {
 		Version:        d.Info.Version,
 		OpenAPIVersion: d.OpenAPI,
 		Summary:        d.Info.Summary,
-		Description:    r.markdown(d.Info.Description),
+		Description:    r.check(markdown(d.Info.Description)),
 		Style:          template.CSS(style),
 	}
 	if d.Info.License != nil {
 		p.License = d.Info.License.Name
 	}
 	for _, s := range d.Servers {
-		p.Servers = append(p.Servers, serverView{s.URL, r.inline(s.Description)})
+		p.Servers = append(p.Servers, serverView{s.URL, r.check(inline(s.Description))})
 	}
 	for _, s := range d.Components.SecuritySchemes {
 		p.Schemes = append(p.Schemes, schemeView{
-			Anchor:      "auth-" + s.Name,
+			Anchor:      r.anchor("auth", s.Name),
 			Name:        s.Name,
 			Kind:        schemeKind(s.Value),
-			Description: r.markdown(s.Value.Description),
+			Description: r.check(markdown(s.Value.Description)),
 		})
 	}
-	p.DefaultAuth, _ = r.auth(d.Security)
+	p.DefaultAuth, _ = r.auth(nil)
 
 	// operations, under their tags, in the document's order
 	byTag := map[string][]operationView{}
@@ -112,7 +99,7 @@ func (r *renderer) page() page {
 		}
 	}
 	for _, t := range d.Tags {
-		p.Tags = append(p.Tags, tagView{"tag-" + t.Name, t.Name, r.markdown(t.Description), byTag[t.Name]})
+		p.Tags = append(p.Tags, tagView{r.anchor("tag", t.Name), t.Name, r.check(markdown(t.Description)), byTag[t.Name]})
 		delete(byTag, t.Name)
 	}
 	for name := range byTag {
@@ -121,30 +108,27 @@ func (r *renderer) page() page {
 
 	for _, s := range d.Components.Schemas {
 		r.where = "openapi.json schema " + s.Name
-		p.Types = append(p.Types, typeView{"schema-" + s.Name, s.Name, r.schema(s.Value)})
+		p.Types = append(p.Types, typeView{r.anchor("schema", s.Name), s.Name, r.schema(s.Value)})
 	}
-	r.where = "realm.schema.json"
-	p.Wire = wireView{Title: r.wire.Title, Description: r.markdown(r.wire.Description), Root: r.link(r.wire.Ref)}
+	r.where, r.inWire = "realm.schema.json", true
+	p.Wire = wireView{Title: r.wire.Title, Description: r.check(markdown(r.wire.Description)), Root: r.link(r.wire.Ref)}
 	for _, s := range r.wire.Defs {
 		r.where = "realm.schema.json $defs " + s.Name
-		p.Wire.Types = append(p.Wire.Types, typeView{"wire-" + s.Name, s.Name, r.schema(s.Value)})
+		p.Wire.Types = append(p.Wire.Types, typeView{r.anchor("wire", s.Name), s.Name, r.schema(s.Value)})
 	}
 	return p
 }
 
 func (r *renderer) operation(path, method string, item pathItem, op *operation) operationView {
 	v := operationView{
-		Anchor:      op.OperationID,
+		Anchor:      r.anchor("", op.OperationID),
 		Method:      method,
 		Path:        path,
 		Summary:     op.Summary,
-		Description: r.markdown(op.Description),
+		Description: r.check(markdown(op.Description)),
 	}
-	if op.Security != nil {
-		v.Auth, v.Public = r.auth(op.Security)
-	} else {
-		v.Auth, v.Public = r.auth(r.doc.Security)
-	}
+	var public bool
+	v.Auth, public = r.auth(op.Security)
 
 	// the path's parameters, then the operation's, which replace any of the
 	// path's of the same name and place
@@ -157,14 +141,12 @@ func (r *renderer) operation(path, method string, item pathItem, op *operation) 
 		}
 	}
 	for _, prm := range params {
-		schema := r.schema(prm.Schema)
-		schema.Description = r.markdown(prm.Description)
-		v.Parameters = append(v.Parameters, fieldView{Name: prm.Name, In: prm.In, Required: prm.Required, Schema: schema})
+		v.Parameters = append(v.Parameters, r.field(prm.Name, prm.In, prm.Required, prm.Description, prm.Schema))
 	}
 
 	contentType := ""
 	if b := op.RequestBody; b != nil {
-		v.Body = &bodyView{Required: b.Required, Description: r.markdown(b.Description), Media: r.media(b.Content)}
+		v.Body = &bodyView{Required: b.Required, Description: r.check(markdown(b.Description)), Media: r.media(b.Content)}
 		if len(b.Content) > 0 {
 			contentType = b.Content[0].Name
 		}
@@ -173,19 +155,18 @@ func (r *renderer) operation(path, method string, item pathItem, op *operation) 
 		resp := r.response(res.Value)
 		view := responseView{
 			Status:      res.Name,
-			Success:     strings.HasPrefix(res.Name, "2") || strings.HasPrefix(res.Name, "3"),
-			Description: r.markdown(resp.Description),
+			Class:       "s" + res.Name[:1],
+			Description: r.check(markdown(resp.Description)),
 			Media:       r.media(resp.Content),
 		}
+		view.Success = view.Class == "s2" || view.Class == "s3"
 		for _, h := range resp.Headers {
 			hdr := r.header(h.Value)
-			schema := r.schema(hdr.Schema)
-			schema.Description = r.markdown(hdr.Description)
-			view.Headers = append(view.Headers, fieldView{Name: h.Name, Required: hdr.Required, Schema: schema})
+			view.Headers = append(view.Headers, r.field(h.Name, "", hdr.Required, hdr.Description, hdr.Schema))
 		}
 		v.Responses = append(v.Responses, view)
 	}
-	v.Curl = curl(method, path, !v.Public, contentType)
+	v.Curl = curl(method, path, !public, contentType)
 	return v
 }
 
@@ -234,8 +215,11 @@ func resolve[T any](r *renderer, ref, prefix string, from ordered[T], v T) T {
 }
 
 // auth says what credentials requirements take, and whether any of them
-// takes none.
+// takes none. Nil requirements are the document's.
 func (r *renderer) auth(requirements []requirement) (template.HTML, bool) {
+	if requirements == nil {
+		requirements = r.doc.Security
+	}
 	var ways []string
 	public := false
 	for _, req := range requirements {
@@ -248,7 +232,7 @@ func (r *renderer) auth(requirements []requirement) (template.HTML, bool) {
 			if _, ok := r.doc.Components.SecuritySchemes.get(name); !ok {
 				r.fail(fmt.Errorf("%w: the security scheme %q", errUnsupported, name))
 			}
-			names = append(names, `<a href="#auth-`+template.HTMLEscapeString(name)+`">`+template.HTMLEscapeString(name)+`</a>`)
+			names = append(names, string(anchorLink("auth", name)))
 		}
 		slices.Sort(names)
 		ways = append(ways, strings.Join(names, " and "))
@@ -275,10 +259,11 @@ func schemeKind(s securityScheme) template.HTML {
 // curl is a command that sends the operation, to the server and with the
 // token the CLI reads ($REALM_ADDRESS, $REALM_TOKEN).
 func curl(method, path string, auth bool, contentType string) string {
-	lines := []string{`curl "$REALM_ADDRESS` + path + `"`}
+	cmd := "curl"
 	if method != "GET" {
-		lines[0] = "curl -X " + method + lines[0][len("curl"):]
+		cmd += " -X " + method
 	}
+	lines := []string{cmd + ` "$REALM_ADDRESS` + path + `"`}
 	if auth {
 		lines = append(lines, `-H "Authorization: Bearer $REALM_TOKEN"`)
 	}
@@ -286,32 +271,4 @@ func curl(method, path string, auth bool, contentType string) string {
 		lines = append(lines, `-H "Content-Type: `+contentType+`"`, "--data @body.json")
 	}
 	return strings.Join(lines, " \\\n  ")
-}
-
-// uniqueAnchors refuses a page with two parts of the same anchor, which a
-// link could not tell apart.
-func uniqueAnchors(p page) error {
-	seen := map[string]bool{}
-	var anchors []string
-	for _, s := range p.Schemes {
-		anchors = append(anchors, s.Anchor)
-	}
-	for _, t := range p.Tags {
-		anchors = append(anchors, t.Anchor)
-		for _, op := range t.Operations {
-			anchors = append(anchors, op.Anchor)
-		}
-	}
-	for _, list := range [][]typeView{p.Types, p.Wire.Types} {
-		for _, t := range list {
-			anchors = append(anchors, t.Anchor)
-		}
-	}
-	for _, a := range anchors {
-		if a == "" || seen[a] {
-			return fmt.Errorf("%w: the anchor %q is empty or used twice", errUnsupported, a)
-		}
-		seen[a] = true
-	}
-	return nil
 }

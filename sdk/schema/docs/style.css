@@ -13,6 +13,7 @@
   --patch: #9a6700;
   --delete: #cf222e;
   --other: #57606a;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 15px;
   line-height: 1.55;
@@ -38,7 +39,7 @@
 body { margin: 0; background: var(--bg); color: var(--fg); display: grid; grid-template-columns: 17rem minmax(0, 1fr); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
-code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.86em; }
+code, pre { font-family: var(--mono); font-size: 0.86em; }
 code { background: var(--code); border-radius: 4px; padding: 0.05em 0.3em; overflow-wrap: anywhere; }
 pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 0.8rem 1rem; overflow-x: auto; }
 pre code { background: none; padding: 0; }
@@ -55,8 +56,8 @@ nav summary a { display: inline; padding: 0; color: inherit; }
 
 main { padding: 2rem 2.5rem 4rem; max-width: 62rem; }
 h1 { font-size: 2rem; margin: 0 0 0.4rem; }
-h2 { font-size: 1.5rem; margin: 3rem 0 0.6rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--line); text-transform: capitalize; }
-#types h2, #wire h2, #auth h2 { text-transform: none; }
+h2 { font-size: 1.5rem; margin: 3rem 0 0.6rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--line); }
+.tag > h2 { text-transform: capitalize; }
 h3 { font-size: 1.2rem; margin: 2.2rem 0 0.4rem; }
 h3 a { color: inherit; }
 h4 { font-size: 0.95rem; margin: 1.3rem 0 0.4rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
@@ -67,7 +68,7 @@ h4 { font-size: 0.95rem; margin: 1.3rem 0 0.4rem; text-transform: uppercase; let
 .endpoint { font-size: 1rem; margin: 0.2rem 0; }
 .endpoint code { font-size: 0.95em; }
 .credentials { color: var(--muted); font-size: 0.9rem; margin: 0.2rem 0 0.8rem; }
-.method { display: inline-block; min-width: 3.4em; text-align: center; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.72rem; font-weight: 700; color: var(--other); }
+.method { display: inline-block; min-width: 3.4em; text-align: center; font-family: var(--mono); font-size: 0.72rem; font-weight: 700; color: var(--other); }
 .endpoint .method { border: 1px solid currentColor; border-radius: 4px; padding: 0.05em 0.35em; }
 .method.get { color: var(--get); }
 .method.post { color: var(--post); }
@@ -79,7 +80,7 @@ h4 { font-size: 0.95rem; margin: 1.3rem 0 0.4rem; text-transform: uppercase; let
 .response > summary { cursor: pointer; }
 .response > summary p { display: inline; margin: 0; }
 .response[open] > summary { margin-bottom: 0.4rem; }
-.status { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; margin-right: 0.3rem; }
+.status { font-family: var(--mono); font-weight: 700; margin-right: 0.3rem; }
 .status.s2, .status.s3 { color: var(--post); }
 .status.s4 { color: var(--patch); }
 .status.s5 { color: var(--delete); }

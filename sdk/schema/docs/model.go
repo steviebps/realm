@@ -1,15 +1,14 @@
 package docs
 
 import (
-	"bytes"
-	"encoding/json"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 )
 
 // The model of the two documents, as far as the page shows them. Decoding
-// is strict (see decodeStrict): a field or keyword the model does not have
+// is strict (see decode): a field or keyword the model does not have
 // is an error, so the page cannot quietly leave out part of a document.
 // Objects whose order the authors chose (paths, properties, responses, …)
 // are decoded in that order (see ordered).
@@ -90,12 +89,12 @@ type operation struct {
 }
 
 type parameter struct {
-	Ref         string  `json:"$ref"`
-	Name        string  `json:"name"`
-	In          string  `json:"in"`
-	Description string  `json:"description"`
-	Required    bool    `json:"required"`
-	Schema      *Schema `json:"schema"`
+	Ref         string      `json:"$ref"`
+	Name        string      `json:"name"`
+	In          string      `json:"in"`
+	Description string      `json:"description"`
+	Required    bool        `json:"required"`
+	Schema      *jsonSchema `json:"schema"`
 }
 
 type requestBody struct {
@@ -112,21 +111,21 @@ type response struct {
 }
 
 type header struct {
-	Ref         string  `json:"$ref"`
-	Description string  `json:"description"`
-	Required    bool    `json:"required"`
-	Schema      *Schema `json:"schema"`
+	Ref         string      `json:"$ref"`
+	Description string      `json:"description"`
+	Required    bool        `json:"required"`
+	Schema      *jsonSchema `json:"schema"`
 }
 
 // mediaType is one media type of a body: a Schema for the whole body, or an
 // ItemSchema for each item of a sequence, such as each event of a stream.
 type mediaType struct {
-	Schema     *Schema `json:"schema"`
-	ItemSchema *Schema `json:"itemSchema"`
+	Schema     *jsonSchema `json:"schema"`
+	ItemSchema *jsonSchema `json:"itemSchema"`
 }
 
 type components struct {
-	Schemas         ordered[*Schema]        `json:"schemas"`
+	Schemas         ordered[*jsonSchema]    `json:"schemas"`
 	Parameters      ordered[parameter]      `json:"parameters"`
 	Headers         ordered[header]         `json:"headers"`
 	Responses       ordered[response]       `json:"responses"`
@@ -141,24 +140,24 @@ type securityScheme struct {
 	Description string `json:"description"`
 }
 
-// Schema is a JSON Schema (draft 2020-12), with the keywords the documents
+// jsonSchema is a JSON Schema (draft 2020-12), with the keywords the documents
 // use. A boolean schema (true allows anything) has Bool set.
-type Schema struct {
+type jsonSchema struct {
 	Bool *bool `json:"-"`
 
 	// the root of a schema document
-	Dialect string           `json:"$schema"`
-	ID      string           `json:"$id"`
-	Title   string           `json:"title"`
-	Defs    ordered[*Schema] `json:"$defs"`
+	Dialect string               `json:"$schema"`
+	ID      string               `json:"$id"`
+	Title   string               `json:"title"`
+	Defs    ordered[*jsonSchema] `json:"$defs"`
 
-	Ref         string            `json:"$ref"`
-	Description string            `json:"description"`
-	Type        types             `json:"type"`
-	Const       json.RawMessage   `json:"const"`
-	Enum        []json.RawMessage `json:"enum"`
-	Format      string            `json:"format"`
-	Pattern     string            `json:"pattern"`
+	Ref         string           `json:"$ref"`
+	Description string           `json:"description"`
+	Type        types            `json:"type"`
+	Const       jsontext.Value   `json:"const"`
+	Enum        []jsontext.Value `json:"enum"`
+	Format      string           `json:"format"`
+	Pattern     string           `json:"pattern"`
 
 	Minimum          *float64 `json:"minimum"`
 	Maximum          *float64 `json:"maximum"`
@@ -170,46 +169,47 @@ type Schema struct {
 	UniqueItems      bool     `json:"uniqueItems"`
 	MinProperties    *int     `json:"minProperties"`
 
-	Properties            ordered[*Schema] `json:"properties"`
-	Required              []string         `json:"required"`
-	AdditionalProperties  *Schema          `json:"additionalProperties"`
-	UnevaluatedProperties *Schema          `json:"unevaluatedProperties"`
-	PropertyNames         *Schema          `json:"propertyNames"`
-	Items                 *Schema          `json:"items"`
+	Properties            ordered[*jsonSchema] `json:"properties"`
+	Required              []string             `json:"required"`
+	AdditionalProperties  *jsonSchema          `json:"additionalProperties"`
+	UnevaluatedProperties *jsonSchema          `json:"unevaluatedProperties"`
+	PropertyNames         *jsonSchema          `json:"propertyNames"`
+	Items                 *jsonSchema          `json:"items"`
 
-	OneOf []*Schema `json:"oneOf"`
-	AnyOf []*Schema `json:"anyOf"`
-	AllOf []*Schema `json:"allOf"`
-	Not   *Schema   `json:"not"`
-	If    *Schema   `json:"if"`
-	Then  *Schema   `json:"then"`
+	OneOf []*jsonSchema `json:"oneOf"`
+	AnyOf []*jsonSchema `json:"anyOf"`
+	AllOf []*jsonSchema `json:"allOf"`
+	Not   *jsonSchema   `json:"not"`
+	If    *jsonSchema   `json:"if"`
+	Then  *jsonSchema   `json:"then"`
 
-	ContentMediaType string  `json:"contentMediaType"`
-	ContentSchema    *Schema `json:"contentSchema"`
+	ContentMediaType string      `json:"contentMediaType"`
+	ContentSchema    *jsonSchema `json:"contentSchema"`
 }
 
-// UnmarshalJSON decodes a schema object, or a boolean schema, strictly.
-func (s *Schema) UnmarshalJSON(b []byte) error {
-	switch string(bytes.TrimSpace(b)) {
-	case "true", "false":
-		v := string(bytes.TrimSpace(b)) == "true"
-		*s = Schema{Bool: &v}
+// UnmarshalJSONFrom decodes a schema object, or a boolean schema.
+func (s *jsonSchema) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if k := dec.PeekKind(); k == 't' || k == 'f' {
+		var v bool
+		if err := json.UnmarshalDecode(dec, &v); err != nil {
+			return err
+		}
+		*s = jsonSchema{Bool: &v}
 		return nil
 	}
-	type plain Schema
-	return decodeStrict(b, (*plain)(s))
+	type plain jsonSchema
+	return json.UnmarshalDecode(dec, (*plain)(s))
 }
 
 // types is a schema's type keyword: one type, or a list of them.
 type types []string
 
-func (t *types) UnmarshalJSON(b []byte) error {
-	var one string
-	if err := json.Unmarshal(b, &one); err == nil {
-		*t = types{one}
-		return nil
+func (t *types) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() == '"' {
+		*t = types{""}
+		return json.UnmarshalDecode(dec, &(*t)[0])
 	}
-	return json.Unmarshal(b, (*[]string)(t))
+	return json.UnmarshalDecode(dec, (*[]string)(t))
 }
 
 // entry is one member of a JSON object.
@@ -221,8 +221,7 @@ type entry[T any] struct {
 // ordered is a JSON object decoded in the order its members are written.
 type ordered[T any] []entry[T]
 
-func (o *ordered[T]) UnmarshalJSON(b []byte) error {
-	dec := jsontext.NewDecoder(bytes.NewReader(b))
+func (o *ordered[T]) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	if tok, err := dec.ReadToken(); err != nil {
 		return err
 	} else if tok.Kind() != '{' {
@@ -234,16 +233,11 @@ func (o *ordered[T]) UnmarshalJSON(b []byte) error {
 		if err != nil {
 			return err
 		}
-		name := tok.String()
-		raw, err := dec.ReadValue()
-		if err != nil {
-			return err
+		e := entry[T]{Name: tok.String()}
+		if err := json.UnmarshalDecode(dec, &e.Value); err != nil {
+			return fmt.Errorf("%s: %w", e.Name, err)
 		}
-		var v T
-		if err := decodeStrict(raw, &v); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		*o = append(*o, entry[T]{name, v})
+		*o = append(*o, e)
 	}
 	_, err := dec.ReadToken()
 	return err
@@ -260,11 +254,14 @@ func (o ordered[T]) get(name string) (T, bool) {
 	return zero, false
 }
 
-// decodeStrict decodes b into v, refusing fields v does not have.
-func decodeStrict(b []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
+// decode decodes b into v in one pass, refusing members v has no field for
+// (errUnsupported).
+func decode(b []byte, v any) error {
+	err := json.Unmarshal(b, v, json.RejectUnknownMembers(true))
+	if errors.Is(err, json.ErrUnknownName) {
+		return fmt.Errorf("%w: %w", err, errUnsupported)
+	}
+	return err
 }
 
 // errUnsupported is the error for what the page has no way to show: a

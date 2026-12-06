@@ -32,18 +32,14 @@ const docsPath = "/v1/docs"
 var docsContentSecurityPolicy = "default-src 'none'; style-src " + docs.StyleHash +
 	"; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-// serveDocs serves the API reference. The page is rendered once, by the
-// first handler to serve it, and shared by every other: the documents it is
-// made from are built into the binary. Should they hold what the page
-// cannot show (the package's tests say what), it answers 500.
+// serveDocs serves the API reference. The page is rendered once, when the
+// first router is made, and shared by every other. The documents it is made
+// from are built into the binary, and the package's tests render them, so a
+// page that cannot be rendered is a broken build: it panics.
 var serveDocs = sync.OnceValue(func() http.Handler {
 	page, err := docs.Render(schema.OpenAPI, schema.Wire)
 	if err != nil {
-		err = fmt.Errorf("rendering the API reference: %w", err)
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			noteFailure(r.Context(), http.StatusInternalServerError, err)
-			handleError(r.Context(), w, http.StatusInternalServerError, createResponseWithErrors(nil, []string{err.Error()}))
-		})
+		panic(fmt.Errorf("rendering the API reference: %w", err))
 	}
 	file := serveFile(page, "text/html; charset=utf-8")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

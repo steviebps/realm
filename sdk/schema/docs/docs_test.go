@@ -1,9 +1,6 @@
 package docs
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -26,55 +23,26 @@ func TestRenderContract(t *testing.T) {
 	for _, m := range regexp.MustCompile(` id="([^"]+)"`).FindAllStringSubmatch(html, -1) {
 		ids[m[1]] = true
 	}
-	var doc struct {
-		Paths      map[string]map[string]json.RawMessage `json:"paths"`
-		Components struct {
-			Schemas map[string]json.RawMessage `json:"schemas"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(schema.OpenAPI, &doc); err != nil {
+	var doc document
+	var wire jsonSchema
+	if err := decode(schema.OpenAPI, &doc); err != nil {
 		t.Fatal(err)
 	}
+	if err := decode(schema.Wire, &wire); err != nil {
+		t.Fatal(err)
+	}
+	// decoding refuses a method the model does not have, so these are all
 	var want []string
 	for _, item := range doc.Paths {
-		for method, raw := range item {
-			var ops map[string]struct {
-				OperationID string `json:"operationId"`
-			}
-			switch method {
-			case "parameters":
-				continue
-			case "additionalOperations":
-				if err := json.Unmarshal(raw, &ops); err != nil {
-					t.Fatal(err)
-				}
-			default:
-				var op struct {
-					OperationID string `json:"operationId"`
-				}
-				if err := json.Unmarshal(raw, &op); err != nil {
-					t.Fatal(err)
-				}
-				ops = map[string]struct {
-					OperationID string `json:"operationId"`
-				}{method: op}
-			}
-			for _, op := range ops {
-				want = append(want, op.OperationID)
-			}
+		for _, op := range item.Value.operations() {
+			want = append(want, op.Value.OperationID)
 		}
 	}
-	for name := range doc.Components.Schemas {
-		want = append(want, "schema-"+name)
+	for _, s := range doc.Components.Schemas {
+		want = append(want, "schema-"+s.Name)
 	}
-	var wire struct {
-		Defs map[string]json.RawMessage `json:"$defs"`
-	}
-	if err := json.Unmarshal(schema.Wire, &wire); err != nil {
-		t.Fatal(err)
-	}
-	for name := range wire.Defs {
-		want = append(want, "wire-"+name)
+	for _, s := range wire.Defs {
+		want = append(want, "wire-"+s.Name)
 	}
 	if len(want) < 60 {
 		t.Fatalf("found only %d operations and types in the documents", len(want))
@@ -98,17 +66,16 @@ func TestRenderContract(t *testing.T) {
 	if len(styles) != 1 || strings.Contains(html, " style=") {
 		t.Fatalf("the page has %d style elements (and style attributes: %t), want one", len(styles), strings.Contains(html, " style="))
 	}
-	sum := sha256.Sum256([]byte(styles[0][1]))
-	if got := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"; got != StyleHash {
-		t.Errorf("the style element hashes to %s, StyleHash is %s", got, StyleHash)
+	if styles[0][1] != style {
+		t.Error("the style element is not the style StyleHash is the hash of")
 	}
 }
 
 // TestSchemaLines checks how schemas are put into words on a line.
 func TestSchemaLines(t *testing.T) {
 	r := &renderer{
-		doc:  &document{Components: components{Schemas: ordered[*Schema]{{"Errors", &Schema{}}}}},
-		wire: &Schema{Defs: ordered[*Schema]{{"Flag", &Schema{}}}},
+		doc:  &document{Components: components{Schemas: ordered[*jsonSchema]{{"Errors", &jsonSchema{}}}}},
+		wire: &jsonSchema{Defs: ordered[*jsonSchema]{{"Flag", &jsonSchema{}}}},
 	}
 	for _, tt := range []struct{ schema, want string }{
 		{`{"type": "string"}`, "string"},
@@ -136,8 +103,8 @@ func TestSchemaLines(t *testing.T) {
 		{`true`, "any value"},
 		{`{"allOf": [{"$ref": "#/components/schemas/Errors"}], "properties": {"path": true, "extra": {"type": "integer"}}}`, "Errors, with the properties below as well"},
 	} {
-		var s Schema
-		if err := decodeStrict([]byte(tt.schema), &s); err != nil {
+		var s jsonSchema
+		if err := decode([]byte(tt.schema), &s); err != nil {
 			t.Fatalf("%s: %v", tt.schema, err)
 		}
 		v := r.schema(&s)
@@ -153,9 +120,9 @@ func TestSchemaLines(t *testing.T) {
 // TestConditions checks that an if/then reads as when the if's property
 // values hold, what the then says.
 func TestConditions(t *testing.T) {
-	r := &renderer{doc: &document{}, wire: &Schema{}}
-	var s Schema
-	if err := decodeStrict([]byte(`{
+	r := &renderer{doc: &document{}, wire: &jsonSchema{}}
+	var s jsonSchema
+	if err := decode([]byte(`{
 		"type": "object",
 		"properties": {"op": {"type": "string"}, "values": {"type": "array"}},
 		"if": {"required": ["op"], "properties": {"op": {"enum": ["semverGte", "semverLte"]}}},
