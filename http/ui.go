@@ -80,7 +80,7 @@ func uiHandler(fsys fs.FS) http.Handler {
 }
 
 // gzipAssets gzips the scripts and styles among the UI's assets in fsys,
-// keyed by name: among them the API reference's viewer, which is 4.8 MB.
+// keyed by name: among them the API reference's viewer, the largest.
 // The assets never change while the server runs (their names hold a hash
 // of their content), so they are compressed once, when the server starts.
 func gzipAssets(fsys fs.FS) map[string]servedFile {
