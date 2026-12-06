@@ -273,7 +273,7 @@ func (r *renderer) schema(s *Schema) schemaView {
 		if media == "" {
 			media = "content"
 		}
-		v.Facts = append(v.Facts, template.HTML(string(code(media))+" of "+string(r.nested(&v, "", "", s.ContentSchema, &v.Content, "a value below"))))
+		v.Facts = append(v.Facts, template.HTML(string(code(media))+" of "+r.nested(&v, "", "", s.ContentSchema, &v.Content, "a value below")))
 	}
 
 	// the properties; with an allOf of references, properties that are only
