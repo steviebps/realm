@@ -40,19 +40,16 @@ func TestUIRoutesAreServedInPlace(t *testing.T) {
 }
 
 // TestUIHeaders verifies the headers each kind of file of the UI gets: the
-// API reference its own Content-Security-Policy, and the assets, whose names
-// hold their content's hash, a cache lifetime of a year.
+// assets, whose names hold their content's hash, a cache lifetime of a year.
 func TestUIHeaders(t *testing.T) {
 	fsys := fstest.MapFS{
 		"index.html":    {Data: []byte("<!doctype html>")},
-		docsPage:        {Data: []byte("<!doctype html>")},
 		"assets/app.js": {Data: []byte("console.log('realm')")},
 	}
 	h := http.StripPrefix("/ui/", uiHandler(fsys))
 	for _, tt := range []struct{ path, policy, cache string }{
 		{"/ui/", uiContentSecurityPolicy, ""},
 		{"/ui/prod/web/", uiContentSecurityPolicy, ""},
-		{"/ui/" + docsPage, docsContentSecurityPolicy, ""},
 		{"/ui/assets/app.js", uiContentSecurityPolicy, immutable},
 		// a route, not an asset
 		{"/ui/assets/gone.js", uiContentSecurityPolicy, ""},

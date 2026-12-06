@@ -3,12 +3,14 @@ package http
 import (
 	"bytes"
 	"compress/gzip"
-	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/steviebps/realm/sdk/schema"
+	"github.com/steviebps/realm/sdk/schema/docs"
 )
 
 // The API's contract is served under /v1/: the OpenAPI document, and the
@@ -19,34 +21,36 @@ const (
 	wireSchemaPath = "/v1/realm.schema.json"
 )
 
-// docsPath is the API reference: a page of the UI's build (docs.html,
-// src/docs.ts) that shows the OpenAPI document served beside it. It is public,
-// as the document is: it holds no data.
+// docsPath is the API reference: a page made from the two documents
+// (package docs), which every server serves. It is public, as the
+// documents are.
 const docsPath = "/v1/docs"
 
-// serveDocs serves the API reference, docsPage in the UI's build output
-// fsys, or 404 when there is none: a binary built without the UI (fsys is
-// nil), or with a build of it from before the reference.
-func serveDocs(fsys fs.FS) http.Handler {
-	missing := errors.New("this server was built without the web UI, which holds the API reference")
-	var page []byte
-	if fsys != nil {
-		page, _ = fs.ReadFile(fsys, docsPage)
-		missing = errors.New("this server's web UI was built without the API reference: rebuild it")
-	}
-	if page == nil {
-		err := fmt.Errorf("%w; the OpenAPI document is at %s", missing, openAPIPath)
+// docsContentSecurityPolicy lets the API reference load nothing and run
+// nothing: the page is its own HTML, its one style element, and an icon
+// that is a data: URL.
+var docsContentSecurityPolicy = "default-src 'none'; style-src " + docs.StyleHash +
+	"; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+// serveDocs serves the API reference. The page is rendered once, by the
+// first handler to serve it, and shared by every other: the documents it is
+// made from are built into the binary. Should they hold what the page
+// cannot show (the package's tests say what), it answers 500.
+var serveDocs = sync.OnceValue(func() http.Handler {
+	page, err := docs.Render(schema.OpenAPI, schema.Wire)
+	if err != nil {
+		err = fmt.Errorf("rendering the API reference: %w", err)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			noteFailure(r.Context(), http.StatusNotFound, err)
-			handleError(r.Context(), w, http.StatusNotFound, createResponseWithErrors(nil, []string{err.Error()}))
+			noteFailure(r.Context(), http.StatusInternalServerError, err)
+			handleError(r.Context(), w, http.StatusInternalServerError, createResponseWithErrors(nil, []string{err.Error()}))
 		})
 	}
-	docs := serveFile(page, "text/html; charset=utf-8")
+	file := serveFile(page, "text/html; charset=utf-8")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", docsContentSecurityPolicy)
-		docs.ServeHTTP(w, r)
+		file.ServeHTTP(w, r)
 	})
-}
+})
 
 // describedBy is the Link header of every API response: the OpenAPI
 // document that describes it (RFC 8288's "describedby" relation).

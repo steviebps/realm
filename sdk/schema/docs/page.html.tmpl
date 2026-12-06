@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} API reference</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23155763'%3E%3Crect x='1' y='1' width='22' height='22' rx='6' opacity='.22'/%3E%3Crect x='5.5' y='5.5' width='16' height='16' rx='4.5' opacity='.5'/%3E%3Crect x='10.5' y='10.5' width='10' height='10' rx='3'/%3E%3C/svg%3E">
+<style>{{.Style}}</style>
+</head>
+<body>
+<nav>
+  <a class="brand" href="#top">{{.Title}} API</a>
+  <ul>
+    <li><a href="#top">Introduction</a></li>
+    <li><a href="#auth">Authentication</a></li>
+    {{- range .Tags}}
+    <li><a href="#{{.Anchor}}">{{.Name}}</a>
+      <ul>
+        {{- range .Operations}}
+        <li><a href="#{{.Anchor}}"><span class="method {{lower .Method}}">{{.Method}}</span> {{.Summary}}</a></li>
+        {{- end}}
+      </ul>
+    </li>
+    {{- end}}
+    <li><details><summary><a href="#types">Types</a></summary>
+      <ul>
+        {{- range .Types}}
+        <li><a href="#{{.Anchor}}"><code>{{.Name}}</code></a></li>
+        {{- end}}
+      </ul>
+    </details></li>
+    <li><details><summary><a href="#wire">Wire types</a></summary>
+      <ul>
+        {{- range .Wire.Types}}
+        <li><a href="#{{.Anchor}}"><code>{{.Name}}</code></a></li>
+        {{- end}}
+      </ul>
+    </details></li>
+  </ul>
+</nav>
+<main>
+<header id="top">
+  <h1>{{.Title}} API</h1>
+  <p class="badges"><span>version {{.Version}}</span><span>OpenAPI {{.OpenAPIVersion}}</span>{{with .License}}<span>{{.}}</span>{{end}}</p>
+  {{with .Summary}}<p class="lede">{{.}}</p>{{end}}
+  {{.Description}}
+  <p>This page is made from the server's <a href="/v1/openapi.json">OpenAPI document</a> and the <a href="/v1/realm.schema.json">wire schema</a> it refers to.</p>
+  {{- range .Servers}}
+  <p>Server: <code>{{.URL}}</code>, {{.Description}}</p>
+  {{- end}}
+</header>
+
+<section id="auth">
+  <h2>Authentication</h2>
+  <p>Operations take {{.DefaultAuth}} unless they say otherwise.</p>
+  {{- range .Schemes}}
+  <article id="{{.Anchor}}" class="scheme">
+    <h3><code>{{.Name}}</code>: {{.Kind}}</h3>
+    {{.Description}}
+  </article>
+  {{- end}}
+</section>
+
+{{- range .Tags}}
+<section id="{{.Anchor}}">
+  <h2>{{.Name}}</h2>
+  {{.Description}}
+  {{- range .Operations}}
+  <article id="{{.Anchor}}" class="operation">
+    <h3><a href="#{{.Anchor}}">{{.Summary}}</a></h3>
+    <p class="endpoint"><span class="method {{lower .Method}}">{{.Method}}</span> <code>{{.Path}}</code></p>
+    <p class="credentials">Credentials: {{.Auth}}</p>
+    {{.Description}}
+    {{- if .Parameters}}
+    <h4>Parameters</h4>
+    {{template "fields" .Parameters}}
+    {{- end}}
+    {{- with .Body}}
+    <h4>Request body{{if .Required}} <span class="required">required</span>{{end}}</h4>
+    {{.Description}}
+    {{- range .Media}}{{template "media" .}}{{end}}
+    {{- end}}
+    <h4>Responses</h4>
+    {{- range .Responses}}
+    <details class="response"{{if .Success}} open{{end}}>
+      <summary><span class="status {{statusClass .Status}}">{{.Status}}</span> {{.Description}}</summary>
+      {{- if .Headers}}
+      <p class="label">Headers</p>
+      {{template "fields" .Headers}}
+      {{- end}}
+      {{- range .Media}}{{template "media" .}}{{end}}
+    </details>
+    {{- end}}
+    <h4>Example</h4>
+    <pre><code>{{.Curl}}</code></pre>
+  </article>
+  {{- end}}
+</section>
+{{- end}}
+
+<section id="types">
+  <h2>Types</h2>
+  <p>The types of this API's bodies. The JSON types of chambers and flags are the <a href="#wire">wire types</a>.</p>
+  {{- range .Types}}{{template "type" .}}{{end}}
+</section>
+
+<section id="wire">
+  <h2>Wire types</h2>
+  <p class="lede">{{.Wire.Title}}: <a href="/v1/realm.schema.json"><code>realm.schema.json</code></a></p>
+  {{.Wire.Description}}
+  <p>A document of the schema is a {{.Wire.Root}}.</p>
+  {{- range .Wire.Types}}{{template "type" .}}{{end}}
+</section>
+</main>
+</body>
+</html>
+
+{{- define "type"}}
+<article id="{{.Anchor}}" class="typedef">
+  <h3><a href="#{{.Anchor}}"><code>{{.Name}}</code></a></h3>
+  {{template "schema" .Schema}}
+</article>
+{{- end}}
+
+{{- /* a schema: its line, its description, and the parts below them */}}
+{{- define "schema"}}
+<div class="schema">
+  {{- with .Line}}<p class="kind">{{.}}</p>{{end}}
+  {{.Description}}
+  {{- template "parts" .}}
+</div>
+{{- end}}
+
+{{- define "parts"}}
+  {{- if .Fields}}{{template "fields" .Fields}}{{if .Closed}}<p class="note">No other properties.</p>{{end}}{{end}}
+  {{- with .Others}}<div class="nested"><p class="label">Each other property:</p>{{template "schema" .}}</div>{{end}}
+  {{- with .Items}}<div class="nested"><p class="label">Each item:</p>{{template "schema" .}}</div>{{end}}
+  {{- with .Content}}<div class="nested"><p class="label">The JSON it holds:</p>{{template "schema" .}}</div>{{end}}
+  {{- if .Variants}}<div class="nested"><p class="label">{{.VariantsLabel}}:</p>{{range .Variants}}<div class="variant">{{template "schema" .}}</div>{{end}}</div>{{end}}
+  {{- range .Conditions}}<div class="nested condition"><p class="label">When {{.When}}:</p>{{template "schema" .Then}}</div>{{end}}
+{{- end}}
+
+{{- define "fields"}}
+<table class="fields">
+  {{- range .}}
+  <tr>
+    <th scope="row"><code>{{.Name}}</code>{{with .In}}<span class="in">{{.}}</span>{{end}}{{if .Required}}<span class="required">required</span>{{end}}</th>
+    <td>
+      {{- with .Schema.Line}}<p class="kind">{{.}}</p>{{end}}
+      {{.Schema.Description}}
+      {{- if not .Schema.Simple}}{{template "parts" .Schema}}{{end}}
+    </td>
+  </tr>
+  {{- end}}
+</table>
+{{- end}}
+
+{{- define "media"}}
+<div class="media">
+  <p class="label"><code>{{.Type}}</code>{{if .Stream}}: a stream, each event:{{end}}</p>
+  {{- with .Schema}}{{template "schema" .}}{{end}}
+</div>
+{{- end}}

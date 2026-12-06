@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/pkg/storage"
@@ -261,35 +259,42 @@ func TestContractServed(t *testing.T) {
 	}
 }
 
-// TestDocsServed checks that the API reference is the UI build's docs.html,
-// under its own Content-Security-Policy, and that a binary built without the
-// UI says where the document is instead.
+// TestDocsServed checks that every server serves the API reference, made
+// from its contract, under a policy that lets the page load and run nothing,
+// gzipped for requests that accept it, and with an ETag to revalidate.
 func TestDocsServed(t *testing.T) {
-	const page = "<!DOCTYPE html><title>Realm API</title>"
-	for _, tt := range []struct {
-		name   string
-		fsys   fs.FS
-		status int
-		want   string
-	}{
-		{"with the UI", fstest.MapFS{"docs.html": {Data: []byte(page)}}, http.StatusOK, page},
-		{"with a UI build from before the reference", fstest.MapFS{"index.html": {}}, http.StatusNotFound, "rebuild it"},
-		{"without the UI", nil, http.StatusNotFound, "built without the web UI"},
+	mux, _ := newContractServer(t)
+	res, body := serve(t, mux, http.MethodGet, docsPath, nil)
+	if res.StatusCode != http.StatusOK || !strings.HasPrefix(body, "<!DOCTYPE html>") || !strings.Contains(body, `id="getChamber"`) {
+		t.Fatalf("GET %s = %d %.200q, want 200 and the reference", docsPath, res.StatusCode, body)
+	}
+	for name, want := range map[string]string{
+		"Content-Security-Policy": docsContentSecurityPolicy,
+		"Content-Type":            "text/html; charset=utf-8",
+		"Cache-Control":           "no-cache",
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			res, body := serve(t, serveDocs(tt.fsys), http.MethodGet, docsPath, nil)
-			if res.StatusCode != tt.status || !strings.Contains(body, tt.want) {
-				t.Fatalf("GET %s = %d %q, want %d and %q", docsPath, res.StatusCode, body, tt.status, tt.want)
-			}
-			if tt.status != http.StatusOK {
-				return
-			}
-			if got := res.Header.Get("Content-Security-Policy"); got != docsContentSecurityPolicy {
-				t.Errorf("Content-Security-Policy %q", got)
-			}
-			if got := res.Header.Get("Content-Type"); got != "text/html; charset=utf-8" {
-				t.Errorf("Content-Type %q", got)
-			}
-		})
+		if got := res.Header.Get(name); got != want {
+			t.Errorf("%s %q, want %q", name, got, want)
+		}
+	}
+	if !strings.HasPrefix(docsContentSecurityPolicy, "default-src 'none'; style-src 'sha256-") {
+		t.Errorf("Content-Security-Policy %q allows more than the page's style", docsContentSecurityPolicy)
+	}
+
+	res, zipped := serve(t, mux, http.MethodGet, docsPath, http.Header{"Accept-Encoding": {"gzip"}})
+	if res.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("GET with gzip: Content-Encoding %q", res.Header.Get("Content-Encoding"))
+	}
+	zr, err := gzip.NewReader(strings.NewReader(zipped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := io.ReadAll(zr); err != nil || string(plain) != body {
+		t.Errorf("the gzipped page differs from the page (%v)", err)
+	}
+
+	etag := res.Header.Get("ETag")
+	if res, _ := serve(t, mux, http.MethodGet, docsPath, http.Header{"Accept-Encoding": {"gzip"}, "If-None-Match": {etag}}); res.StatusCode != http.StatusNotModified {
+		t.Errorf("revalidation = %d, want 304", res.StatusCode)
 	}
 }
