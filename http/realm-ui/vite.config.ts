@@ -13,8 +13,9 @@ import flowbiteReact from 'flowbite-react/plugin/vite';
 const licenseFile = 'licenses.md';
 
 // assetLicenses adds to Vite's license file the packages behind emitted
-// assets, such as the fonts index.css imports: Vite lists only the packages
-// in the JavaScript chunks. Entries follow Vite's format.
+// assets, such as the fonts index.css imports and the API reference's viewer
+// (src/docs.ts): Vite lists only the packages in the JavaScript chunks.
+// Entries follow Vite's format.
 function assetLicenses(): Plugin {
   let root = '';
   return {
@@ -59,13 +60,36 @@ function assetLicenses(): Plugin {
               continue;
             }
             text += heading;
-            const license = readdirSync(dir).find((f) => /^(licen[cs]e|copying)/i.test(f));
-            if (license) {
-              text += `\n${readFileSync(resolve(dir, license), 'utf8').trim()}\n`;
+            // its license, and the notices of what it bundles (such as
+            // Scalar's THIRD_PARTY_NOTICES)
+            const files = readdirSync(dir).filter((f) =>
+              /^(licen[cs]e|copying|(third[-_]party[-_])?notices?)/i.test(f)
+            );
+            for (const file of files.sort()) {
+              text += `\n${readFileSync(resolve(dir, file), 'utf8').trim()}\n`;
             }
           }
         }
         file.source = text;
+      },
+    },
+  };
+}
+
+// resolvedPages fails the build when a page still refers to node_modules: a
+// path Vite could not resolve, such as docs.html's preload of Scalar's
+// viewer after the package moved it, which would ship a blank page.
+function resolvedPages(): Plugin {
+  return {
+    name: 'realm:resolved-pages',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, { path }) {
+        const unresolved = html.match(/["'][^"']*\/node_modules\/[^"']*/);
+        if (unresolved) {
+          throw new Error(`${path} refers to ${unresolved[0].slice(1)}, which the build did not resolve`);
+        }
       },
     },
   };
@@ -81,11 +105,16 @@ export default defineConfig(({ mode }): UserConfig => {
       tailwindcss(),
       flowbiteReact(),
       assetLicenses(),
+      resolvedPages(),
     ],
     base: '/ui',
     build: {
       rolldownOptions: {
-        input: resolve(import.meta.dirname, 'index.html'),
+        input: {
+          index: resolve(import.meta.dirname, 'index.html'),
+          // the API reference the server serves at /v1/docs (src/docs.ts)
+          docs: resolve(import.meta.dirname, 'docs.html'),
+        },
         output: {
           codeSplitting: {
             groups: [
@@ -95,6 +124,9 @@ export default defineConfig(({ mode }): UserConfig => {
           },
         },
       },
+      // every browser the UI supports preloads modules: without the polyfill,
+      // the two pages share no chunk
+      modulePreload: { polyfill: false },
       minify: true,
       license: { fileName: licenseFile },
       sourcemap: mode === 'development',

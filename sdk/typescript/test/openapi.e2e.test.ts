@@ -66,11 +66,18 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
   const base = `${address}/v1/chambers/contract/`;
   afterAll(() => expectExercised((id) => !needAuth.includes(id)));
 
-  it('serves the contract, health, and readiness', async () => {
+  it('serves the contract, its reference, health, and readiness', async () => {
     const doc = await send(`${address}/v1/openapi.json`);
     expect(doc.status).toBe(200);
     expect((await send(`${address}/v1/openapi.json`, { headers: { 'If-None-Match': doc.headers.get('etag')! } })).status).toBe(304);
     expect((await send(`${address}/v1/realm.schema.json`)).status).toBe(200);
+    // the reference is a page of the web UI, which a server may be built without
+    const withUI = !(await (await fetch(`${address}/ui/`)).text()).includes('Realm UI is not available');
+    const docs = await send(`${address}/v1/docs`);
+    expect(docs.status).toBe(withUI ? 200 : 404);
+    if (withUI) {
+      expect((await send(`${address}/v1/docs`, { headers: { 'If-None-Match': docs.headers.get('etag')! } })).status).toBe(304);
+    }
     expect((await send(`${address}/healthz`)).status).toBe(200);
     expect((await send(`${address}/readyz`)).status).toBe(200);
     // every API response points to the document

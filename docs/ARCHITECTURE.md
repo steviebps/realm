@@ -92,6 +92,10 @@ OpenAPI 3.2 document whose references resolve; and the end-to-end run
 describes to a real server, with and without auth, and checks each response
 and stream event against it (`test/contract.ts`).
 
+A server built with the web UI also shows the document as a public API
+reference at `/v1/docs` (`http/realm-ui/docs.html`: Scalar's viewer, with
+a client that sends requests to this server only; see `http/contract.go`).
+
 The design rationale is in [design/targeting.md](design/targeting.md).
 
 ### Value resolution
@@ -226,7 +230,9 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   map of attribute values to human-readable labels used by the UI. Metadata is
   stored under the reserved `/_realm/` prefix in the raw storage beneath the
   `inheritable` wrapper; chamber APIs reject and hide that prefix. Cross-cutting: gzip, per-request timeout, OTel spans/metrics,
-  `no-store` cache header, `X-Realm-Hostname`.
+  `no-store` cache header (but `no-cache` with an ETag for the contract and
+  `/v1/docs`, and a year for the UI's content-hashed assets),
+  `X-Realm-Hostname`.
 - **Persistence note:** PUT/PATCH unmarshal the body into a `realm.Chamber` and
   re-marshal it before storing. Any json-tagged field on the domain types
   (including `Rollout`) therefore round-trips through the server automatically —

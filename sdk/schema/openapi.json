@@ -4,7 +4,7 @@
     "title": "realm",
     "version": "1",
     "summary": "Feature flags in hierarchical chambers, served over HTTP.",
-    "description": "The HTTP API of a realm server. Flags live in chambers, at paths such as `/prod/web/`; a chamber inherits the flags of the chambers above it. The JSON types are defined by the wire schema, `realm.schema.json`, served beside this document at `/v1/realm.schema.json`, which this document refers to.\n\nSuccessful responses wrap their value as `{\"data\": …}`; failures carry `{\"errors\": [messages]}`. Server errors (500) carry only a generic message. Every response under `/v1/`, and of `/healthz` and `/readyz`, links to this document with `Link: </v1/openapi.json>; rel=\"describedby\"`, and carries an `X-Request-Id` (echoing a valid one the request sent).\n\nOperations need an API key or a session, except those whose `security` allows none (`[{}]`): health, readiness, this contract, sign-in, and `/v1/auth/me`. A server without an `auth` config takes every request without credentials. Invalid credentials are refused (401) on every route.\n\nWrites are strict and reads are lenient: a write is refused when the wire schema would refuse it (and for more, see docs/ARCHITECTURE.md), while SDKs read chambers a newer server writes, so a response of a newer server may fail this document's schemas and still be read.\n\nStreams are server-sent events (`text/event-stream`), described by each response's `itemSchema` as OpenAPI 3.2 models events: `event`, `data` (JSON, as `contentSchema` describes), and `id`. Streams send a comment (`: ping`) every 30 seconds, never send `retry`, do not read `Last-Event-ID`, and close after 20 to 25 minutes, when clients reconnect.",
+    "description": "The HTTP API of a realm server. Flags live in chambers, at paths such as `/prod/web/`; a chamber inherits the flags of the chambers above it. The JSON types are defined by the wire schema, `realm.schema.json`, served beside this document at `/v1/realm.schema.json`, which this document refers to.\n\nSuccessful responses wrap their value as `{\"data\": …}`; failures carry `{\"errors\": [messages]}`. Server errors (500) carry only a generic message. Every response under `/v1/`, and of `/healthz` and `/readyz`, links to this document with `Link: </v1/openapi.json>; rel=\"describedby\"`, and carries an `X-Request-Id` (echoing a valid one the request sent).\n\nOperations need an API key or a session, except those whose `security` allows none (`[{}]`): health, readiness, this contract and its reference (`/v1/docs`), sign-in, and `/v1/auth/me`. A server without an `auth` config takes every request without credentials. Invalid credentials are refused (401) on every route.\n\nWrites are strict and reads are lenient: a write is refused when the wire schema would refuse it (and for more, see docs/ARCHITECTURE.md), while SDKs read chambers a newer server writes, so a response of a newer server may fail this document's schemas and still be read.\n\nStreams are server-sent events (`text/event-stream`), described by each response's `itemSchema` as OpenAPI 3.2 models events: `event`, `data` (JSON, as `contentSchema` describes), and `id`. Streams send a comment (`: ping`) every 30 seconds, never send `retry`, do not read `Last-Event-ID`, and close after 20 to 25 minutes, when clients reconnect.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -29,7 +29,7 @@
     },
     {
       "name": "operations",
-      "description": "Health, readiness, and this contract."
+      "description": "Health, readiness, this contract, and its reference."
     }
   ],
   "servers": [
@@ -1367,6 +1367,58 @@
           },
           "304": {
             "description": "Unchanged since the ETag the request sent (If-None-Match)."
+          }
+        }
+      }
+    },
+    "/v1/docs": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "operationId": "getDocs",
+        "summary": "The API reference",
+        "description": "This document as a page to read, and to send requests from: the web UI's API reference, which shows the document this server serves. It needs no credentials; the requests sent from it do, as anywhere else.",
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "The reference's page.",
+            "headers": {
+              "ETag": {
+                "description": "A strong ETag of the page, for revalidation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "Scripts, styles, and requests of this server only (and inline styles, which the page's viewer sets).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged since the ETag the request sent (If-None-Match)."
+          },
+          "404": {
+            "description": "This server was built without the web UI, which holds the reference.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            }
           }
         }
       }

@@ -3,6 +3,9 @@ package http
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +19,35 @@ const (
 	wireSchemaPath = "/v1/realm.schema.json"
 )
 
+// docsPath is the API reference: a page of the UI's build (docs.html,
+// src/docs.ts) that shows the OpenAPI document served beside it. It is public,
+// as the document is: it holds no data.
+const docsPath = "/v1/docs"
+
+// serveDocs serves the API reference, docsPage in the UI's build output
+// fsys, or 404 when there is none: a binary built without the UI (fsys is
+// nil), or with a build of it from before the reference.
+func serveDocs(fsys fs.FS) http.Handler {
+	missing := errors.New("this server was built without the web UI, which holds the API reference")
+	var page []byte
+	if fsys != nil {
+		page, _ = fs.ReadFile(fsys, docsPage)
+		missing = errors.New("this server's web UI was built without the API reference: rebuild it")
+	}
+	if page == nil {
+		err := fmt.Errorf("%w; the OpenAPI document is at %s", missing, openAPIPath)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			noteFailure(r.Context(), http.StatusNotFound, err)
+			handleError(r.Context(), w, http.StatusNotFound, createResponseWithErrors(nil, []string{err.Error()}))
+		})
+	}
+	docs := serveFile(page, "text/html; charset=utf-8")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", docsContentSecurityPolicy)
+		docs.ServeHTTP(w, r)
+	})
+}
+
 // describedBy is the Link header of every API response: the OpenAPI
 // document that describes it (RFC 8288's "describedby" relation).
 const describedBy = "<" + openAPIPath + `>; rel="describedby"`
@@ -26,17 +58,17 @@ func isAPIPath(path string) bool {
 	return path != "/ui" && !strings.HasPrefix(path, "/ui/")
 }
 
-// serveContract serves a file of the contract, which is built into the
-// binary: with an ETag, so clients can revalidate it, and gzipped (once, up
+// serveFile serves a file built into the binary, such as a file of the
+// contract: with an ETag, so clients can revalidate it, and gzipped (once, up
 // front) for requests that accept it. Each encoding has its own ETag, as its
 // bytes differ: a range of one must never be joined to the other.
-func serveContract(content []byte, contentType string) http.Handler {
+func serveFile(content []byte, contentType string) http.Handler {
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
 	_, _ = zw.Write(content)
 	_ = zw.Close()
-	plain := contractFile{content, etagOf(content)}
-	zipped := contractFile{buf.Bytes(), etagOf(buf.Bytes())}
+	plain := servedFile{content, etagOf(content)}
+	zipped := servedFile{buf.Bytes(), etagOf(buf.Bytes())}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Type", contentType)
@@ -53,8 +85,8 @@ func serveContract(content []byte, contentType string) http.Handler {
 	})
 }
 
-// contractFile is one encoding of a file of the contract.
-type contractFile struct {
+// servedFile is one encoding of a file serveFile serves.
+type servedFile struct {
 	body []byte
 	etag string
 }
