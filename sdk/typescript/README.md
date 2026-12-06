@@ -670,9 +670,11 @@ values from the server.
 **Updates.** By default each client keeps a server-sent event stream open and
 applies changes as they are made. With `streaming: false` it polls instead,
 every 15 minutes (`ServerClient`) or 5 minutes (`BrowserClient`). If the
-stream can't deliver events, because a proxy buffers or cuts it, say, the
-client also polls until the stream recovers, starting once its values are a
-minute old. A server that doesn't stream (it answers a watch with the values
+stream can't deliver events (three attempts in a row, or a minute, even with
+the stream open), because a proxy buffers or cuts it, say, the client also
+polls until the stream recovers: at once and then with backoff while it has no
+values, and otherwise starting once its values are a minute old, at the
+polling interval. A server that doesn't stream (it answers a watch with the values
 themselves) is polled instead, and its stream tried again every 5 minutes. A
 stream that goes silent for 75 seconds (the server sends a heartbeat every 30)
 is reconnected.
