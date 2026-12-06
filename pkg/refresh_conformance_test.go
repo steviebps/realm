@@ -43,6 +43,7 @@ type refreshResponse struct {
 	Status  int               `json:"status"`
 	Headers map[string]string `json:"headers"`
 	Body    *string           `json:"body"`
+	Hang    bool              `json:"hang"`
 	Events  []refreshEvent    `json:"events"`
 	Close   int64             `json:"close"`
 	Silent  bool              `json:"silent"`
@@ -158,6 +159,10 @@ func (s *scriptedServer) RoundTrip(req *http.Request) (*http.Response, error) {
 		if got, want := s.serving(), s.exchanges[i-1].Serves; got != want {
 			s.t.Errorf("before request %d, the client serves %q, want %q", i+1, got, want)
 		}
+	}
+	if x.Respond.Hang {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
 	}
 	return s.answer(req, x.Respond), nil
 }

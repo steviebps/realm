@@ -22,10 +22,15 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-const DefaultClientTimeout = 15 * time.Second
+// DefaultClientTimeout is how long a request may wait for its response, or a
+// stream for its headers, by default: as long as the TypeScript SDK's
+// requestTimeout.
+const DefaultClientTimeout = 10 * time.Second
 
 type HttpClientConfig struct {
 	Address string
+	// Timeout bounds each request, and the wait for a stream's headers (not
+	// the stream); zero or less means DefaultClientTimeout.
 	Timeout time.Duration
 	// Token is an API key sent as a bearer token. Servers with
 	// authentication enabled require one.
@@ -39,8 +44,10 @@ type HttpClientConfig struct {
 type HttpClient struct {
 	underlying *http.Client
 	// streaming is used for long-lived watch connections and therefore has no
-	// overall client timeout (which would sever the stream).
+	// overall client timeout (which would sever the stream); timeout bounds
+	// the wait for a stream's headers instead.
 	streaming  *http.Client
+	timeout    time.Duration
 	address    *url.URL
 	token      string
 	tracer     trace.Tracer
@@ -109,6 +116,7 @@ func NewHttpClient(c *HttpClientConfig) (*HttpClient, error) {
 		underlying: &http.Client{Timeout: c.Timeout, Transport: otelhttp.NewTransport(transport)},
 		// Not traced: a span would stay open for the stream's whole life.
 		streaming:  &http.Client{Transport: transport},
+		timeout:    c.Timeout,
 		address:    u,
 		token:      c.Token,
 		tracer:     tracer,
@@ -117,7 +125,7 @@ func NewHttpClient(c *HttpClientConfig) (*HttpClient, error) {
 }
 
 // Watch opens a long-lived server-sent-events stream of the chamber at path.
-// The request is not subject to the client's overall timeout, so the stream can
+// Only its headers are subject to the client's timeout, so the stream can
 // stay open. The caller must close the returned response body.
 func (c *HttpClient) Watch(ctx context.Context, path string) (*http.Response, error) {
 	return c.watch(ctx, path, "watch=true")
@@ -125,8 +133,8 @@ func (c *HttpClient) Watch(ctx context.Context, path string) (*http.Response, er
 
 // WatchSubtree opens a long-lived server-sent-events stream of every chamber
 // at and below path (GET /v1/chambers/<path>?subtree=true&watch=true; see
-// docs/design/subtree.md). Like Watch, it is not subject to the client's
-// overall timeout. The caller must close the returned response body.
+// docs/design/subtree.md). Like Watch, only its headers are subject to the
+// client's timeout. The caller must close the returned response body.
 //
 // Servers gzip subtree streams. The transport asks for gzip and
 // decompresses the body as it is read, so the caller reads each event as
@@ -162,7 +170,38 @@ func (c *HttpClient) watch(ctx context.Context, path string, query string) (*htt
 	req.Header.Set("Accept", "text/event-stream")
 	c.prepare(req)
 	c.propagator.Inject(ctx, propagation.HeaderCarrier(req.Header))
-	return c.streaming.Do(req)
+
+	// The headers must arrive within the timeout; the stream may then stay
+	// open, until its body is closed.
+	ctx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(c.timeout, cancel)
+	res, err := c.streaming.Do(req.WithContext(ctx))
+	if !timer.Stop() {
+		if err == nil {
+			res.Body.Close()
+		}
+		cancel()
+		return nil, fmt.Errorf("no response within %v: %w", c.timeout, context.DeadlineExceeded)
+	}
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	res.Body = cancelOnClose{res.Body, cancel}
+	return res, nil
+}
+
+// cancelOnClose is a stream's body, which cancels the stream's context when
+// closed.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelOnClose) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }
 
 // NewRequest returns a request for the chamber at path, which names the

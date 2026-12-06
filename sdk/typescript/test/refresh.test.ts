@@ -21,6 +21,7 @@ interface RefreshResponse {
   status?: number;
   headers?: Record<string, string>;
   body?: string;
+  hang?: boolean;
   events?: RefreshEvent[];
   close?: number;
   silent?: boolean;
@@ -137,6 +138,11 @@ describe('refresh conformance (sdk/conformance/refresh.json)', () => {
       }
       if (i > 0 && serving() !== tc.exchanges[i - 1]!.serves) {
         problems.push(`before request ${i + 1}, the client serves ${serving()}, want ${tc.exchanges[i - 1]!.serves}`);
+      }
+      if (x.respond.hang) {
+        return new Promise((_, reject) =>
+          init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }),
+        );
       }
       return answer(x.respond, init?.signal);
     };
