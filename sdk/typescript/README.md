@@ -828,7 +828,9 @@ Local evaluation is a port of the Go SDK's. The cases in
 [`sdk/conformance/evaluation.json`](https://github.com/steviebps/realm/blob/master/sdk/conformance/evaluation.json)
 run against both implementations; add one whenever evaluation changes.
 [`sdk/conformance/subtree.json`](https://github.com/steviebps/realm/blob/master/sdk/conformance/subtree.json)
-does the same for path templates. Releases are described in
+does the same for path templates, and
+[`sdk/conformance/refresh.json`](https://github.com/steviebps/realm/blob/master/sdk/conformance/refresh.json)
+for when the clients read, stream, retry, and poll. Releases are described in
 [RELEASING.md](https://github.com/steviebps/realm/blob/master/docs/RELEASING.md).
 
 ## License

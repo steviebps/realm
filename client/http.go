@@ -30,6 +30,10 @@ type HttpClientConfig struct {
 	// Token is an API key sent as a bearer token. Servers with
 	// authentication enabled require one.
 	Token string
+	// Transport makes the client's requests; nil means
+	// http.DefaultTransport. One other than that must decompress gzipped
+	// responses itself, as http.Transport does.
+	Transport http.RoundTripper
 }
 
 type HttpClient struct {
@@ -90,17 +94,21 @@ func NewHttpClient(c *HttpClientConfig) (*HttpClient, error) {
 	}
 
 	tracer := otel.Tracer("github.com/steviebps/realm")
+	transport := c.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
 
 	return &HttpClient{
-		// Both clients use http.DefaultTransport, which asks for gzip and
-		// decompresses gzipped bodies as they are read, unless a request
-		// sets Accept-Encoding itself (it would then get the compressed
-		// bytes): requests leave it unset. Readers bound how much of a body
-		// they read, which bounds the decompressed bytes, so a small
-		// gzipped body cannot inflate past the bound.
-		underlying: &http.Client{Timeout: c.Timeout, Transport: otelhttp.NewTransport(http.DefaultTransport)},
+		// Both clients use the transport, by default http.DefaultTransport,
+		// which asks for gzip and decompresses gzipped bodies as they are
+		// read, unless a request sets Accept-Encoding itself (it would then
+		// get the compressed bytes): requests leave it unset. Readers bound
+		// how much of a body they read, which bounds the decompressed bytes,
+		// so a small gzipped body cannot inflate past the bound.
+		underlying: &http.Client{Timeout: c.Timeout, Transport: otelhttp.NewTransport(transport)},
 		// Not traced: a span would stay open for the stream's whole life.
-		streaming:  &http.Client{Transport: http.DefaultTransport},
+		streaming:  &http.Client{Transport: transport},
 		address:    u,
 		token:      c.Token,
 		tracer:     tracer,

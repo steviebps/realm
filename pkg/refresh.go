@@ -112,7 +112,7 @@ func newBackoff(initial, max time.Duration) *backoff {
 func (b *backoff) wait() time.Duration {
 	d := b.next
 	b.next = min(b.next*2, b.max)
-	return d/2 + rand.N(d/2+1)
+	return d/2 + rand.N(max(d-d/2, 1))
 }
 
 func (b *backoff) reset() { b.next = b.initial }
@@ -284,14 +284,19 @@ func (rlm *Realm) poll(ctx context.Context, err error) {
 // stream keeps the snapshot current from a server-sent-events stream until
 // realm stops, reconnecting with capped, jittered backoff (after minutes for a
 // refused key or a missing chamber, and no sooner than a Retry-After asks).
+// After first, why the first load failed, it backs off before the first
+// attempt too.
 //
 // While the stream is down (it has delivered nothing for
 // streamFailuresBeforePolling attempts in a row or for streamDownAfter, or
 // the server does not stream at all), it also polls at the polling interval,
 // until the stream delivers again. A server that does not stream is asked
 // again every streamRetryAfterFallback.
-func (rlm *Realm) stream(ctx context.Context) {
+func (rlm *Realm) stream(ctx context.Context, first error) {
 	retry := newRetryPolicy(maxRetryBackoff)
+	if first != nil && !sleep(ctx, retry.delay(first)) {
+		return
+	}
 	s := &streamState{up: time.Now()}
 	for {
 		received, err := rlm.consumeStream(ctx, func() { rlm.streamDelivered(ctx, s) })
