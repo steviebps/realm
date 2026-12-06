@@ -1,12 +1,13 @@
-import { readFileSync } from "node:fs";
-import { STATUS_CODES } from "node:http";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { ServerClient } from "../src/index.js";
+import { readFileSync } from 'node:fs';
+import { STATUS_CODES } from 'node:http';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ServerClient } from '../src/index.js';
 
 // The cases of sdk/conformance/refresh.json, which the Go SDK runs too
 // (pkg/refresh_conformance_test.go): a scripted server, and the requests a
 // client must make to it, when, and what it serves meanwhile. They run on
-// fake timers, against the client's fetch option.
+// fake timers, against the client's fetch option, from the epoch the cases
+// start at.
 
 interface RefreshEvent {
   event: string;
@@ -26,7 +27,7 @@ interface RefreshResponse {
 }
 
 interface RefreshExchange {
-  request: "read" | "watch";
+  request: 'read' | 'watch';
   after: [number, number];
   respond: RefreshResponse;
   serves: string;
@@ -41,28 +42,18 @@ interface RefreshCase {
 }
 
 const cases = (
-  JSON.parse(
-    readFileSync(
-      new URL("../../conformance/refresh.json", import.meta.url),
-      "utf8",
-    ),
-  ) as {
+  JSON.parse(readFileSync(new URL('../../conformance/refresh.json', import.meta.url), 'utf8')) as {
     cases: RefreshCase[];
   }
 ).cases;
 
 /** The chamber whose string flag msg is value. */
-const msgChamber = (value: string) =>
-  JSON.stringify({ rules: { msg: { type: "string", value } } });
+const msgChamber = (value: string) => JSON.stringify({ rules: { msg: { type: 'string', value } } });
 
 /** The response r describes; a stream's writes are scheduled on the (fake) clock. */
-function answer(
-  r: RefreshResponse,
-  signal: AbortSignal | null | undefined,
-): Response {
-  const json = { "Content-Type": "application/json" };
-  if (r.chamber !== undefined)
-    return new Response(`{"data":${msgChamber(r.chamber)}}`, { headers: json });
+function answer(r: RefreshResponse, signal: AbortSignal | null | undefined): Response {
+  const json = { 'Content-Type': 'application/json' };
+  if (r.chamber !== undefined) return new Response(`{"data":${msgChamber(r.chamber)}}`, { headers: json });
   if (r.status !== undefined) {
     return new Response(JSON.stringify({ errors: [STATUS_CODES[r.status]] }), {
       status: r.status,
@@ -82,16 +73,10 @@ function answer(
         clearInterval(beat);
       };
       for (const ev of r.events ?? []) {
-        const data =
-          ev.chamber !== undefined ? msgChamber(ev.chamber) : ev.data;
-        timers.push(
-          setTimeout(
-            () => write(`event: ${ev.event}\ndata: ${data}\n\n`),
-            ev.at,
-          ),
-        );
+        const data = ev.chamber !== undefined ? msgChamber(ev.chamber) : ev.data;
+        timers.push(setTimeout(() => write(`event: ${ev.event}\ndata: ${data}\n\n`), ev.at));
       }
-      if (!r.silent) beat = setInterval(() => write(": ping\n\n"), 30_000);
+      if (!r.silent) beat = setInterval(() => write(': ping\n\n'), 30_000);
       if (r.close !== undefined) {
         timers.push(
           setTimeout(() => {
@@ -101,7 +86,7 @@ function answer(
         );
       }
       signal?.addEventListener(
-        "abort",
+        'abort',
         () => {
           halt();
           controller.error(signal.reason);
@@ -112,60 +97,53 @@ function answer(
     cancel: () => halt(),
   });
   return new Response(body, {
-    headers: { "Content-Type": "text/event-stream" },
+    headers: { 'Content-Type': 'text/event-stream' },
   });
 }
 
-describe("refresh conformance (sdk/conformance/refresh.json)", () => {
+describe('refresh conformance (sdk/conformance/refresh.json)', () => {
+  let client: ServerClient | undefined;
   afterEach(() => {
+    client?.stop();
+    client = undefined;
     vi.useRealTimers();
   });
 
-  it.each(cases.map((c) => [c.name, c] as const))("%s", async (_, tc) => {
-    vi.useFakeTimers();
+  it.each(cases.map((c) => [c.name, c] as const))('%s', async (_, tc) => {
+    vi.useFakeTimers({ now: new Date('2000-01-01T00:00:00Z') });
     const problems: string[] = [];
     let next = 0;
     let last = Date.now();
-    let client: ServerClient | undefined;
-    const serving = () => client!.string("msg", undefined, "default");
+    const serving = () => client!.string('msg', undefined, 'default');
 
-    const fetch = async (
-      input: RequestInfo | URL,
-      init?: RequestInit,
-    ): Promise<Response> => {
+    const fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(String(input));
-      const kind = url.searchParams.get("watch") === "true" ? "watch" : "read";
+      const kind = url.searchParams.get('watch') === 'true' ? 'watch' : 'read';
       const now = Date.now();
       if (next === tc.exchanges.length) {
-        problems.push(
-          `an unexpected ${kind}, ${now - last} ms after the last request`,
-        );
+        problems.push(`an unexpected ${kind}, ${now - last} ms after the last request`);
         return answer({ status: 418 }, init?.signal);
       }
       const i = next++;
       const x = tc.exchanges[i]!;
       const elapsed = now - last;
       last = now;
-      if (url.pathname !== "/v1/chambers/app/")
-        problems.push(`request ${i + 1}: path ${url.pathname}`);
-      if (kind !== x.request)
-        problems.push(`request ${i + 1}: a ${kind}, want a ${x.request}`);
+      if (url.pathname !== '/v1/chambers/app/') problems.push(`request ${i + 1}: path ${url.pathname}`);
+      if (kind !== x.request) problems.push(`request ${i + 1}: a ${kind}, want a ${x.request}`);
       if (elapsed < x.after[0] || elapsed > x.after[1]) {
         problems.push(
           `request ${i + 1} (${kind}): ${elapsed} ms after the previous one, want ${x.after[0]} to ${x.after[1]}`,
         );
       }
       if (i > 0 && serving() !== tc.exchanges[i - 1]!.serves) {
-        problems.push(
-          `before request ${i + 1}, the client serves ${serving()}, want ${tc.exchanges[i - 1]!.serves}`,
-        );
+        problems.push(`before request ${i + 1}, the client serves ${serving()}, want ${tc.exchanges[i - 1]!.serves}`);
       }
       return answer(x.respond, init?.signal);
     };
 
     client = new ServerClient({
-      address: "http://realm.test",
-      path: "/app/",
+      address: 'http://realm.test',
+      path: '/app/',
       streaming: tc.streaming,
       pollingInterval: tc.pollingInterval,
       onError: () => {},
@@ -173,21 +151,18 @@ describe("refresh conformance (sdk/conformance/refresh.json)", () => {
     });
     await client.start().catch(() => {});
 
-    // until the last request, then until the case's end
+    // until the last request (or a day, or nothing is left to wait for), then
+    // until the case's end
     const day = Date.now() + 24 * 60 * 60_000;
-    while (next < tc.exchanges.length && Date.now() < day)
+    while (next < tc.exchanges.length && Date.now() < day) {
+      const before = Date.now();
       await vi.advanceTimersToNextTimerAsync();
-    expect(
-      next,
-      `the client made ${next} of the ${tc.exchanges.length} requests in a day`,
-    ).toBe(tc.exchanges.length);
+      if (Date.now() === before && vi.getTimerCount() === 0) break;
+    }
+    expect(next, `the client made ${next} of the ${tc.exchanges.length} requests in a day`).toBe(tc.exchanges.length);
     await vi.advanceTimersByTimeAsync(tc.end ?? 0);
     const want = tc.exchanges.at(-1)!.serves;
-    if (serving() !== want)
-      problems.push(
-        `after the last exchange, the client serves ${serving()}, want ${want}`,
-      );
-    client.stop();
+    if (serving() !== want) problems.push(`after the last exchange, the client serves ${serving()}, want ${want}`);
     expect(problems).toEqual([]);
   });
 });

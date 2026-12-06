@@ -1,5 +1,5 @@
 {
-  "description": "How an SDK keeps a chamber current: when it reads and watches, how it backs off and retries, when it polls while its stream is down, and what it serves meanwhile. Each case starts a client of the chamber /app/ (streaming or polling, with 'pollingInterval' in milliseconds) against a scripted server, and lists its exchanges in order. Each exchange is the next request the client must make: a 'read' (GET /v1/chambers/app/) or a 'watch' (GET /v1/chambers/app/?watch=true), made between 'after'[0] and 'after'[1] milliseconds (inclusive) after the previous request (the first: after the client starts), and answered with 'respond'. A response is a 'chamber' (200, the envelope of the chamber whose string flag msg is that value; to a watch, a server that does not stream), a 'status' with optional 'headers' (and the error envelope), a 'body' (200, sent as written), or 'events': a stream (200, text/event-stream) sending each event 'at' milliseconds after the request, an event's data being its 'chamber' (as a stream sends one) or its 'data', as written, and closing 'close' milliseconds after the request, or held open until the client closes it; like the server, it sends a comment (': ping') every 30 seconds while open, unless it is 'silent'. 'serves' is the value of msg the client serves (with the fallback 'default') once the response is applied, until the next request. After the last exchange the case runs 'end' milliseconds more, and no other request may come before then. Waits are random within bounds (backoff and jitter), so the windows hold every value an SDK may pick; cases are timed so that requests never race. The rules, with the delays an SDK uses: a poll every pollingInterval, varied by up to a tenth either way; after a transient failure (another status, a response that is not a chamber, a stream that ends without delivering), a retry after a random delay in [d/2, d), d doubling from one second to 30 (and when polling, to the polling interval, if shorter), no sooner than the Retry-After (seconds, or a date, at most five minutes) of a 429 or 503; after a 401, 403, or 404, a retry in [d/2, d), d doubling from a minute to five; a success resets both. A stream is watched as soon as the first read succeeds (after a backoff when it failed), and reopened after a backoff when it ends; one that delivers resets the backoff. Events of other names, and data that is not a chamber, are skipped, and the stream stays open. A stream silent for 75 seconds is closed and reopened. While the stream is down (three attempts in a row, or a minute, without delivering), the client also polls, first once its chamber is a minute (or the polling interval, if shorter) old, until the stream delivers again. A server that answers a watch with the chamber does not stream: the client applies it, polls, and tries the stream again every five minutes, varied by up to a tenth.",
+  "description": "How an SDK keeps a chamber current: when it reads and watches, how it backs off and retries, when it polls while its stream is down, and what it serves meanwhile. Each case starts, at 2000-01-01T00:00:00Z on the clock, a client of the chamber /app/ (streaming or polling, with 'pollingInterval' in milliseconds) against a scripted server, and lists its exchanges in order. Each exchange is the next request the client must make: a 'read' (GET /v1/chambers/app/) or a 'watch' (GET /v1/chambers/app/?watch=true), made between 'after'[0] and 'after'[1] milliseconds (inclusive) after the previous request (the first: after the client starts), and answered with 'respond'. A response is a 'chamber' (200, the envelope of the chamber whose string flag msg is that value; to a watch, a server that does not stream), a 'status' with optional 'headers' (and the error envelope), a 'body' (200, sent as written), or 'events': a stream (200, text/event-stream) sending each event 'at' milliseconds after the request, an event's data being its 'chamber' (as a stream sends one) or its 'data', as written, and closing 'close' milliseconds after the request, or held open until the client closes it; like the server, it sends a comment (': ping') every 30 seconds while open, unless it is 'silent'. 'serves' is the value of msg the client serves (with the fallback 'default') once the response is applied, until the next request. After the last exchange the case runs 'end' milliseconds more, and no other request may come before then. Waits are random within bounds (backoff and jitter), so the windows hold every value an SDK may pick; cases are timed so that requests never race. The rules, with the delays an SDK uses: a poll every pollingInterval, varied by up to a tenth either way; after a transient failure (another status, a response that is not a chamber, a stream that ends without delivering), a retry after a random delay in [d/2, d), d doubling from one second to 30 (and when polling, to the polling interval, if shorter), no sooner than the Retry-After (seconds, or a date, at most five minutes) of a 429 or 503; after a 401, 403, or 404, a retry in [d/2, d), d doubling from a minute to five; a success resets both. A stream is watched as soon as the first read succeeds (after a backoff when it failed), and reopened after a backoff when it ends; one that delivers resets the backoff. Events of other names, and data that is not a chamber, are skipped, and the stream stays open. A stream silent for 75 seconds is closed and reopened. While the stream is down (three attempts in a row, or a minute, without delivering), the client also polls, first once its chamber is a minute (or the polling interval, if shorter) old, until the stream delivers again. A server that answers a watch with the chamber does not stream: the client applies it, polls, and tries the stream again every five minutes, varied by up to a tenth.",
   "cases": [
     {
       "name": "polling reads the chamber on the interval",
@@ -48,6 +48,15 @@
         {"request": "read", "after": [120000, 120000], "respond": {"status": 429, "headers": {"Retry-After": "3600"}}, "serves": "a"},
         {"request": "read", "after": [300000, 300000], "respond": {"status": 500, "headers": {"Retry-After": "120"}}, "serves": "a"},
         {"request": "read", "after": [2000, 4000], "respond": {"chamber": "b"}, "serves": "b"}
+      ]
+    },
+    {
+      "name": "polling waits until a Retry-After given as a date",
+      "streaming": false,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"status": 503, "headers": {"Retry-After": "Sat, 01 Jan 2000 00:02:00 GMT"}}, "serves": "default"},
+        {"request": "read", "after": [120000, 120000], "respond": {"chamber": "a"}, "serves": "a"}
       ]
     },
     {
@@ -101,7 +110,7 @@
       ]
     },
     {
-      "name": "streaming reopens a stream the server closes, at once when it delivered",
+      "name": "streaming reopens a stream the server closes, after the shortest backoff when it delivered",
       "streaming": true,
       "pollingInterval": 60000,
       "exchanges": [
@@ -160,6 +169,16 @@
       "exchanges": [
         {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
         {"request": "watch", "after": [0, 0], "respond": {"status": 401}, "serves": "a"},
+        {"request": "watch", "after": [30000, 60000], "respond": {"events": [{"event": "chamber", "chamber": "b", "at": 0}]}, "serves": "b"}
+      ]
+    },
+    {
+      "name": "streaming retries a missing chamber's stream after minutes",
+      "streaming": true,
+      "pollingInterval": 60000,
+      "exchanges": [
+        {"request": "read", "after": [0, 0], "respond": {"chamber": "a"}, "serves": "a"},
+        {"request": "watch", "after": [0, 0], "respond": {"status": 404}, "serves": "a"},
         {"request": "watch", "after": [30000, 60000], "respond": {"events": [{"event": "chamber", "chamber": "b", "at": 0}]}, "serves": "b"}
       ]
     },

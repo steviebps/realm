@@ -294,10 +294,12 @@ func (rlm *Realm) poll(ctx context.Context, err error) {
 // again every streamRetryAfterFallback.
 func (rlm *Realm) stream(ctx context.Context, first error) {
 	retry := newRetryPolicy(maxRetryBackoff)
+	// The stream is down a minute after streaming begins, this backoff
+	// included.
+	s := &streamState{up: time.Now()}
 	if first != nil && !sleep(ctx, retry.delay(first)) {
 		return
 	}
-	s := &streamState{up: time.Now()}
 	for {
 		received, err := rlm.consumeStream(ctx, func() { rlm.streamDelivered(ctx, s) })
 		if ctx.Err() != nil {

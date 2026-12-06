@@ -20,7 +20,8 @@ import (
 // The cases of sdk/conformance/refresh.json, which the TypeScript SDK runs
 // too (test/refresh.test.ts): a scripted server, and the requests a client
 // must make to it, when, and what it serves meanwhile. They run on
-// testing/synctest's virtual clock, against a server in memory.
+// testing/synctest's virtual clock, which starts at the cases' epoch
+// (2000-01-01T00:00:00Z), against a server in memory.
 
 type refreshCase struct {
 	Name            string            `json:"name"`
