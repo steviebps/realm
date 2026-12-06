@@ -92,6 +92,16 @@ OpenAPI 3.2 document whose references resolve; and the end-to-end run
 describes to a real server, with and without auth, and checks each response
 and stream event against it (`test/contract.ts`).
 
+A server built with the web UI also serves an API reference at `/v1/docs`:
+a page of the UI's build (`http/realm-ui/docs.html`) that runs Scalar's
+viewer, built into the binary as one of the UI's assets, on the document
+this server serves, so it always describes the server it is on. Its "Test
+Request" client sends requests to this server only: the page's
+Content-Security-Policy is the UI's, with inline styles (which the viewer
+sets) allowed, and the viewer's links to Scalar's hosted services are
+turned off. Like the document, the page is public; a binary built without
+the UI answers 404.
+
 The design rationale is in [design/targeting.md](design/targeting.md).
 
 ### Value resolution

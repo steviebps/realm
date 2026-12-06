@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/pkg/storage"
@@ -256,5 +258,38 @@ func TestContractServed(t *testing.T) {
 	}
 	if res, _ := serve(t, h, http.MethodGet, uiRoute, nil); res.Header.Get("Link") != "" {
 		t.Errorf("GET %s: Link %q, want none: the UI is not the API", uiRoute, res.Header.Get("Link"))
+	}
+}
+
+// TestDocsServed checks that the API reference is the UI build's docs.html,
+// under its own Content-Security-Policy, and that a binary built without the
+// UI says where the document is instead.
+func TestDocsServed(t *testing.T) {
+	const page = "<!DOCTYPE html><title>Realm API</title>"
+	for _, tt := range []struct {
+		name   string
+		fsys   fs.FS
+		status int
+		want   string
+	}{
+		{"with the UI", fstest.MapFS{"docs.html": {Data: []byte(page)}}, http.StatusOK, page},
+		{"with a UI build that has no reference", fstest.MapFS{"index.html": {}}, http.StatusNotFound, openAPIPath},
+		{"without the UI", nil, http.StatusNotFound, openAPIPath},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res, body := serve(t, serveDocs(tt.fsys), http.MethodGet, docsPath, nil)
+			if res.StatusCode != tt.status || !strings.Contains(body, tt.want) {
+				t.Fatalf("GET %s = %d %q, want %d and %q", docsPath, res.StatusCode, body, tt.status, tt.want)
+			}
+			if tt.status != http.StatusOK {
+				return
+			}
+			if got := res.Header.Get("Content-Security-Policy"); got != docsContentSecurityPolicy {
+				t.Errorf("Content-Security-Policy %q", got)
+			}
+			if got := res.Header.Get("Content-Type"); got != "text/html; charset=utf-8" {
+				t.Errorf("Content-Type %q", got)
+			}
+		})
 	}
 }

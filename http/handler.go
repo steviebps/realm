@@ -184,15 +184,17 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 	// Readiness: storage answers and the server is not draining. Also public
 	// and untraced.
 	mux.HandleFunc("GET /readyz", handleReady(storage.Raw(hc.Storage), hc.Draining))
-	// The API's contract (see contract.go). Public (see publicPaths).
-	mux.Handle("GET "+openAPIPath, serveContract(schema.OpenAPI, "application/openapi+json"))
-	mux.Handle("GET "+wireSchemaPath, serveContract(schema.Wire, "application/schema+json"))
+	// The API's contract, and the reference page that shows it (see
+	// contract.go). Public (see publicPaths).
+	mux.Handle("GET "+openAPIPath, serveFile(schema.OpenAPI, "application/openapi+json"))
+	mux.Handle("GET "+wireSchemaPath, serveFile(schema.Wire, "application/schema+json"))
+	mux.Handle("GET "+docsPath, serveDocs(uiFiles()))
 	return mux
 }
 
 // routes are the registered route prefixes, used to name spans with low
 // cardinality.
-var routes = []string{"/v1/chambers/", "/v1/evaluate/", "/v1/history/", "/v1/catalog", "/v1/auth/", "/v1/keys", openAPIPath, wireSchemaPath, "/ui/"}
+var routes = []string{"/v1/chambers/", "/v1/evaluate/", "/v1/history/", "/v1/catalog", "/v1/auth/", "/v1/keys", openAPIPath, wireSchemaPath, docsPath, "/ui/"}
 
 // routeOf returns the route prefix serving path, or "other".
 func routeOf(path string) string {
