@@ -134,13 +134,6 @@ func (r *router) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Re
 	r.Handle(pattern, http.HandlerFunc(h))
 }
 
-// embeddedUI serves the UI built into the binary. It is made once, as it
-// gzips the UI's scripts and styles (see uiHandler), and shared by every
-// handler the process makes.
-var embeddedUI = sync.OnceValue(func() http.Handler {
-	return gziphandler.GzipHandler(http.StripPrefix("/ui/", uiHandler(uiFiles())))
-})
-
 // newRouter registers the server's routes, each behind the middleware handle
 // puts around them all.
 func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator) *router {
@@ -148,7 +141,7 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 	brk := newBroker(hc.MaxStreams)
 
 	if uiExists {
-		mux.Handle("/ui/", embeddedUI())
+		mux.Handle("/ui/", gziphandler.GzipHandler(http.StripPrefix("/ui/", uiHandler(uiFiles()))))
 	} else {
 		mux.Handle("/ui/", handleUIEmpty())
 	}

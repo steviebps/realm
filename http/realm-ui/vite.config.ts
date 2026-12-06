@@ -95,35 +95,6 @@ function resolvedPages(): Plugin {
   };
 }
 
-// unmappedAssets drops the source-map comment from the scripts and styles
-// the build copies as they are, such as Scalar's viewer (see src/docs.ts),
-// when the map it names is not in the build: the browser's developer tools
-// would warn, on every visit, that they cannot load it. (The asset's name
-// keeps the hash of the file it was copied from.)
-function unmappedAssets(): Plugin {
-  return {
-    name: 'realm:unmapped-assets',
-    apply: 'build',
-    generateBundle(_, bundle) {
-      for (const asset of Object.values(bundle)) {
-        if (asset.type !== 'asset' || !/\.(js|css)$/.test(asset.fileName)) {
-          continue;
-        }
-        const text = typeof asset.source === 'string' ? asset.source : new TextDecoder().decode(asset.source);
-        // the comment ends the file: //# in a script, /*# */ in a style
-        const comment = text.match(/\n?(?:\/\/|\/\*)# sourceMappingURL=(\S+?)(?:\s*\*\/)?\s*$/);
-        if (!comment || comment[1].startsWith('data:')) {
-          continue;
-        }
-        const map = new URL(comment[1], `file:///${asset.fileName}`).pathname.slice(1);
-        if (!(map in bundle)) {
-          asset.source = text.slice(0, comment.index) + '\n';
-        }
-      }
-    },
-  };
-}
-
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }): UserConfig => {
   return {
@@ -135,7 +106,6 @@ export default defineConfig(({ mode }): UserConfig => {
       flowbiteReact(),
       assetLicenses(),
       resolvedPages(),
-      unmappedAssets(),
     ],
     base: '/ui',
     build: {
