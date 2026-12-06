@@ -1378,7 +1378,7 @@
         ],
         "operationId": "getDocs",
         "summary": "The API reference",
-        "description": "This document as a page to read, and to send requests from: the web UI's API reference, which shows the document this server serves. It needs no credentials; the requests sent from it do, as anywhere else.",
+        "description": "This document and the wire schema as a page to read: every operation, with an example `curl` command, and every type. The server makes it from the documents it serves, so it describes this server. It needs no credentials.",
         "security": [
           {}
         ],
@@ -1393,7 +1393,7 @@
                 }
               },
               "Content-Security-Policy": {
-                "description": "Scripts, styles, and requests of this server only (and inline styles, which the page's viewer sets).",
+                "description": "Nothing loaded and nothing run: the page has no scripts, and no style but its own style element.",
                 "schema": {
                   "type": "string"
                 }
@@ -1409,16 +1409,6 @@
           },
           "304": {
             "description": "Unchanged since the ETag the request sent (If-None-Match)."
-          },
-          "404": {
-            "description": "This server was built without the web UI, which holds the reference.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Errors"
-                }
-              }
-            }
           }
         }
       }
