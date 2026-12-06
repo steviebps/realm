@@ -112,7 +112,7 @@ func newBackoff(initial, max time.Duration) *backoff {
 func (b *backoff) wait() time.Duration {
 	d := b.next
 	b.next = min(b.next*2, b.max)
-	return d/2 + rand.N(d/2+1)
+	return d/2 + rand.N(max(d-d/2, 1))
 }
 
 func (b *backoff) reset() { b.next = b.initial }
@@ -284,119 +284,180 @@ func (rlm *Realm) poll(ctx context.Context, err error) {
 // stream keeps the snapshot current from a server-sent-events stream until
 // realm stops, reconnecting with capped, jittered backoff (after minutes for a
 // refused key or a missing chamber, and no sooner than a Retry-After asks).
+// After first, why the first load failed, it backs off before the first
+// attempt too.
 //
 // While the stream is down (it has delivered nothing for
-// streamFailuresBeforePolling attempts in a row or for streamDownAfter, or
-// the server does not stream at all), it also polls at the polling interval,
-// until the stream delivers again. A server that does not stream is asked
-// again every streamRetryAfterFallback.
-func (rlm *Realm) stream(ctx context.Context) {
+// streamFailuresBeforePolling attempts in a row, or for streamDownAfter,
+// whether a stream is open or not, or the server does not stream at all), it
+// also polls (see fallbackPoll), until the stream delivers again. A server
+// that does not stream is asked again every streamRetryAfterFallback.
+func (rlm *Realm) stream(ctx context.Context, first error) {
 	retry := newRetryPolicy(maxRetryBackoff)
-	s := &streamState{up: time.Now()}
+	f := &fallback{rlm: rlm, ctx: ctx}
+	defer f.stop()
+	// The stream is down a minute after streaming begins, this backoff
+	// included, unless it delivers.
+	f.downAt(time.Now().Add(streamDownAfter))
+	if first != nil && !sleep(ctx, retry.delay(first)) {
+		return
+	}
+	failures := 0
 	for {
-		received, err := rlm.consumeStream(ctx, func() { rlm.streamDelivered(ctx, s) })
+		received, err := rlm.consumeStream(ctx, func() {
+			rlm.streamDelivered(ctx)
+			failures = 0
+			f.stop()
+		})
 		if ctx.Err() != nil {
 			return
 		}
 		if !received && !errors.Is(err, errNotStreaming) {
 			rlm.noteFailure(err)
 		}
-		now := time.Now()
 		var wait time.Duration
 		switch {
 		case errors.Is(err, errNotStreaming):
-			s.unsupported = true
+			f.start(true)
 			wait = jitter(streamRetryAfterFallback)
 		case received:
-			s.up = now
 			retry.reset()
 			wait = retry.delay(err)
+			f.downAt(time.Now().Add(streamDownAfter))
 		default:
-			s.failures++
+			failures++
+			if failures >= streamFailuresBeforePolling {
+				f.start(false)
+			}
 			wait = retry.delay(err)
 		}
 		rlm.logStreamEnd(ctx, received, err)
-		if !rlm.pause(ctx, s, now.Add(wait)) {
+		if !sleep(ctx, wait) {
 			return
 		}
 	}
 }
 
-// streamState is what stream knows about the stream between attempts.
-type streamState struct {
-	// failures counts the attempts in a row that delivered nothing.
-	failures int
-	// up is when a stream last delivered, or streaming began.
-	up time.Time
-	// unsupported is set when the server answered a watch with a chamber.
-	unsupported bool
-	// polling is set while the stream is down, so the chamber is polled, and
-	// nextPoll is when to poll next.
-	polling  bool
-	nextPoll time.Time
-}
-
-// down reports whether the stream is down at now (see stream).
-func (s *streamState) down(now time.Time) bool {
-	return s.unsupported || s.failures >= streamFailuresBeforePolling || !now.Before(s.up.Add(streamDownAfter))
-}
-
 // streamDelivered records that a stream delivered the chamber, the first
-// time it does, ending any polling.
-func (rlm *Realm) streamDelivered(ctx context.Context, s *streamState) {
+// time it does.
+func (rlm *Realm) streamDelivered(ctx context.Context) {
 	rlm.noteFailure(nil)
 	n, failed := rlm.streamFailures.ok()
 	_, wasDown := rlm.streamDown.ok()
 	if failed || wasDown {
 		rlm.logger.InfoCtx(ctx).Int("failures", n).Msg("the chamber stream is connected again")
 	}
-	s.failures, s.unsupported, s.polling = 0, false, false
 }
 
-// pause waits until at, the next stream attempt, meanwhile polling the
-// chamber while the stream is down. It reports false when realm stops.
-func (rlm *Realm) pause(ctx context.Context, s *streamState, at time.Time) bool {
-	for {
-		now := time.Now()
-		if !s.polling && s.down(now) {
-			s.polling = true
-			// The snapshot is current until it is streamDownAfter (or the
-			// polling interval, if shorter) old.
-			s.nextPoll = rlm.refreshedAt().Add(min(streamDownAfter, rlm.pollingInterval))
-			if log, _ := rlm.streamDown.fail(now); log && s.unsupported {
-				rlm.logger.InfoCtx(ctx).Str("interval", rlm.pollingInterval.String()).Msg("the realm server does not stream; polling instead, and trying the stream again every few minutes")
-			} else if log {
-				rlm.logger.WarnCtx(ctx).Str("interval", rlm.pollingInterval.String()).Msg("the chamber stream is down; polling until it recovers")
-			}
+// fallback polls the chamber, in a goroutine of its own, while realm's
+// stream is down (see stream).
+type fallback struct {
+	rlm *Realm
+	ctx context.Context
+
+	mu sync.Mutex
+	// down starts polling when the stream counts as down, unless it
+	// delivers first.
+	down *time.Timer
+	// cancel stops the polling, and done closes when it has, while it runs.
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// downAt starts polling at t, unless the stream delivers (stop) first.
+func (f *fallback) downAt(t time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cancel != nil {
+		return
+	}
+	if f.down != nil {
+		f.down.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(time.Until(t), func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		// stopped, or replaced, as it fired
+		if f.down == timer {
+			f.startLocked(false)
 		}
-		if s.polling && !now.Before(s.nextPoll) {
-			err := rlm.load(ctx)
-			if ctx.Err() != nil {
-				return false
-			}
-			now = time.Now()
-			s.nextPoll = now.Add(max(jitter(rlm.pollingInterval), holdOff(err)))
-		}
-		if !now.Before(at) {
-			return true
-		}
-		until := at
-		if s.polling {
-			until = minTime(until, s.nextPoll)
-		} else {
-			until = minTime(until, s.up.Add(streamDownAfter))
-		}
-		if !sleep(ctx, until.Sub(now)) {
-			return false
-		}
+	})
+	f.down = timer
+}
+
+// start polls until the stream delivers or realm stops; unsupported says
+// the server does not stream.
+func (f *fallback) start(unsupported bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.startLocked(unsupported)
+}
+
+func (f *fallback) startLocked(unsupported bool) {
+	if f.down != nil {
+		f.down.Stop()
+		f.down = nil
+	}
+	if f.cancel != nil {
+		return
+	}
+	rlm := f.rlm
+	if log, _ := rlm.streamDown.fail(time.Now()); log && unsupported {
+		rlm.logger.InfoCtx(f.ctx).Str("interval", rlm.pollingInterval.String()).Msg("the realm server does not stream; polling instead, and trying the stream again every few minutes")
+	} else if log {
+		rlm.logger.WarnCtx(f.ctx).Str("interval", rlm.pollingInterval.String()).Msg("the chamber stream is down; polling until it recovers")
+	}
+	ctx, cancel := context.WithCancel(f.ctx)
+	done := make(chan struct{})
+	f.cancel, f.done = cancel, done
+	go func() {
+		defer close(done)
+		rlm.fallbackPoll(ctx)
+	}()
+}
+
+// stop ends the polling, waiting until it has, and its timer: the stream
+// delivered, or realm stopped.
+func (f *fallback) stop() {
+	f.mu.Lock()
+	if f.down != nil {
+		f.down.Stop()
+		f.down = nil
+	}
+	cancel, done := f.cancel, f.done
+	f.cancel, f.done = nil, nil
+	f.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
 	}
 }
 
-func minTime(a, b time.Time) time.Time {
-	if b.Before(a) {
-		return b
+// fallbackPoll polls the chamber while the stream is down, until ctx ends.
+// The first poll comes at once when realm has no snapshot, and otherwise
+// once the snapshot is streamDownAfter (or the polling interval, if shorter)
+// old. After a failure it retries with backoff until realm has a snapshot,
+// and then keeps to the polling interval, holding off as long as the
+// failure asks (see holdOff): the stream retries on its own.
+func (rlm *Realm) fallbackPoll(ctx context.Context) {
+	retry := newRetryPolicy(min(maxRetryBackoff, rlm.pollingInterval))
+	var wait time.Duration
+	if rlm.hasSnapshot() {
+		wait = time.Until(rlm.refreshedAt().Add(min(streamDownAfter, rlm.pollingInterval)))
 	}
-	return a
+	for sleep(ctx, wait) {
+		err := rlm.load(ctx)
+		switch {
+		case err == nil:
+			retry.reset()
+			wait = jitter(rlm.pollingInterval)
+		case !rlm.hasSnapshot():
+			wait = retry.delay(err)
+		default:
+			wait = max(jitter(rlm.pollingInterval), holdOff(err))
+		}
+	}
 }
 
 // logStreamEnd logs why a stream ended, unless that is routine: the server
