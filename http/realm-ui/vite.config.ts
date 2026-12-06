@@ -76,6 +76,25 @@ function assetLicenses(): Plugin {
   };
 }
 
+// resolvedPages fails the build when a page still refers to node_modules: a
+// path Vite could not resolve, such as docs.html's preload of Scalar's
+// viewer after the package moved it, which would ship a blank page.
+function resolvedPages(): Plugin {
+  return {
+    name: 'realm:resolved-pages',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, { path }) {
+        const unresolved = html.match(/["'][^"']*\/node_modules\/[^"']*/);
+        if (unresolved) {
+          throw new Error(`${path} refers to ${unresolved[0].slice(1)}, which the build did not resolve`);
+        }
+      },
+    },
+  };
+}
+
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }): UserConfig => {
   return {
@@ -86,6 +105,7 @@ export default defineConfig(({ mode }): UserConfig => {
       tailwindcss(),
       flowbiteReact(),
       assetLicenses(),
+      resolvedPages(),
     ],
     base: '/ui',
     build: {
@@ -104,6 +124,9 @@ export default defineConfig(({ mode }): UserConfig => {
           },
         },
       },
+      // every browser the UI supports preloads modules: without the polyfill,
+      // the two pages share no chunk
+      modulePreload: { polyfill: false },
       minify: true,
       license: { fileName: licenseFile },
       sourcemap: mode === 'development',

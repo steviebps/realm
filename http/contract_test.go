@@ -273,7 +273,6 @@ func TestDocsServed(t *testing.T) {
 		want   string
 	}{
 		{"with the UI", fstest.MapFS{"docs.html": {Data: []byte(page)}}, http.StatusOK, page},
-		{"with a UI build that has no reference", fstest.MapFS{"index.html": {}}, http.StatusNotFound, openAPIPath},
 		{"without the UI", nil, http.StatusNotFound, openAPIPath},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

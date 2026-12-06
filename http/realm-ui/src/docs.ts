@@ -2,22 +2,19 @@
 // Scalar's viewer, reading the OpenAPI document the server serves (and the
 // wire schema it refers to), so it always describes the server it is on.
 //
-// The viewer is Scalar's prebuilt browser bundle, emitted as an asset of its
-// own (and listed in licenses.md, by its path in node_modules): it is not in
-// the package's exports, so it is found by its path.
-const viewer = new URL('../node_modules/@scalar/api-reference/dist/browser/standalone.js', import.meta.url);
+// The viewer is Scalar's prebuilt bundle, which docs.html preloads (so it
+// downloads beside this module) and Vite emits as one asset of its own,
+// listed in licenses.md. Importing the package instead would put the viewer
+// and Vue in the vendor chunk the UI loads (see vite.config.ts).
+const viewer = document.querySelector<HTMLLinkElement>('link[rel=preload][as=script]')!;
 
-/** The part of the bundle's global this page uses. */
-declare global {
-  interface Window {
-    Scalar: { createApiReference(selector: string, configuration: object): unknown };
-  }
-}
+/** The global the bundle defines, as this page uses it. */
+type Scalar = { createApiReference(selector: string, configuration: object): unknown };
 
 const script = document.createElement('script');
 script.src = viewer.href;
 script.onload = () => {
-  window.Scalar.createApiReference('#docs', {
+  (window as unknown as { Scalar: Scalar }).Scalar.createApiReference('#docs', {
     url: '/v1/openapi.json',
     // requests leave for nowhere but this server (see the page's
     // Content-Security-Policy): no telemetry, AI agent, or MCP integration

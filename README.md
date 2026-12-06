@@ -670,9 +670,7 @@ the flag's targeting off. Its rules move from `targeting` to
 The OpenAPI 3.2 document [`sdk/schema/openapi.json`](sdk/schema/openapi.json)
 describes the API, including its server-sent event streams, and each server
 serves it at `/v1/openapi.json`. Every API response links to it with a
-`Link: </v1/openapi.json>; rel="describedby"` header. A server built with
-the web UI also shows it as a page to read and to send requests from, at
-`/v1/docs`.
+`Link: </v1/openapi.json>; rel="describedby"` header.
 
 | Request | Result |
 |---|---|
@@ -693,7 +691,7 @@ the web UI also shows it as a page to read and to send requests from, at
 | `GET /healthz` | Returns the health of the server. |
 | `GET /readyz` | Returns whether the server should receive traffic. |
 | `GET /v1/openapi.json` | Returns the OpenAPI document of the API, which describes every route above and the rest (the catalog, keys, and sign-in). |
-| `GET /v1/docs` | Shows the OpenAPI document as an API reference page (servers built with the web UI; 404 otherwise). |
+| `GET /v1/docs` | Shows the OpenAPI document as a reference page to read and send requests from (servers built with the web UI; 404 otherwise). |
 
 On storage that tracks revisions (`postgres`, `etcd`, and `boltdb` without a
 cache), chamber reads and evaluations carry an `X-Realm-Revision` header, and

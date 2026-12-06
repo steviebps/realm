@@ -23,20 +23,15 @@ const (
 // as the document is: it holds no data.
 const docsPath = "/v1/docs"
 
-// docsContentSecurityPolicy is the UI's policy (see uiContentSecurityPolicy),
-// with the inline styles the reference's viewer sets.
-const docsContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
-	"font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-
 // errNoDocs answers for the API reference in a binary built without the UI.
 var errNoDocs = errors.New("this server was built without the web UI, which holds the API reference; its OpenAPI document is at " + openAPIPath)
 
-// serveDocs serves the API reference, docs.html in the UI's build output
+// serveDocs serves the API reference, docsPage in the UI's build output
 // fsys, or 404 when there is none (a binary built without the UI).
 func serveDocs(fsys fs.FS) http.Handler {
 	var page []byte
 	if fsys != nil {
-		page, _ = fs.ReadFile(fsys, "docs.html")
+		page, _ = fs.ReadFile(fsys, docsPage)
 	}
 	if page == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
