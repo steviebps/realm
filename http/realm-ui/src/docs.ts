@@ -28,4 +28,12 @@ script.onload = () => {
     hideClientButton: true,
   });
 };
+// say so, rather than leave a blank page
+script.onerror = () => {
+  const link = Object.assign(document.createElement('a'), {
+    href: '/v1/openapi.json',
+    textContent: 'the OpenAPI document',
+  });
+  document.getElementById('docs')!.append('The API reference could not be loaded. Read ', link, ' instead.');
+};
 document.head.append(script);

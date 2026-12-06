@@ -273,7 +273,8 @@ func TestDocsServed(t *testing.T) {
 		want   string
 	}{
 		{"with the UI", fstest.MapFS{"docs.html": {Data: []byte(page)}}, http.StatusOK, page},
-		{"without the UI", nil, http.StatusNotFound, openAPIPath},
+		{"with a UI build from before the reference", fstest.MapFS{"index.html": {}}, http.StatusNotFound, "rebuild it"},
+		{"without the UI", nil, http.StatusNotFound, "built without the web UI"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			res, body := serve(t, serveDocs(tt.fsys), http.MethodGet, docsPath, nil)

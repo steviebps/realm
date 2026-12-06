@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"strings"
@@ -23,20 +24,21 @@ const (
 // as the document is: it holds no data.
 const docsPath = "/v1/docs"
 
-// errNoDocs answers for the API reference in a binary built without the UI.
-var errNoDocs = errors.New("this server was built without the web UI, which holds the API reference; its OpenAPI document is at " + openAPIPath)
-
 // serveDocs serves the API reference, docsPage in the UI's build output
-// fsys, or 404 when there is none (a binary built without the UI).
+// fsys, or 404 when there is none: a binary built without the UI (fsys is
+// nil), or with a build of it from before the reference.
 func serveDocs(fsys fs.FS) http.Handler {
+	missing := errors.New("this server was built without the web UI, which holds the API reference")
 	var page []byte
 	if fsys != nil {
 		page, _ = fs.ReadFile(fsys, docsPage)
+		missing = errors.New("this server's web UI was built without the API reference: rebuild it")
 	}
 	if page == nil {
+		err := fmt.Errorf("%w; the OpenAPI document is at %s", missing, openAPIPath)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			noteFailure(r.Context(), http.StatusNotFound, errNoDocs)
-			handleError(r.Context(), w, http.StatusNotFound, createResponseWithErrors(nil, []string{errNoDocs.Error()}))
+			noteFailure(r.Context(), http.StatusNotFound, err)
+			handleError(r.Context(), w, http.StatusNotFound, createResponseWithErrors(nil, []string{err.Error()}))
 		})
 	}
 	docs := serveFile(page, "text/html; charset=utf-8")
