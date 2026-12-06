@@ -31,8 +31,8 @@ type HttpClientConfig struct {
 	// authentication enabled require one.
 	Token string
 	// Transport makes the client's requests; nil means
-	// http.DefaultTransport. One other than that must decompress gzipped
-	// responses itself, as http.Transport does.
+	// http.DefaultTransport. One that is not an *http.Transport must
+	// decompress gzipped responses itself, as http.Transport does.
 	Transport http.RoundTripper
 }
 
