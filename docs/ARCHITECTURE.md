@@ -95,10 +95,10 @@ and stream event against it (`test/contract.ts`).
 A server built with the web UI also shows the document as a public API
 reference at `/v1/docs` (`http/realm-ui/docs.html`: Scalar's viewer, with
 a client that sends requests to this server only; see `http/contract.go`).
-The viewer, the UI's largest file, is gzipped once when the server starts,
-as the UI's other scripts and styles are (`gzipAssets`, `http/ui.go`), and
-the build drops its source-map comment, as the map is not shipped
-(`unmappedAssets`, `http/realm-ui/vite.config.ts`).
+The viewer is 4.8 MB: like the UI's other scripts and styles, it is gzipped
+once when the server starts (`gzipAssets`, `http/ui.go`), and the build drops
+its source-map comment, as the map is not shipped (`unmappedAssets`,
+`http/realm-ui/vite.config.ts`).
 
 The design rationale is in [design/targeting.md](design/targeting.md).
 
