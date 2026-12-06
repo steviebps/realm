@@ -184,10 +184,9 @@ const Content = () => {
             realm
           </Link>
           <div className="flex flex-wrap items-center gap-3">
-            {/* the server's API reference (docs.html), outside the app's routes;
-                Vite's dev server serves the page itself, as the server it
-                proxies to is built without the UI */}
-            <Button size="xs" color="light" href={import.meta.env.DEV ? '/ui/docs.html' : '/v1/docs'}>
+            {/* the server's API reference, outside the app's routes (under
+                Vite's dev server too, which proxies /v1 to the server) */}
+            <Button size="xs" color="light" href="/v1/docs">
               <HiBookOpen className="mr-1" /> API docs
             </Button>
             {me.authEnabled ? <UserMenu path={path} /> : <ActorField />}

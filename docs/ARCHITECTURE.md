@@ -92,9 +92,15 @@ OpenAPI 3.2 document whose references resolve; and the end-to-end run
 describes to a real server, with and without auth, and checks each response
 and stream event against it (`test/contract.ts`).
 
-A server built with the web UI also shows the document as a public API
-reference at `/v1/docs` (`http/realm-ui/docs.html`: Scalar's viewer, with
-a client that sends requests to this server only; see `http/contract.go`).
+Every server also shows the two documents as a public API reference at
+`/v1/docs`: one HTML page, without scripts, that `sdk/schema/docs` renders
+from them once (`http/contract.go`), so it is always this server's contract.
+It shows every operation (parameters, bodies, responses, each stream's events,
+and a `curl` command) and every type, the wire schema's conditions put into
+words ("when `type` is `"string"`: …"). The renderer is strict: a keyword,
+field, or bit of markdown it cannot show fails its tests rather than going
+missing from the page. The page's policy allows its one style element (by
+hash) and nothing else.
 
 The design rationale is in [design/targeting.md](design/targeting.md).
 

@@ -11,22 +11,8 @@ import (
 // and fonts, and talk only to this server: an injected script or a planted
 // link to another site's code does not run. The UI has no inline scripts or
 // style elements; its icon is a data: URL.
-const uiContentSecurityPolicy = cspStyles + cspRest
-
-// docsContentSecurityPolicy is the UI's policy for the API reference
-// (docsPage), with the inline styles its viewer sets.
-const docsContentSecurityPolicy = cspStyles + " 'unsafe-inline'" + cspRest
-
-// The two policies differ only in their styles.
-const (
-	cspStyles = "default-src 'self'; script-src 'self'; style-src 'self'"
-	cspRest   = "; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; " +
-		"form-action 'self'; frame-ancestors 'none'"
-)
-
-// docsPage is the API reference in the UI's build output, served at
-// docsPath too (see serveDocs).
-const docsPage = "docs.html"
+const uiContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+	"font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 // immutable is the Cache-Control of the UI's assets, whose names hold a
 // hash of their content: a changed file has a new name.
@@ -50,10 +36,7 @@ func uiHandler(fsys fs.FS) http.Handler {
 			return
 		}
 		if info, err := fs.Stat(fsys, name); err == nil && !info.IsDir() {
-			switch {
-			case name == docsPage:
-				h.Set("Content-Security-Policy", docsContentSecurityPolicy)
-			case strings.HasPrefix(name, "assets/"):
+			if strings.HasPrefix(name, "assets/") {
 				h.Set("Cache-Control", immutable)
 			}
 			files.ServeHTTP(w, r)

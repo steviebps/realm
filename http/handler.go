@@ -188,7 +188,7 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 	// contract.go). Public (see publicPaths).
 	mux.Handle("GET "+openAPIPath, serveFile(schema.OpenAPI, "application/openapi+json"))
 	mux.Handle("GET "+wireSchemaPath, serveFile(schema.Wire, "application/schema+json"))
-	mux.Handle("GET "+docsPath, serveDocs(uiFiles()))
+	mux.Handle("GET "+docsPath, serveDocs())
 	return mux
 }
 

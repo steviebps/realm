@@ -691,7 +691,7 @@ serves it at `/v1/openapi.json`. Every API response links to it with a
 | `GET /healthz` | Returns the health of the server. |
 | `GET /readyz` | Returns whether the server should receive traffic. |
 | `GET /v1/openapi.json` | Returns the OpenAPI document of the API, which describes every route above and the rest (the catalog, keys, and sign-in). |
-| `GET /v1/docs` | Shows the OpenAPI document as a reference page to read and send requests from (servers built with the web UI; 404 otherwise). |
+| `GET /v1/docs` | Shows the OpenAPI document and the wire schema as a reference page: every operation, with an example `curl` command, and every type. |
 
 On storage that tracks revisions (`postgres`, `etcd`, and `boltdb` without a
 cache), chamber reads and evaluations carry an `X-Realm-Revision` header, and
