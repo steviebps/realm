@@ -33,11 +33,17 @@ func (c *Chamber) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// InheritFrom inherits rules from the provided chamber if they do not exist in the current chamber
+// InheritFrom inherits the rules of from, c's parent, that c does not
+// define, and those from seals, which c may not override. To merge a
+// lineage, apply it from the root down, so each chamber inherits from a
+// parent that has already inherited from its own.
+//
+// Deprecated: use storage.Lineage.Merge, which reads the lineage and merges
+// it as the server serves it.
 func (c *Chamber) InheritFrom(from *Chamber) {
-	for key := range from.Rules {
-		if _, ok := c.Rules[key]; !ok {
-			c.Rules[key] = from.Rules[key]
+	for key, f := range from.Rules {
+		if _, ok := c.Rules[key]; !ok || (f != nil && f.Sealed) {
+			c.Rules[key] = f
 		}
 	}
 }

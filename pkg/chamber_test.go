@@ -211,6 +211,29 @@ func TestInheritWith(t *testing.T) {
 	}
 }
 
+// TestInheritFromSeals checks that a flag a parent seals is served from the
+// farthest chamber that seals it, as storage.Lineage.Merge serves it.
+func TestInheritFromSeals(t *testing.T) {
+	flag := func(v bool, sealed bool) *Flag {
+		return &Flag{Rule: &Rule{Type: "boolean", Value: v}, Sealed: sealed}
+	}
+	top := &Chamber{Rules: map[string]*Flag{"sealed": flag(true, true), "open": flag(true, false)}}
+	middle := &Chamber{Rules: map[string]*Flag{"sealed": flag(false, true), "open": flag(false, false)}}
+	bottom := &Chamber{Rules: map[string]*Flag{"sealed": flag(false, false), "open": flag(false, false)}}
+
+	middle.InheritFrom(top)
+	bottom.InheritFrom(middle)
+
+	for name, c := range map[string]*Chamber{"middle": middle, "bottom": bottom} {
+		if got := c.Rules["sealed"]; got != top.Rules["sealed"] {
+			t.Errorf("%s serves sealed = %v, want the top's definition", name, got.Value)
+		}
+		if got := c.Rules["open"].Value; got != false {
+			t.Errorf("%s serves open = %v, want its own false", name, got)
+		}
+	}
+}
+
 func TestSampleChambersParse(t *testing.T) {
 	for _, path := range []string{"../configs/chamber.json", "../examples/go/chambers.json"} {
 		t.Run(path, func(t *testing.T) {

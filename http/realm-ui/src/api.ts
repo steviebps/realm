@@ -82,9 +82,13 @@ const apiURL = (route: string, path: string, query = '') =>
 const chamberURL = (path: string, query = '') => apiURL('chambers', path, query);
 const historyURL = (path: string, query = '') => apiURL('history', path, query);
 
+/** The names below path; none when nothing is stored there (404). Any other failure is thrown. */
 export const listChambers = async (path: string): Promise<string[]> => {
   const res = await fetch(chamberURL(path, '?list=true'));
-  if (res.status === 401 || res.status === 403) {
+  if (res.status === 404) {
+    return [];
+  }
+  if (!res.ok) {
     throw await errorFrom(res);
   }
   const body = (await res.json()) as ListResponse;
@@ -203,13 +207,17 @@ export const getRevision = async (path: string, revision: number): Promise<Revis
   return { ...rev, chamber: withoutNullFlags(rev.chamber) };
 };
 
+/**
+ * The attribute catalog's labels. A caller who may not read the catalog (403) gets none, as labels are optional;
+ * any other failure is thrown.
+ */
 export const getCatalog = async (): Promise<Catalog> => {
   const res = await fetch('/v1/catalog');
-  if (res.status === 401) {
-    throw await errorFrom(res);
+  if (res.status === 403) {
+    return {};
   }
   if (!res.ok) {
-    return {};
+    throw await errorFrom(res);
   }
   return ((await res.json()) as { data?: Catalog }).data ?? {};
 };

@@ -7,7 +7,17 @@ import { ThemeInit } from '../.flowbite-react/init';
 import { trimPrefix, trimSuffix } from './utils/strings';
 import { SideNav } from './components/side-nav';
 import { ChamberView } from './components/ChamberView';
-import { UNAUTHORIZED_EVENT, createChamber, getActor, getMe, listChambers, setActor, signOut } from './api';
+import {
+  ForbiddenError,
+  UNAUTHORIZED_EVENT,
+  UnauthorizedError,
+  createChamber,
+  getActor,
+  getMe,
+  listChambers,
+  setActor,
+  signOut,
+} from './api';
 import { decodePath, encodePath, ensureTrailingSlash } from './utils/path';
 import { SessionContext, useSession } from './session';
 import { SignIn } from './components/SignIn';
@@ -157,7 +167,14 @@ const Content = () => {
   const editableBeneath = canEdit ? [] : editorPathsBeneath(me, path);
   const cannotCreate = chamberName.trim() !== '' && !canEditAt(me, childPath(chamberName));
 
-  const { data: children = [] } = useQuery({ queryKey: ['list', path], queryFn: () => listChambers(path) });
+  const { data: children = [], error: listError } = useQuery({
+    queryKey: ['list', path],
+    queryFn: () => listChambers(path),
+  });
+  // A caller who may not read this chamber sees why in the chamber's own view, and one whose session ended is sent
+  // to sign in; any other failure would otherwise read as a chamber with no children.
+  const listFailed =
+    listError instanceof Error && !(listError instanceof ForbiddenError) && !(listError instanceof UnauthorizedError);
 
   const create = useMutation({
     mutationFn: (name: string) => createChamber(childPath(name)),
@@ -197,6 +214,11 @@ const Content = () => {
         <ChamberPath segments={up} />
         <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
           <aside className="flex flex-col gap-6 md:col-span-3">
+            {listFailed && (
+              <Alert color="failure">
+                Could not list the chambers below {path}: {listError.message}
+              </Alert>
+            )}
             {directories.length > 0 && <SideNav directories={directories} />}
             {(canEdit || editableBeneath.length > 0) && (
               <form

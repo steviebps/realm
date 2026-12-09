@@ -68,7 +68,7 @@ func listChildren(cmd *cobra.Command, path string) []string {
 	if err != nil {
 		return nil
 	}
-	// the file backend lists a chamber's own entry as "."
+	// a chamber's own entry is listed as "."
 	return slices.DeleteFunc(names, func(n string) bool { return n == "." })
 }
 

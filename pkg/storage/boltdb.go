@@ -222,30 +222,31 @@ func (b *BoltStorage) List(ctx context.Context, prefix string) ([]string, error)
 		return nil, err
 	}
 
-	path := path.Clean(prefix)
-	if !strings.HasSuffix(path, "/") {
-		path += "/"
+	// Keys are stored cleaned ("/a/b" for "/a/b/", "/" for the root). Like
+	// the other backends, report the entry at the prefix itself as "." and
+	// each immediate child as "name/", once.
+	own := path.Clean(prefix)
+	dir := own
+	if !strings.HasSuffix(dir, "/") {
+		dir += "/"
 	}
 
 	names := make([]string, 0)
 	if err := b.db.View(func(tx *bolt.Tx) error {
-		// Assume bucket exists and has keys
 		c := tx.Bucket(chambersBucket).Cursor()
-
-		cleanPrefix := []byte(path)
 		set := make(map[string]struct{})
-		for k, _ := c.Seek(cleanPrefix); k != nil && bytes.HasPrefix(k, cleanPrefix); k, _ = c.Next() {
-			key := bytes.TrimPrefix(k, cleanPrefix)
-			before, _, _ := bytes.Cut(key, []byte("/"))
-			if len(before) > 0 {
-				set[string(before)] = struct{}{}
+		if k, _ := c.Seek([]byte(own)); string(k) == own {
+			set["."] = struct{}{}
+		}
+		for k, _ := c.Seek([]byte(dir)); k != nil && bytes.HasPrefix(k, []byte(dir)); k, _ = c.Next() {
+			child, _, _ := bytes.Cut(k[len(dir):], []byte("/"))
+			if len(child) > 0 {
+				set[string(child)+"/"] = struct{}{}
 			}
 		}
-
-		for key := range set {
-			names = append(names, key)
+		for name := range set {
+			names = append(names, name)
 		}
-
 		return nil
 	}); err != nil {
 		recordError(span, err)

@@ -79,10 +79,10 @@ func referenceGet(ctx context.Context, src Storage, logicalPath string) ([]byte,
 			if err := json.Unmarshal(entry.Value, curChamber); err != nil {
 				return nil, fmt.Errorf("could not parse parent chamber %s: %w", cur, err)
 			}
-			curChamber.InheritFrom(c)
+			curChamber.InheritFrom(c) //nolint:staticcheck // the reference walk is the merge Get used before Lineage
 			c = curChamber
 		}
-		leaf.InheritFrom(c)
+		leaf.InheritFrom(c) //nolint:staticcheck // the reference walk is the merge Get used before Lineage
 	}
 	buf := new(bytes.Buffer)
 	if err := utils.WriteInterfaceWith(buf, leaf, false); err != nil {
