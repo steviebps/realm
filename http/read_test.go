@@ -67,7 +67,7 @@ func TestReadFailuresTellOnlyThoseWhoMayRead(t *testing.T) {
 	for _, pr := range principals {
 		t.Run(pr.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			failRead(ctx, rec, pr.p, readErr)
+			respondErr(auth.WithPrincipal(ctx, pr.p), rec, readErr)
 			body := rec.Body.String()
 			if rec.Code != http.StatusInternalServerError || strings.Contains(body, "/prod/") != pr.told {
 				t.Errorf("response %d %s; want 500, told why: %v", rec.Code, body, pr.told)
@@ -81,25 +81,6 @@ func TestReadFailuresTellOnlyThoseWhoMayRead(t *testing.T) {
 				t.Errorf("visibleError = %q, told why: %v", got, pr.told)
 			}
 		})
-	}
-}
-
-// TestReadStatus checks the status each read failure maps to.
-func TestReadStatus(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want int
-	}{
-		{"missing", &storage.NotFoundError{Key: "/a/"}, http.StatusNotFound},
-		{"invalid path", storage.ErrInvalidPath, http.StatusBadRequest},
-		{"broken chamber", &storage.ChamberError{Path: "/a/", Err: errors.New("bad")}, http.StatusInternalServerError},
-		{"outage", errors.New("unreachable"), http.StatusInternalServerError},
-	}
-	for _, tt := range tests {
-		if got, _ := readStatus(auth.Anonymous, tt.err); got != tt.want {
-			t.Errorf("%s: status %d, want %d", tt.name, got, tt.want)
-		}
 	}
 }
 
@@ -140,7 +121,7 @@ func TestChamberReaderRead(t *testing.T) {
 		name string
 		p    *auth.Principal
 		q    readQuery
-		// want is what Data holds, in part; status is readStatus's for the
+		// want is what Data holds, in part; status is errorStatus's for the
 		// error, 0 when Read succeeds
 		want   []string
 		etag   bool
@@ -165,7 +146,7 @@ func TestChamberReaderRead(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			res, err := reader.Read(ctx, tt.p, tt.q)
 			if tt.status != 0 {
-				if status, _ := readStatus(tt.p, err); err == nil || status != tt.status {
+				if status := errorStatus(err); err == nil || status != tt.status {
 					t.Fatalf("Read = %s, %v; want a %d", res.Data, err, tt.status)
 				}
 				return

@@ -25,7 +25,6 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -323,7 +322,7 @@ func handleOkJSON(ctx context.Context, w http.ResponseWriter, v any) {
 func handleJSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
 	raw, err := json.Marshal(v)
 	if err != nil {
-		handleError(ctx, w, http.StatusInternalServerError, createResponseWithErrors(nil, []string{err.Error()}))
+		respondErr(ctx, w, err)
 		return
 	}
 	handleWithStatus(w, status, createResponseWithErrors(raw, nil))
@@ -335,41 +334,16 @@ func handleWithStatus(w http.ResponseWriter, status int, body interface{}) {
 	_ = utils.WriteInterfaceWith(w, body, true)
 }
 
-// handleError responds with status and resp. Server errors carry a generic
-// message instead of resp's errors, which can hold storage internals; callers
-// log the details.
-func handleError(ctx context.Context, w http.ResponseWriter, status int, resp api.HTTPErrorAndDataResponse) {
-	errorCounter.Add(ctx, 1, metric.WithAttributes(attribute.Int("http.status_code", status)))
-	if status >= http.StatusInternalServerError && status != http.StatusServiceUnavailable {
-		resp.Errors = []string{http.StatusText(status)}
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = utils.WriteInterfaceWith(w, resp, true)
-}
-
 func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, trees *subtrees) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
 		ctx := r.Context()
-		span := trace.SpanFromContext(ctx)
-
 		req := buildAgentRequest(r)
-		span.SetAttributes(attribute.String("realm.server.logicalPath", req.Path), attribute.String("realm.server.operation", string(req.Operation)))
-
-		if storage.IsReservedPath(req.Path) {
-			handleError(ctx, w, http.StatusBadRequest, createResponseWithErrors(nil, []string{fmt.Sprintf("paths under %q are reserved", storage.ReservedPrefix)}))
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("realm.server.operation", string(req.Operation)))
+		fail := func(err error) { respondErr(ctx, w, err) }
+		if _, err := chamberPath(r, "/v1/chambers"); err != nil {
+			fail(err)
 			return
-		}
-		if err := storage.ValidatePath(req.Path); err != nil {
-			handleError(ctx, w, http.StatusBadRequest, createResponseWithErrors(nil, []string{err.Error()}))
-			return
-		}
-
-		fail := func(status int, err error) {
-			span.SetStatus(codes.Error, err.Error())
-			noteFailure(ctx, status, err)
-			handleError(ctx, w, status, createResponseWithErrors(nil, []string{err.Error()}))
 		}
 
 		p := auth.FromContext(ctx)
@@ -379,17 +353,17 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 			// every read, streams and subtrees included, needs this; Read
 			// checks it again, with what each read needs beyond it
 			if !p.CanRead(req.Path) {
-				forbidden(w, r, fmt.Sprintf("not allowed to read %s", req.Path))
+				fail(forbiddenf("not allowed to read %s", req.Path))
 				return
 			}
 			var err error
 			if read, err = parseReadQuery(r, req.Path); err != nil {
-				fail(http.StatusBadRequest, err)
+				fail(withStatus(http.StatusBadRequest, err))
 				return
 			}
 		default:
 			if !p.CanWrite(req.Path) {
-				forbidden(w, r, fmt.Sprintf("not allowed to change %s", req.Path))
+				fail(forbiddenf("not allowed to change %s", req.Path))
 				return
 			}
 		}
@@ -399,17 +373,17 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 		if req.Operation == PutOperation || req.Operation == PatchOperation {
 			raw, err := io.ReadAll(r.Body)
 			if err != nil {
-				fail(readFailure(err))
+				fail(bodyError(err))
 				return
 			}
 			if len(bytes.TrimSpace(raw)) == 0 {
-				fail(http.StatusBadRequest, errors.New("request body must not be empty"))
+				fail(withStatus(http.StatusBadRequest, errors.New("request body must not be empty")))
 				return
 			}
 			parsed, err := realm.ParseChamber(raw)
 			if err != nil {
 				// surface validation errors (bad types, clauses, unknown or removed fields)
-				fail(http.StatusBadRequest, fmt.Errorf("invalid chamber: %w", err))
+				fail(withStatus(http.StatusBadRequest, fmt.Errorf("invalid chamber: %w", err)))
 				return
 			}
 			body = *parsed
@@ -427,13 +401,12 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 			})
 			var pf *preconditionError
 			switch {
-			case errors.As(err, &pf):
-				if pf.current != "" {
+			case err != nil:
+				// the chamber's current ETag, so a client can reload it
+				if errors.As(err, &pf) && pf.current != "" {
 					w.Header().Set("ETag", pf.current)
 				}
-				handleError(ctx, w, http.StatusPreconditionFailed, createResponseWithErrors(nil, []string{"the chamber was changed by someone else; reload and try again"}))
-			case err != nil:
-				fail(writeStatus(err), err)
+				fail(err)
 			case recursive:
 				handleOkJSON(ctx, w, deleteResult{Deleted: res.Deleted})
 			default:
@@ -454,15 +427,15 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 			// the view of the path and of every chamber below it (see
 			// subtree.go)
 			case read.Mode == readSubtree && read.Watch:
-				trees.stream(w, r, req.Path, fail)
+				trees.stream(w, r, req.Path)
 			case read.Mode == readSubtree:
-				trees.serve(w, r, req.Path, fail)
+				trees.serve(w, r, req.Path)
 			case read.Watch:
 				streamChamber(w, r, reader, brk, req.Path)
 			default:
 				res, err := reader.Read(ctx, p, read)
 				if err != nil {
-					failRead(ctx, w, p, err)
+					fail(err)
 					return
 				}
 				if res.ETag != "" {
@@ -484,15 +457,14 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 		case DeleteOperation:
 			recursive, err := queryBool(r, "recursive")
 			if err != nil {
-				fail(http.StatusBadRequest, err)
+				fail(err)
 				return
 			}
 			write(http.StatusOK, recursive)
 			return
 
 		default:
-			span.SetStatus(codes.Error, "method not allowed")
-			handleError(ctx, w, http.StatusMethodNotAllowed, createResponseWithErrors(nil, []string{http.StatusText(http.StatusMethodNotAllowed)}))
+			fail(errMethodNotAllowed)
 		}
 	})
 }
@@ -512,7 +484,7 @@ func queryBool(r *http.Request, name string) (bool, error) {
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return false, fmt.Errorf("query parameter %q must be a boolean", name)
+		return false, withStatus(http.StatusBadRequest, fmt.Errorf("query parameter %q must be a boolean", name))
 	}
 	return b, nil
 }

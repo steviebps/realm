@@ -26,8 +26,8 @@ import (
 // it adds or changes against the chambers below, and the caller's
 // preconditions; it records each change in the chamber's history in the
 // same storage.Update, and announces it to the broker. Its interface takes
-// no request: handlers turn requests into a writeRequest, and its errors
-// into statuses with writeStatus.
+// no request: handlers turn requests into a writeRequest, and answer its
+// errors with respondErr.
 type chamberWriter struct {
 	// chambers are the server's chambers; their storage holds their
 	// history too.
@@ -88,8 +88,9 @@ type writeResult struct {
 }
 
 // Write applies req. It refuses a write before anything is written with an
-// error writeStatus maps to a 4xx status; any other error may come after
-// part of the write landed. Every change that may have landed is announced.
+// error errorStatus maps to a 4xx status (409 when a chamber it inherits from
+// cannot be parsed); any other error may come after part of the write
+// landed. Every change that may have landed is announced.
 func (cw *chamberWriter) Write(ctx context.Context, req writeRequest) (writeResult, error) {
 	recursive := req.Operation == DeleteOperation && req.Recursive
 	var res writeResult
@@ -99,13 +100,19 @@ func (cw *chamberWriter) Write(ctx context.Context, req writeRequest) (writeResu
 	} else {
 		res, err = cw.write(ctx, req)
 	}
-	if errors.Is(err, storage.ErrConflict) {
+	var broken *storage.ChamberError
+	switch {
+	case errors.Is(err, storage.ErrConflict):
 		err = &busyError{recursive: recursive}
+	case errors.As(err, &broken) && errorStatus(err) == http.StatusInternalServerError:
+		// a chamber above is broken, which reads below it name too: the
+		// write is refused, not failed
+		err = withStatus(http.StatusConflict, err)
 	}
 
 	// Backends without transactions apply a write's changes one at a time,
 	// so part of a failed one may have landed: let streams look.
-	landed := writeStatus(err) >= http.StatusInternalServerError
+	landed := errorStatus(err) >= http.StatusInternalServerError
 	if (err == nil && !recursive) || landed {
 		cw.notify(req.Path)
 	}
@@ -115,35 +122,6 @@ func (cw *chamberWriter) Write(ctx context.Context, req writeRequest) (writeResu
 		cw.notify(p)
 	}
 	return res, err
-}
-
-// writeStatus returns the HTTP status of a write that Write refused or failed
-// with err: a 4xx when it refused the write before anything was written, 500
-// otherwise. It is 200 when err is nil.
-func writeStatus(err error) int {
-	var pf *preconditionError
-	var se *sealedError
-	var ce *constraintError
-	var nf *storage.NotFoundError
-	var broken *storage.ChamberError
-	switch {
-	case err == nil:
-		return http.StatusOK
-	case errors.As(err, &pf):
-		return http.StatusPreconditionFailed
-	case errors.As(err, &se), errors.As(err, &ce), errors.Is(err, errPatchMissing), errors.Is(err, errDeleteEverything), errors.Is(err, storage.ErrInvalidPath):
-		return http.StatusBadRequest
-	case errors.As(err, &broken), errors.Is(err, storage.ErrConflict):
-		// a chamber above is broken (named, as reads do), or the chamber is
-		// changing under the write
-		return http.StatusConflict
-	case errors.As(err, &nf):
-		return http.StatusNotFound
-	case errors.Is(err, storage.ErrTooLarge):
-		return http.StatusRequestEntityTooLarge
-	default:
-		return http.StatusInternalServerError
-	}
 }
 
 // busyError refuses a write that kept conflicting with concurrent changes
@@ -451,7 +429,9 @@ type preconditionError struct {
 	current string
 }
 
-func (e *preconditionError) Error() string { return "precondition failed" }
+func (e *preconditionError) Error() string {
+	return "the chamber was changed by someone else; reload and try again"
+}
 
 // sealedFlag is a flag a write would define although a parent seals it.
 type sealedFlag struct {

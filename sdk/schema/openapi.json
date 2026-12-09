@@ -733,6 +733,15 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "408": {
+            "$ref": "#/components/responses/Timeout"
+          },
+          "409": {
+            "$ref": "#/components/responses/CatalogConflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
@@ -784,6 +793,15 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "408": {
+            "$ref": "#/components/responses/Timeout"
+          },
+          "409": {
+            "$ref": "#/components/responses/CatalogConflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
@@ -806,11 +824,14 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "500": {
-            "$ref": "#/components/responses/ServerError"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/CatalogConflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
           }
         }
       },
@@ -843,6 +864,15 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "408": {
+            "$ref": "#/components/responses/Timeout"
+          },
+          "409": {
+            "$ref": "#/components/responses/CatalogConflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -1174,6 +1204,15 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "408": {
+            "$ref": "#/components/responses/Timeout"
+          },
+          "409": {
+            "$ref": "#/components/responses/KeysConflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
@@ -1209,11 +1248,14 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "500": {
-            "$ref": "#/components/responses/ServerError"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/KeysConflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
           }
         }
       }
@@ -2275,6 +2317,26 @@
       },
       "ServerError": {
         "description": "The server failed. The message is generic, except for a chamber that cannot be parsed, which a caller who may read it is told about.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "CatalogConflict": {
+        "description": "The catalog kept changing under the write; try again.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "KeysConflict": {
+        "description": "The keys kept changing under the write; try again.",
         "content": {
           "application/json": {
             "schema": {

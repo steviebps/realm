@@ -186,7 +186,7 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   mode — inherited, stored, layers, list, or subtree — and whether it
   streams), which refuses the combinations no route serves; `Read` serves
   every mode that does not stream, returning the data, ETag, and revision,
-  or an error `readStatus` maps to a status. Reading a chamber needs `CanRead`
+  or an error (see Errors below). Reading a chamber needs `CanRead`
   on its path only: its inherited view includes flags from parents the caller
   may not read, as a key scoped to one chamber must receive what it inherits
   (`?inherit=layers`, which shows the parents themselves, needs `CanRead` on
@@ -198,11 +198,24 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
 - **Writes** — every PUT, PATCH, and DELETE goes through one module,
   `chamberWriter.Write` (`http/write.go`), which takes the path, operation,
   body, preconditions, and actor as values; the handler only turns a request
-  into those and the module's errors into statuses (`writeStatus`). It reads
+  into those and answers its errors (see Errors below). It reads
   the chamber's lineage once (`Chambers.LineageFrom`), refuses a write below
   a chamber that cannot be parsed with 409 naming it (reads below it fail
   too), checks seals and constraints, records history in the same `Update`,
   and announces the change to the broker.
+- **Errors** — every handler answers a request that failed the same way,
+  `respondErr` (`http/errors.go`). One table, `errorStatus`, gives each
+  error its status: the status an error was given where it was made
+  (`withStatus`; refusals are `forbiddenf`, unreadable bodies `bodyError`),
+  else by kind (403, 412, 400, 409, 404, 413), else 500. A write below a
+  chamber that cannot be parsed is a 409, which `chamberWriter.Write` gives
+  it; a read is a 500. What the caller is told is `errorMessage`'s: a
+  server error says only its status (save a 503, and a chamber that cannot
+  be parsed), and why a chamber cannot be parsed is told only to callers
+  who may read it (`mayKnowWhy`); others are told only that one cannot be,
+  or the bare status of a 500. Chamber,
+  evaluation, and history routes take their path through `chamberPath`,
+  which refuses reserved and invalid paths with 400.
 - **Sealed flags** — a PUT or PATCH that adds a flag a parent seals, or
   changes the chamber's stored definition of one, is refused with 400 naming
   the parent (`writeGuard.check` in `http/write.go`, from
@@ -577,9 +590,9 @@ their request is read and bound each write instead. It also gives each request
 an ID (`X-Request-Id`, reused from a proxy when safe) and a logger carrying it,
 recovers panics into a 500 (or an aborted response, once one has begun), and
 writes one access log line per request, whose level reflects what happened
-(`logAccess`). Handlers report the caller and, through `noteFailure`, why a
-request failed to it through `requestInfo`; only server errors (5xx) get a
-log line of their own.
+(`logAccess`). Handlers report the caller and, through `respondErr`
+(`noteFailure`), why a request failed to it through `requestInfo`; only
+server errors (5xx) get a log line of their own.
 `http.Server.ErrorLog` routes net/http's own messages into the same log.
 
 ## Path to LaunchDarkly parity

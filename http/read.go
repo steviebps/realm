@@ -4,10 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net/http"
-	"os"
 	"slices"
 	"time"
 
@@ -19,7 +16,6 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -33,7 +29,7 @@ import (
 //     principal may not read, as a key scoped to one chamber must receive
 //     what it inherits. Seeing a parent chamber itself (inherit=layers) needs
 //     CanRead on each. Why a chamber cannot be parsed is told only to
-//     principals that may read it (see readStatus, visibleError).
+//     principals that may read it (see errorMessage, visibleError).
 //   - Which reads are shared. Ordinary requests read storage directly, so a
 //     client always sees its own writes, even through another replica.
 //     Watch streams, which a write wakes all at once, share their reads and
@@ -72,11 +68,6 @@ type readResult struct {
 	Revision uint64
 }
 
-// forbiddenError refuses a read the principal may not make.
-type forbiddenError struct{ msg string }
-
-func (e *forbiddenError) Error() string { return e.msg }
-
 // Read reads what q asks for on behalf of p: the inherited view, the
 // chamber as stored, its lineage, or the names below it. Streams and
 // subtrees are served by streamChamber and subtrees, which write as they
@@ -86,8 +77,8 @@ func (e *forbiddenError) Error() string { return e.msg }
 // for a lineage, every parent chamber in it. It returns a NotFoundError when
 // no chamber is stored at q.Path (lists are never refused for it), and a
 // ChamberError, which p may not be told unless p may read it (see
-// readStatus), when the view cannot be built. readStatus gives each error's
-// status.
+// errorMessage), when the view cannot be built. errorStatus gives each
+// error's status.
 func (cr *chamberReader) Read(ctx context.Context, p *auth.Principal, q readQuery) (res readResult, err error) {
 	if q.Mode == readLayers {
 		// as layers reads have always been marked on the request's span
@@ -102,7 +93,7 @@ func (cr *chamberReader) Read(ctx context.Context, p *auth.Principal, q readQuer
 		span.End()
 	}()
 	if !p.CanRead(q.Path) {
-		return readResult{}, &forbiddenError{fmt.Sprintf("not allowed to read %s", q.Path)}
+		return readResult{}, forbiddenf("not allowed to read %s", q.Path)
 	}
 	switch q.Mode {
 	case readInherited:
@@ -134,7 +125,7 @@ func (cr *chamberReader) layers(ctx context.Context, p *auth.Principal, path str
 	}
 	for _, l := range lin.Layers[1:] {
 		if !p.CanRead(l.Path) {
-			return readResult{}, &forbiddenError{fmt.Sprintf("not allowed to read the parent chambers of %s", path)}
+			return readResult{}, forbiddenf("not allowed to read the parent chambers of %s", path)
 		}
 	}
 	resp := layersView(lin)
@@ -244,70 +235,4 @@ func encodeChamber(c *realm.Chamber) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
-}
-
-// hiddenChamberError is what principals that may not read a chamber that
-// cannot be parsed are told instead of why.
-const hiddenChamberError = "a chamber it inherits from cannot be parsed"
-
-// mayKnowWhy reports whether p may be told err, why a read failed or a view
-// cannot be built: unless it names a chamber that cannot be parsed, which p
-// may not read.
-func mayKnowWhy(p *auth.Principal, err error) bool {
-	var ce *storage.ChamberError
-	return !errors.As(err, &ce) || p.CanRead(ce.Path)
-}
-
-// visibleError returns what p may be told of err, why a view cannot be
-// built (see mayKnowWhy).
-func visibleError(p *auth.Principal, err error) string {
-	if !mayKnowWhy(p, err) {
-		return hiddenChamberError
-	}
-	return err.Error()
-}
-
-// readStatus returns the status of a read that failed with err, and
-// whether p may be told why: a chamber that cannot be parsed (the chamber
-// read, or one it inherits from) is a server error whose cause p sees only
-// when p may read that chamber, so that it can be fixed; other server
-// errors are logged, not sent.
-func readStatus(p *auth.Principal, err error) (status int, shown bool) {
-	var nf *storage.NotFoundError
-	var ce *storage.ChamberError
-	var fe *forbiddenError
-	switch {
-	case errors.As(err, &fe):
-		return http.StatusForbidden, true
-	case errors.As(err, &nf), errors.Is(err, os.ErrNotExist):
-		return http.StatusNotFound, true
-	case errors.Is(err, storage.ErrInvalidPath):
-		return http.StatusBadRequest, true
-	case errors.As(err, &ce):
-		return http.StatusInternalServerError, mayKnowWhy(p, err)
-	default:
-		return http.StatusInternalServerError, false
-	}
-}
-
-// failRead responds to a read that failed with err as readStatus says.
-func failRead(ctx context.Context, w http.ResponseWriter, p *auth.Principal, err error) {
-	status, shown := readStatus(p, err)
-	span := trace.SpanFromContext(ctx)
-	span.SetStatus(codes.Error, err.Error())
-	noteFailure(ctx, status, err)
-	var nf *storage.NotFoundError
-	switch {
-	case errors.As(err, &nf):
-		handleError(ctx, w, status, createResponseWithErrors(nil, []string{nf.Error()}))
-	case errors.Is(err, os.ErrNotExist):
-		handleError(ctx, w, status, createResponseWithErrors(nil, []string{http.StatusText(status)}))
-	case status == http.StatusInternalServerError && shown:
-		// say which chamber is broken and why, as the layers view does;
-		// handleError would hide it
-		errorCounter.Add(ctx, 1, metric.WithAttributes(attribute.Int("http.status_code", status)))
-		handleWithStatus(w, status, createResponseWithErrors(nil, []string{err.Error()}))
-	default:
-		handleError(ctx, w, status, createResponseWithErrors(nil, []string{err.Error()}))
-	}
 }
