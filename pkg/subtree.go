@@ -453,7 +453,9 @@ func (s *subtreeStream) synced(data []byte) {
 // the stream sends, which then replace those held; after it, each view and
 // deletion applies as it arrives, and each synced event drops the paths the
 // stream did not send since the last. It holds no lock and does no I/O: the
-// caller applies what it returns to the views (see viewSet.edit).
+// caller applies what it returns to the views (see viewSet.edit). It is not
+// safe for concurrent use: it belongs to the goroutine reading its stream,
+// as does the subtreeStream holding it.
 type subtreeSync struct {
 	// staged holds the views sent before the first synced event, and is nil
 	// after it.
