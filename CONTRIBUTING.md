@@ -97,6 +97,16 @@ These mirror `CLAUDE.md`, which has more detail and recipes:
 - For changes to evaluation or the server, verify end to end (run the server,
   `PUT`/`GET` a chamber, exercise the SDK), not just unit tests. See the
   verification guidance in `docs/ARCHITECTURE.md`.
+- Code blocks in the docs must compile: `make test` runs `go vet` on every
+  `go` block in the repository's markdown (`docs/snippets_test.go`), and
+  `make sdk-test` typechecks every `ts`, `tsx`, `js`, and `jsx` block against
+  the SDK's source (`sdk/typescript/test/snippets.test.ts`). A Go block
+  without a package clause is checked as the body of a function. Names a
+  block uses without defining them, such as `userId` or an earlier block's
+  `realm`, are declared in the Go test's `prelude` and in
+  `sdk/typescript/test/snippets/globals.d.ts`. Mark a block that isn't meant
+  to compile, such as pseudo-code, with `nocheck` after its language
+  (` ```ts nocheck `); show output in a `text` block.
 
 ## Pull requests
 

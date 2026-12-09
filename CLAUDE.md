@@ -182,6 +182,7 @@ model.
 | `trace/otel.go` | OpenTelemetry setup |
 | `helper/logging/` | zerolog `TracedLogger` (context-aware, trace-correlated) |
 | `utils/` | JSON read/write + path helpers |
+| `docs/` | Design docs (`design/`), `ARCHITECTURE.md`, `RELEASING.md`; `snippets_test.go` vets the Go code blocks of every markdown file in the repository (`sdk/typescript/test/snippets.test.ts` typechecks their TypeScript blocks) |
 
 ## Common commands
 
@@ -197,7 +198,7 @@ make fmt          # gofmt -w
 make vet          # go vet ./...
 make run          # go run . server --dev   (bigcache, port 8080)
 make tidy         # go mod tidy
-make sdk-test     # typecheck, test, and build the TypeScript SDK
+make sdk-test     # typecheck, test, and build the TypeScript SDK (with the docs' TS blocks)
 make e2e          # build, then scripts/e2e.sh against a real server
 ```
 
@@ -347,6 +348,16 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   tests (`pkg/storage/conformance_test.go`) and the replica tests
   (`http/replicas_test.go`) run against whichever of the two is set.
 - Test data is inlined as literals; there is no `testdata/` fixture convention.
+- Code blocks in the docs compile. `docs/snippets_test.go` runs `go vet` on
+  each `go` block of the repository's markdown: a whole file as it is, any
+  other block as a function body after its `prelude`, which declares the
+  names fragments use without defining them (`c`, `r`, `userID`, …).
+  `sdk/typescript/test/snippets.test.ts` typechecks each `ts`, `tsx`, `js`,
+  and `jsx` block against the SDK's source, as a module of its own;
+  `test/snippets/globals.d.ts` declares the names those blocks use without
+  defining them (`app`, `render`, `userId`, …). Mark a block that isn't
+  meant to compile, such as pseudo-code, with `nocheck` after its language
+  (` ```ts nocheck `); show output in a `text` block.
 
 ## Verifying changes
 

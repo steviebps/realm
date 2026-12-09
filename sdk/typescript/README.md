@@ -537,8 +537,16 @@ export function Flags({ initialState, children }: { initialState: InitialState; 
 
 ```tsx
 // app/layout.tsx, a server component
-const initialState = realm.initialState({ key: user.id, attributes: { tenantId: user.tenantId } });
-return <Flags initialState={initialState}>{children}</Flags>;
+export default function RootLayout({ children }: { children: ReactNode }) {
+  const initialState = realm.initialState({ key: user.id, attributes: { tenantId: user.tenantId } });
+  return (
+    <html lang="en">
+      <body>
+        <Flags initialState={initialState}>{children}</Flags>
+      </body>
+    </html>
+  );
+}
 ```
 
 Server components can't use hooks; read flags in them with the

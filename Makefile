@@ -40,7 +40,7 @@ test-race: ## Run all tests with the race detector (CI gate)
 	go test -race ./...
 
 .PHONY: sdk-test
-sdk-test: ## Typecheck and test the TypeScript SDK
+sdk-test: ## Typecheck and test the TypeScript SDK, with the docs' TypeScript blocks
 	cd sdk/typescript && npm ci && npm run typecheck && npm test && npm run build
 
 .PHONY: e2e
