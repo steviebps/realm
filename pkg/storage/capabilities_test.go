@@ -23,34 +23,28 @@ func (f *featured) ScanKeys(context.Context, string) iter.Seq2[string, error] {
 	return func(func(string, error) bool) {}
 }
 
-// TestCapabilitiesThroughWrappers checks that each optional capability is
-// found whichever wrapper offers it: inheritance on the wrapper, and the
-// innermost storage's range reads, change feed, and health beneath it.
-func TestCapabilitiesThroughWrappers(t *testing.T) {
+// TestCapabilities checks that each optional capability is found on the
+// storage that offers it.
+func TestCapabilities(t *testing.T) {
 	sick := errors.New("the change feed is behind")
-	inner := &featured{Storage: &mapStorage{entries: map[string]string{}}, health: sick}
-	inh, err := NewInheritableStorage(inner)
-	if err != nil {
-		t.Fatal(err)
-	}
+	featuredBackend := &featured{Storage: &mapStorage{entries: map[string]string{}}, health: sick}
 	plain := &mapStorage{entries: map[string]string{}}
 
 	tests := []struct {
-		name                        string
-		s                           Storage
-		inheritable, scans, hasFeed bool
-		health                      error
+		name           string
+		s              Storage
+		scans, hasFeed bool
+		health         error
 	}{
-		{"inheritance over a featured backend", inh, true, true, true, sick},
-		{"the featured backend itself", inner, false, true, true, sick},
-		{"a plain backend", plain, false, false, false, nil},
+		{"a featured backend", featuredBackend, true, true, sick},
+		{"a plain backend", plain, false, false, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, feed := ChangeFeed(tt.s)
-			if IsInheritable(tt.s) != tt.inheritable || CanScan(tt.s) != tt.scans || feed != tt.hasFeed || !errors.Is(Health(tt.s), tt.health) {
-				t.Errorf("inheritable %v, scans %v, feed %v, health %v; want %v, %v, %v, %v",
-					IsInheritable(tt.s), CanScan(tt.s), feed, Health(tt.s), tt.inheritable, tt.scans, tt.hasFeed, tt.health)
+			if CanScan(tt.s) != tt.scans || feed != tt.hasFeed || !errors.Is(Health(tt.s), tt.health) {
+				t.Errorf("scans %v, feed %v, health %v; want %v, %v, %v",
+					CanScan(tt.s), feed, Health(tt.s), tt.scans, tt.hasFeed, tt.health)
 			}
 		})
 	}

@@ -63,11 +63,8 @@ func newReplicas(t *testing.T, n int, open func() (storage.Storage, error)) []*h
 		if err != nil {
 			t.Fatalf("storage: %v", err)
 		}
-		inh, err := storage.NewInheritableStorage(strg)
-		if err != nil {
-			t.Fatalf("inheritable: %v", err)
-		}
-		h, err := NewHandler(context.Background(), HandlerConfig{Storage: inh})
+		inh := storage.NewChambers(strg, true)
+		h, err := NewHandler(context.Background(), HandlerConfig{Chambers: inh})
 		if err != nil {
 			t.Fatalf("handler: %v", err)
 		}

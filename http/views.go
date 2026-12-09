@@ -57,10 +57,8 @@ var sharedViewsTTL = 30 * time.Second
 // only after it is read back from the change feed, so a shared read could
 // miss a client's own write.
 type sharedViews struct {
-	// raw holds chambers as written (see storage.Raw).
-	raw         storage.Storage
-	inheritable bool
-	brk         *broker
+	chambers *storage.Chambers
+	brk      *broker
 	// timeout bounds each shared read.
 	timeout time.Duration
 
@@ -72,9 +70,9 @@ type sharedViews struct {
 	expiry *time.Timer
 }
 
-// newSharedViews returns the shared views of strg's chambers.
-func newSharedViews(strg storage.Storage, brk *broker, timeout time.Duration) *sharedViews {
-	return &sharedViews{raw: storage.Raw(strg), inheritable: storage.IsInheritable(strg), brk: brk, timeout: timeout}
+// newSharedViews returns the shared views of chambers.
+func newSharedViews(chambers *storage.Chambers, brk *broker, timeout time.Duration) *sharedViews {
+	return &sharedViews{chambers: chambers, brk: brk, timeout: timeout}
 }
 
 // viewGeneration holds what was read since one change.
@@ -153,10 +151,10 @@ func shared[T any](ctx context.Context, s *sharedViews, pick func(*viewGeneratio
 	}
 }
 
-// layer returns the chamber stored at p (see storage.ReadLayer).
+// layer returns the chamber stored at p (see storage.Chambers.Layer).
 func (s *sharedViews) layer(ctx context.Context, p string) (storage.Layer, error) {
 	return shared(ctx, s, func(g *viewGeneration) map[string]*sharedCall[storage.Layer] { return g.layers }, p, func(ctx context.Context, _ *viewGeneration) (storage.Layer, error) {
-		l, err := storage.ReadLayer(ctx, s.raw, p)
+		l, err := s.chambers.Layer(ctx, p)
 		if err != nil {
 			logging.Ctx(ctx).WarnCtx(ctx).Str("path", p).Str("error", err.Error()).Msg("subtree streams could not read the chamber; they will retry")
 		}
@@ -170,11 +168,11 @@ func (s *sharedViews) layer(ctx context.Context, p string) (storage.Layer, error
 // same root share the scan, once per change; chambers already read since the
 // change are kept.
 func (s *sharedViews) prefill(ctx context.Context, paths []string) error {
-	if !storage.CanScan(s.raw) || len(paths) == 0 {
+	if !storage.CanScan(s.chambers.Store()) || len(paths) == 0 {
 		return nil
 	}
 	_, err := shared(ctx, s, func(g *viewGeneration) map[string]*sharedCall[struct{}] { return g.scans }, paths[0], func(ctx context.Context, g *viewGeneration) (struct{}, error) {
-		layers, _, err := storage.ScanLayers(ctx, s.raw, paths)
+		layers, _, err := storage.ScanLayers(ctx, s.chambers.Store(), paths)
 		if err != nil {
 			logging.Ctx(ctx).WarnCtx(ctx).Str("root", paths[0]).Str("error", err.Error()).Msg("subtree streams could not scan the subtree; they will retry")
 			return struct{}{}, err
@@ -197,7 +195,7 @@ func (s *sharedViews) prefill(ctx context.Context, paths []string) error {
 // view returns the view of p, built from shared reads.
 func (s *sharedViews) view(ctx context.Context, p string) (builtView, error) {
 	return shared(ctx, s, func(g *viewGeneration) map[string]*sharedCall[builtView] { return g.views }, p, func(ctx context.Context, _ *viewGeneration) (builtView, error) {
-		v, err := storage.BuildView(ctx, s.layer, p, s.inheritable)
+		v, err := s.chambers.ViewFrom(ctx, s.layer, p)
 		if err != nil {
 			return builtView{}, err
 		}

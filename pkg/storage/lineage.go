@@ -8,6 +8,7 @@ import (
 	"iter"
 	"path"
 	"slices"
+	"strings"
 
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/utils"
@@ -19,7 +20,7 @@ type Layer struct {
 	Path string
 	// Chamber is the chamber as stored; nil when there is none at Path or it
 	// cannot be parsed. It may be shared with other reads (see
-	// InheritableStorage), so it must not be modified.
+	// Chambers.Layer), so it must not be modified.
 	Chamber *realm.Chamber
 	// Err says why the chamber cannot be parsed. The inherited view cannot be
 	// built while any layer has one.
@@ -29,7 +30,7 @@ type Layer struct {
 	// does not track revisions.
 	Version uint64
 	// Raw is the chamber exactly as stored, set only on the chamber's own
-	// layer of a lineage read with ReadLineage or Layered.Layers, so that
+	// layer of a lineage read with Chambers.Lineage, so that
 	// callers can tell the stored chamber that writes are checked against
 	// (its ETag, say) from the same read as its lineage.
 	Raw []byte
@@ -46,26 +47,18 @@ type Lineage struct {
 	Layers []Layer
 }
 
-// Layered is implemented by storage whose Get applies inheritance, so that
-// callers can see the chambers an inherited view is built from.
-type Layered interface {
-	// Layers returns the lineage of the chamber at logicalPath, or a
-	// NotFoundError when there is no chamber there.
-	Layers(ctx context.Context, logicalPath string) (*Lineage, error)
-}
-
-// BuildLineage reads the lineage of the canonical path p (see
+// buildLineage reads the lineage of the canonical path p (see
 // cleanChamberPath) through read: the chamber at p, then, when inheritable,
 // each ancestor its inherited view consults. Ancestors are read farthest
 // first, so a failed read reports the farthest one that fails; the lineage
 // holds them nearest first. Every lineage, and so every inherited view,
-// Ancestry, and Resolution, is built here.
+// Ancestry, and Resolution, is built here (see Chambers).
 //
 // The chamber at p need not exist (see Lineage.Stored): a lineage without it
 // is what a chamber written there would inherit. An ancestor that cannot be
 // parsed is recorded with its error, wrapped to name it; an error from read
 // is returned as is.
-func BuildLineage(ctx context.Context, read LayerReader, p string, inheritable bool) (*Lineage, error) {
+func buildLineage(ctx context.Context, read LayerReader, p string, inheritable bool) (*Lineage, error) {
 	own, err := read(ctx, p)
 	if err != nil {
 		return nil, err
@@ -114,7 +107,7 @@ func storedLineage(ctx context.Context, key string, get func(context.Context, st
 		layer.Raw = entry.Value
 		return layer, nil
 	}
-	return BuildLineage(ctx, withOwn, p, inheritable)
+	return buildLineage(ctx, withOwn, p, inheritable)
 }
 
 // Stored reports whether a chamber is stored at the lineage's path, whether
@@ -309,14 +302,25 @@ func sealedIn(c *realm.Chamber) iter.Seq[string] {
 	}
 }
 
-// ReadLineage returns the lineage of the chamber at logicalPath: s.Layers
-// when s applies inheritance, otherwise the chamber alone (Inheritable is
-// false). It returns a NotFoundError when there is no chamber at logicalPath.
-func ReadLineage(ctx context.Context, s Storage, logicalPath string) (*Lineage, error) {
-	if layered, ok := find[Layered](s); ok {
-		return layered.Layers(ctx, logicalPath)
+// consultedAncestors returns the ancestors of logicalPath whose flags its
+// inherited view includes, farthest first: the root chamber "/", then each
+// chamber along the path. The root chamber itself has none.
+func consultedAncestors(logicalPath string) []string {
+	clean := path.Clean(logicalPath)
+	if clean == "/" {
+		return nil
 	}
-	return storedLineage(ctx, logicalPath, s.Get, ParseLayer, nil, false)
+	ancestors := []string{"/"}
+	dir := path.Dir(clean)
+	if dir == "/" {
+		return ancestors
+	}
+	cur := "/"
+	for v := range strings.SplitSeq(strings.TrimPrefix(dir, "/"), "/") {
+		cur += utils.EnsureTrailingSlash(v)
+		ancestors = append(ancestors, cur)
+	}
+	return ancestors
 }
 
 // ChamberError reports a stored chamber that cannot be parsed. Its message

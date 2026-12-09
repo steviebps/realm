@@ -16,10 +16,7 @@ import (
 func newTestWriter(t *testing.T) (*chamberWriter, storage.Storage, *[]string) {
 	t.Helper()
 	raw := newBigCache(t)
-	inh, err := storage.NewInheritableStorage(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	inh := storage.NewChambers(raw, true)
 	var notified []string
 	return newChamberWriter(inh, func(p string) { notified = append(notified, p) }), raw, &notified
 }

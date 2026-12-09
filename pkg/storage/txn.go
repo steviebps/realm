@@ -110,8 +110,7 @@ const maxUpdateAttempts = 10
 // it must not have side effects; an error from fn aborts the update and is
 // returned as is.
 //
-// Update works on the entries as stored (see Raw), beneath any wrapper that
-// transforms reads. It holds a process-wide lock on the keys, so Updates in
+// Update works on the entries as stored (see Chambers.Store). It holds a process-wide lock on the keys, so Updates in
 // one process take turns rather than conflict. On a Transactional backend each
 // read key is also version-checked when the ops are applied, and fn is
 // retried when a writer in another process got there first; after repeated
@@ -121,7 +120,6 @@ const maxUpdateAttempts = 10
 // Either way it reads through UpdateReader when the storage implements it,
 // and checks every op's key with KeyValidator before applying any.
 func Update(ctx context.Context, s Storage, keys []string, fn func(map[string]*StorageEntry) ([]Op, error)) error {
-	s = Raw(s)
 	unlock := localLocks.lock(keys)
 	defer unlock()
 	if t, ok := s.(Transactional); ok {

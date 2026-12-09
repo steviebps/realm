@@ -110,17 +110,14 @@ const contractAdminKey = "contract-test-admin-key-0123456789abcdef"
 // them, with every route registered: auth is configured, with an admin key.
 func newContractServer(t *testing.T) (*router, http.Handler) {
 	t.Helper()
-	inh, err := storage.NewInheritableStorage(newBigCache(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	authn, err := auth.New(auth.Config{AdminKey: contractAdminKey}, storage.Raw(inh))
+	inh := storage.NewChambers(newBigCache(t), true)
+	authn, err := auth.New(auth.Config{AdminKey: contractAdminKey}, inh.Store())
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	hc := HandlerConfig{Storage: inh, RequestTimeout: DefaultHandlerTimeout, MaxStreams: DefaultMaxStreams, MaxSubtreeChambers: DefaultMaxSubtreeChambers}
+	hc := HandlerConfig{Chambers: inh, RequestTimeout: DefaultHandlerTimeout, MaxStreams: DefaultMaxStreams, MaxSubtreeChambers: DefaultMaxSubtreeChambers}
 	mux := newRouter(ctx, hc, authn)
 	return mux, handle(ctx, hc, authn, mux)
 }

@@ -151,7 +151,7 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   `DELETE`→delete). `GET ?inherit=false` returns the chamber as stored,
   without inherited flags (editors use this). `GET ?inherit=layers`
   (`http/layers.go`) returns the lineage the inherited view is built from
-  (`storage.Layered`): the chamber, each parent chamber it consults, which
+  (`storage.Chambers.Lineage`): the chamber, each parent chamber it consults, which
   of them serves each flag, which flags a parent seals (`sealedBy`), and the
   definitions those seals hide (`hidden`); the UI uses it to show where each
   flag comes from and which flags override a parent's, and edits the
@@ -164,10 +164,9 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   parents before children, so a service can serve many tenants or locations
   from one read. `storage.ListTree` lists the paths below the root (refused
   with 413 beyond `HandlerConfig.MaxSubtreeChambers`, default 10,000, before
-  anything is written); `storage.ReadTree` then reads each chamber once,
+  anything is written); `Chambers.ReadTree` then reads each chamber once,
   keeping only those above the root and along the path being walked, and
-  merges each view in memory with `storage.BuildView` (the same
-  `Lineage.Merge` a plain read uses). On a backend that is a **`Scanner`**
+  merges each view in memory (the same `Lineage.Merge` a plain read uses). On a backend that is a **`Scanner`**
   (`postgres`, `etcd`, `boltdb`), the listing is one `ScanKeys` and the
   chambers below the root come from one `Scan`, so a subtree costs a few
   round trips however many chambers it holds (a 500-chamber subtree on
@@ -195,7 +194,7 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   `chamberWriter.Write` (`http/write.go`), which takes the path, operation,
   body, preconditions, and actor as values; the handler only turns a request
   into those and the module's errors into statuses (`writeStatus`). It reads
-  the chamber's lineage once (`storage.BuildLineage`), refuses a write below
+  the chamber's lineage once (`Chambers.LineageFrom`), refuses a write below
   a chamber that cannot be parsed with 409 naming it (reads below it fail
   too), checks seals and constraints, records history in the same `Update`,
   and announces the change to the broker.
@@ -234,8 +233,8 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
 - **Metadata endpoints** (`http/meta_handlers.go`) — `GET /v1/history/<path>`
   (and `?revision=N`) and `/v1/catalog[/<attribute>]`, the application-supplied
   map of attribute values to human-readable labels used by the UI. Metadata is
-  stored under the reserved `/_realm/` prefix in the raw storage beneath the
-  `inheritable` wrapper; chamber APIs reject and hide that prefix. Cross-cutting: gzip, per-request timeout, OTel spans/metrics,
+  stored under the reserved `/_realm/` prefix in the chambers' storage
+  (`Chambers.Store`); chamber APIs reject and hide that prefix. Cross-cutting: gzip, per-request timeout, OTel spans/metrics,
   `no-store` cache header (but `no-cache` with an ETag for the contract and
   `/v1/docs`, and a year for the UI's content-hashed assets),
   `X-Realm-Hostname`.
@@ -308,7 +307,7 @@ keeping the last snapshot.
 **Revisions.** Chamber reads and evaluations carry `X-Realm-Revision`
 (`api.RevisionHeader`), and each stream event carries it as its `id`, when the
 storage tracks revisions (`StorageEntry.Version`; transactional backends do,
-`cacheable` does not). For the inherited view `InheritableStorage.Get` reports
+`cacheable` does not). For the inherited view `Chambers.View` reports
 `Lineage.Revision`: the highest `Version` among the chamber and the ancestors
 it merges, so any layer's write changes it. Deleting an ancestor takes its
 revision away, so the view's revision can go down: it names a version rather
@@ -506,23 +505,28 @@ Two wrappers compose backends:
   It refuses a source with a change feed (`Watchable`, so `postgres` and
   `etcd`), in `NewCacheableStorage` itself: another replica's write would
   leave this replica's cache stale, and the feed would go unseen.
-- **`inheritable`** (`inheritable.go`, enabled by `inheritable: true`) — on
-  `Get`, merges a chamber with every ancestor along the path, up to and
+- **Inheritance** (`storage.Chambers` in `chambers.go`, enabled by
+  `inheritable: true`) is not a wrapper: the server reads chambers through
+  `Chambers`, which holds the backend (`Store`, where writes, history, the
+  catalog, and keys go) and whether chambers inherit. Its `View` merges a
+  chamber with every ancestor along the path, up to and
   including the root chamber `/`, so child chambers inherit parent definitions and
   flags set at `/` reach every chamber; the nearest definition of a flag
   wins, whole, unless an ancestor seals it (`"sealed": true`): then the
   farthest ancestor that seals it wins, and nearer definitions are hidden.
-  A missing ancestor (including `/`) contributes nothing. `Get` is built
-  from `Layers` (the chamber plus each consulted ancestor, nearest first, in
-  `lineage.go`) and `Lineage.Merge`, so the layers view and the merged view
-  cannot disagree. It still reads every layer on each `Get`, but parses and
-  encodes only what changed (`inheritable_cache.go`): it keeps each chamber
+  A missing ancestor (including `/`) contributes nothing. `View` is built
+  from `Lineage` (the chamber plus each consulted ancestor, nearest first,
+  in `lineage.go`) and `Lineage.Merge`, so the layers view and the merged
+  view cannot disagree, and so are the views subtree reads and streams build
+  (`ReadTree`, `ViewFrom`). It still reads every layer on each `View`, but
+  parses and encodes only what changed (`chambers_cache.go`): it keeps each
+  chamber
   as last parsed, reused only for the same stored bytes, and each merged view
   as last encoded, reused only while it was merged from those same parsed
-  chambers. Nothing needs invalidating, so writes through other wrappers or
-  replicas are seen at once; both caches are capped at 8 MiB and forget
-  entries at random. It implements `Unwrap()` so the server can reach the raw
-  storage for ETags, history, and the catalog.
+  chambers; every read of a chamber's layer (`Layer`, which streams and
+  writes use too) shares the parses. Nothing needs invalidating, so writes
+  through other replicas are seen at once; both caches are capped at 8 MiB
+  and forget entries at random.
 
 Recommended production setups: `postgres` (or `etcd`) for several replicas, or
 `cacheable` (`bigcache` over `s3`) as a single replica. SDKs evaluate in
@@ -580,7 +584,7 @@ log line of their own.
 | Typed flags (bool/number/string/custom) | ✅ Done | `pkg/rule.go` |
 | Version targeting (semver ranges, build SHAs) | ✅ Done | `pkg/targeting.go` |
 | **Percentage rollout (deterministic, `bucketBy` any attribute)** | ✅ Done | `pkg/targeting.go` |
-| Hierarchy / inheritance | ✅ Done | `pkg/storage/inheritable.go` |
+| Hierarchy / inheritance | ✅ Done | `pkg/storage/chambers.go`, `pkg/storage/lineage.go` |
 | Attribute targeting (ordered rules on `EvaluationContext.Attributes`) | ✅ Done | `pkg/targeting.go`, `pkg/flag.go` |
 | Scheduled rules (one-off time windows) | ✅ Done | `Schedule` in `pkg/targeting.go`; evaluation streams re-send at bounds |
 | Per-flag targeting off (serve the default, keep the rules) | ✅ Done | `PausedTargeting` in `pkg/flag.go`; Pause/Resume in `http/realm-ui` |

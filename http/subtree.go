@@ -59,9 +59,9 @@ type syncedEvent struct {
 // /v1/chambers/<root>?subtree=true, with or without watch=true): the view of
 // a root and of every chamber below it.
 type subtrees struct {
-	strg  storage.Storage
-	views *sharedViews
-	brk   *broker
+	chambers *storage.Chambers
+	views    *sharedViews
+	brk      *broker
 	// limit caps the chambers below a root (see
 	// HandlerConfig.MaxSubtreeChambers).
 	limit int
@@ -72,7 +72,7 @@ type subtrees struct {
 
 // list lists the subtree at root, responding to errors with fail.
 func (s *subtrees) list(ctx context.Context, root string, fail func(int, error)) ([]string, bool) {
-	paths, err := storage.ListTree(ctx, s.strg, root, s.limit)
+	paths, err := storage.ListTree(ctx, s.chambers.Store(), root, s.limit)
 	switch {
 	case errors.Is(err, storage.ErrSubtreeTooLarge):
 		fail(http.StatusRequestEntityTooLarge, fmt.Errorf("%w; read a smaller subtree", err))
@@ -115,7 +115,7 @@ func (s *subtrees) serve(w http.ResponseWriter, r *http.Request, root string, fa
 		return
 	}
 	n := 0
-	for v, err := range storage.ReadTree(ctx, s.strg, paths) {
+	for v, err := range s.chambers.ReadTree(ctx, paths) {
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
 			noteFailure(ctx, http.StatusInternalServerError, fmt.Errorf("the subtree read failed after %d chambers: %w", n, err))
@@ -336,7 +336,7 @@ func (s *subtreeStream) resync(ctx context.Context) error {
 	s.sub.Take()
 	clear(s.pending)
 	s.pendingAll = false
-	paths, err := storage.ListTree(ctx, s.strg, s.root, s.limit)
+	paths, err := storage.ListTree(ctx, s.chambers.Store(), s.root, s.limit)
 	if err != nil {
 		return err
 	}

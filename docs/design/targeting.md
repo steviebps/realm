@@ -257,7 +257,7 @@ location is created or renamed. The UI uses it for search-as-you-type pickers
 and shows labels in rules and diffs. Unknown IDs still work; they render raw.
 The catalog is stored as one object under the reserved storage prefix
 `_realm/`, which the chamber APIs reject as a path and hide from listings.
-Metadata always goes to the raw storage beneath the `inheritable` wrapper.
+Metadata always goes to the chambers' storage as written (`Chambers.Store`).
 
 ## Safe editing
 
@@ -269,7 +269,7 @@ Metadata always goes to the raw storage beneath the `inheritable` wrapper.
   mismatch. The check runs under a per-path lock in the server, which is
   correct for a single instance. Multi-instance safety arrives with the
   Postgres backend (transactional compare-and-set); storage-level conditional
-  writes do not compose with the `cacheable`/`inheritable` wrappers.
+  writes do not compose with the `cacheable` wrapper.
 - **History.** Every successful write appends
   `{revision, time, actor, operation, etag, chamber}` under
   `_realm/history/<escaped path>/` (the most recent 200 are kept).

@@ -137,7 +137,7 @@ func TestFileRefusesEntryFileSegment(t *testing.T) {
 	if want := []string{"/", "/a/", "/a/b/"}; !slices.Equal(paths, want) {
 		t.Errorf(`ListTree("/") = %q, want %q`, paths, want)
 	}
-	for _, err := range ReadTree(ctx, s, paths) {
+	for _, err := range NewChambers(s, false).ReadTree(ctx, paths) {
 		if err != nil {
 			t.Errorf(`ReadTree("/") = %v`, err)
 		}

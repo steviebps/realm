@@ -78,11 +78,8 @@ func TestReservedPathsCannotBeReachedByEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inh, err := storage.NewInheritableStorage(stg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: inh})
+	inh := storage.NewChambers(stg, true)
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: inh})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +152,7 @@ func TestReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	draining := make(chan struct{})
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: stg, Draining: draining})
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, false), Draining: draining})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +181,7 @@ func TestStreamsAreCappedAndExpire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: stg, MaxStreams: 1})
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, false), MaxStreams: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +226,7 @@ func TestStorageFailuresAreNotMissingChambers(t *testing.T) {
 		t.Fatal(err)
 	}
 	stg := &countingStorage{Storage: raw}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: stg})
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, false)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +316,7 @@ func TestReadinessIsCachedAndHealthAware(t *testing.T) {
 		t.Fatal(err)
 	}
 	stg := &healthStorage{countingStorage: &countingStorage{Storage: raw}}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: stg})
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, false)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -29,7 +29,7 @@ func TestSlowRequestBodyIsCutOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: stg, RequestTimeout: 300 * time.Millisecond})
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, false), RequestTimeout: 300 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestStreamsShareReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	stg := &countingStorage{Storage: raw, delay: 50 * time.Millisecond}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: stg})
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, false)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestSharedReadsNeverServeAReadBegunBeforeAChange(t *testing.T) {
 	}
 	gated := &gatedStorage{Storage: raw, release: make(chan struct{})}
 	brk := newBroker(0)
-	reader := newChamberReader(gated, brk, 5*time.Second)
+	reader := newChamberReader(storage.NewChambers(gated, false), brk, 5*time.Second)
 
 	before := make(chan string, 1)
 	go func() {
@@ -428,7 +428,7 @@ func TestClientErrorsAreNotLoggedAsErrors(t *testing.T) {
 	}
 	stg := &countingStorage{Storage: raw}
 	ctx := logging.New(&logs).WithContext(context.Background())
-	h, err := NewHandler(ctx, HandlerConfig{Storage: stg})
+	h, err := NewHandler(ctx, HandlerConfig{Chambers: storage.NewChambers(stg, false)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -100,28 +100,27 @@ func sameJSON(a, b json.RawMessage) bool {
 // checked, and neither are chambers whose view cannot be built (they, or one
 // they inherit from, cannot be parsed), which fail every read until fixed.
 // Seals above root are not consulted: the write has already been refused if
-// it changes a flag one seals. strg holds chambers as stored (see
-// storage.Raw).
+// it changes a flag one seals.
 //
 // The chambers below are read before the write rather than with it, so a
 // definition written below concurrently may escape the check, as it may
 // escape a seal; it is checked against these constraints when it next
 // changes.
-func checkBelow(ctx context.Context, strg storage.Storage, root string, next *realm.Chamber, keys []string) error {
+func checkBelow(ctx context.Context, chambers *storage.Chambers, root string, next *realm.Chamber, keys []string) error {
 	if len(keys) == 0 {
 		return nil
 	}
 	ctx, span := otel.Tracer("github.com/steviebps/realm").Start(ctx, "checkBelow", trace.WithAttributes(attribute.String("realm.server.path", root), attribute.StringSlice("realm.server.flags", keys)))
 	defer span.End()
 
-	paths, err := storage.ListTree(ctx, strg, root, 0)
+	paths, err := storage.ListTree(ctx, chambers.Store(), root, 0)
 	if err != nil {
 		return err
 	}
 	if len(paths) < 2 {
 		return nil
 	}
-	layers, err := storage.ReadLayers(ctx, strg, paths)
+	layers, err := storage.ReadLayers(ctx, chambers.Store(), paths)
 	if err != nil {
 		return err
 	}
@@ -154,7 +153,7 @@ func checkBelow(ctx context.Context, strg storage.Storage, root string, next *re
 		if own == nil {
 			continue
 		}
-		lin, err := storage.BuildLineage(ctx, read, p, true)
+		lin, err := chambers.LineageFrom(ctx, read, p)
 		if err != nil {
 			return err
 		}

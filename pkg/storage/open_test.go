@@ -19,10 +19,10 @@ func TestOpen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if IsInheritable(s) != inheritable {
-			t.Errorf("inheritable %v: IsInheritable = %v", inheritable, IsInheritable(s))
+		if s.Inheritable() != inheritable {
+			t.Errorf("inheritable %v: Inheritable = %v", inheritable, s.Inheritable())
 		}
-		root, err := Raw(s).Get(ctx, "/")
+		root, err := s.Store().Get(ctx, "/")
 		if err != nil || string(root.Value) != `{"rules":{}}` {
 			t.Errorf("inheritable %v: root = %v, %v; want an empty chamber", inheritable, root, err)
 		}
@@ -42,7 +42,7 @@ func TestOpenKeepsAnExistingRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Raw(first).Put(ctx, StorageEntry{Key: "/", Value: []byte(`{"rules":{"a":{"type":"boolean","value":true}}}`)}); err != nil {
+	if err := first.Store().Put(ctx, StorageEntry{Key: "/", Value: []byte(`{"rules":{"a":{"type":"boolean","value":true}}}`)}); err != nil {
 		t.Fatal(err)
 	}
 	_ = first.Close(ctx)
@@ -52,7 +52,7 @@ func TestOpenKeepsAnExistingRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.Close(ctx)
-	root, err := Raw(second).Get(ctx, "/")
+	root, err := second.Store().Get(ctx, "/")
 	if err != nil || !strings.Contains(string(root.Value), `"a"`) {
 		t.Errorf("root = %v, %v; want the existing chamber kept", root, err)
 	}

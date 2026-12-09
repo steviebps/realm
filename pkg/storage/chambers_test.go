@@ -1,0 +1,166 @@
+package storage
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+type testStorage struct{}
+
+func (f *testStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry, error) {
+	return &StorageEntry{Key: "test", Value: []byte{}}, nil
+}
+
+func (f *testStorage) Put(ctx context.Context, e StorageEntry) error {
+	return nil
+
+}
+func (f *testStorage) List(ctx context.Context, prefix string) ([]string, error) {
+	return []string{}, nil
+
+}
+func (f *testStorage) Delete(ctx context.Context, key string) error {
+	return nil
+}
+
+func (f *testStorage) Close(ctx context.Context) error {
+	return nil
+}
+
+// mapStorage serves fixed entries, at the revisions in versions (0 when
+// unlisted), and fails reads of keys listed in failing.
+type mapStorage struct {
+	testStorage
+	entries  map[string]string
+	versions map[string]uint64
+	failing  map[string]error
+}
+
+func (m *mapStorage) Get(ctx context.Context, key string) (*StorageEntry, error) {
+	if err := m.failing[key]; err != nil {
+		return nil, err
+	}
+	v, ok := m.entries[key]
+	if !ok {
+		return nil, &NotFoundError{key}
+	}
+	return &StorageEntry{Key: key, Value: []byte(v), Version: m.versions[key]}, nil
+}
+
+func TestGetSurfacesParentReadErrors(t *testing.T) {
+	src := &mapStorage{
+		entries: map[string]string{
+			"/app/":      `{"rules":{"beta":{"type":"boolean","value":true}}}`,
+			"/app/prod/": `{"rules":{}}`,
+		},
+	}
+	s := NewChambers(src, true)
+
+	// a parent that was never created is simply skipped
+	delete(src.entries, "/app/")
+	if _, err := s.View(context.Background(), "/app/prod/"); err != nil {
+		t.Fatalf("missing parent should be skipped, got %v", err)
+	}
+
+	// but a parent that fails to read must not silently drop its rules
+	src.entries["/app/"] = `{"rules":{"beta":{"type":"boolean","value":true}}}`
+	boom := errors.New("storage unavailable")
+	src.failing = map[string]error{"/app/": boom}
+	if _, err := s.View(context.Background(), "/app/prod/"); !errors.Is(err, boom) {
+		t.Fatalf("expected the parent's read error, got %v", err)
+	}
+}
+
+// TestInheritableFailsOnUnparsableParent verifies a parent chamber that cannot
+// be parsed fails the read instead of silently dropping its flags.
+func TestInheritableFailsOnUnparsableParent(t *testing.T) {
+	ctx := context.Background()
+	src, err := NewBigCacheStorage(map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Put(ctx, StorageEntry{Key: "/a/", Value: []byte(`{"rules":{"kill":{"type":"boolean","value":true,"overrides":[]}}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Put(ctx, StorageEntry{Key: "/a/b/", Value: []byte(`{"rules":{}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	inh := NewChambers(src, true)
+	if e, err := inh.View(ctx, "/a/b/"); err == nil {
+		t.Fatalf("Get = %s, want an error for the unparsable parent", e.Value)
+	}
+}
+
+// TestChambersShareParses verifies that every read of a chamber through
+// Chambers (its layer, a lineage, a view, a subtree) reuses the chamber last
+// parsed while its stored bytes are unchanged, and parses it again once they
+// change.
+func TestChambersShareParses(t *testing.T) {
+	ctx := context.Background()
+	src := &mapStorage{entries: map[string]string{
+		"/":     `{"rules":{"a":{"type":"boolean","value":true}}}`,
+		"/x/":   `{"rules":{"b":{"type":"boolean","value":true}}}`,
+		"/x/y/": `{"rules":{}}`,
+	}}
+	c := NewChambers(src, true)
+
+	first, err := c.Layer(ctx, "/x/")
+	if err != nil || first.Chamber == nil {
+		t.Fatalf("Layer: %+v, %v", first, err)
+	}
+	lin, err := c.Lineage(ctx, "/x/y/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lin.Layers[1].Path != "/x/" || lin.Layers[1].Chamber != first.Chamber {
+		t.Error("Lineage parsed the parent again")
+	}
+	built, err := c.LineageFrom(ctx, c.Layer, "/x/y/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if built.Layers[1].Chamber != first.Chamber {
+		t.Error("LineageFrom with Layer parsed the parent again")
+	}
+	for v, err := range c.ReadTree(ctx, []string{"/x/y/"}) {
+		if err != nil || v.Chamber.Rules["b"] != first.Chamber.Rules["b"] {
+			t.Errorf("ReadTree: %+v, %v; want the parent's parsed flag", v, err)
+		}
+	}
+
+	src.entries["/x/"] = `{"rules":{"b":{"type":"boolean","value":false}}}`
+	again, err := c.Layer(ctx, "/x/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Chamber == first.Chamber || again.Chamber.Rules["b"].Value != false {
+		t.Errorf("a changed chamber was not parsed again: %+v", again.Chamber.Rules["b"])
+	}
+}
+
+// TestChambersWithoutInheritance verifies that chambers that do not inherit
+// read each chamber alone, and serve it exactly as stored.
+func TestChambersWithoutInheritance(t *testing.T) {
+	ctx := context.Background()
+	src := &mapStorage{entries: map[string]string{
+		"/":   `{"rules":{"a":{"type":"boolean","value":true}}}`,
+		"/x/": `{ "rules": {} }`,
+	}}
+	c := NewChambers(src, false)
+	if c.Inheritable() {
+		t.Error("Inheritable = true")
+	}
+	e, err := c.View(ctx, "/x/")
+	if err != nil || string(e.Value) != `{ "rules": {} }` {
+		t.Errorf("View = %v, %v; want the chamber as stored", e, err)
+	}
+	lin, err := c.LineageFrom(ctx, c.Layer, "/x/")
+	if err != nil || lin.Inheritable || len(lin.Layers) != 1 {
+		t.Errorf("LineageFrom = %+v, %v; want the chamber alone", lin, err)
+	}
+	v, err := c.ViewFrom(ctx, c.Layer, "/x/")
+	if err != nil || len(v.Chamber.Rules) != 0 {
+		t.Errorf("ViewFrom = %+v, %v; want no inherited flags", v, err)
+	}
+}

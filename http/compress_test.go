@@ -716,11 +716,8 @@ func (f writerFunc) Write(p []byte) (int, error) {
 // mustHandler returns an inheriting handler over a fresh in-memory storage.
 func mustHandler(b *testing.B) http.Handler {
 	b.Helper()
-	inh, err := storage.NewInheritableStorage(newBigCache(b))
-	if err != nil {
-		b.Fatal(err)
-	}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: inh})
+	inh := storage.NewChambers(newBigCache(b), true)
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: inh})
 	if err != nil {
 		b.Fatal(err)
 	}

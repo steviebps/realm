@@ -38,17 +38,17 @@ import (
 // revision among the chambers its view is built from (see
 // storage.Lineage.Revision); a chamber read as stored carries its own.
 type chamberReader struct {
-	// strg is the server's storage, whose Get returns inherited views.
-	strg storage.Storage
+	// chambers are the server's chambers.
+	chambers *storage.Chambers
 	// views holds the reads watch streams share.
 	views *sharedViews
 }
 
-// newChamberReader returns the chamberReader of the server's storage strg,
+// newChamberReader returns the chamberReader of the server's chambers,
 // whose shared reads follow the changes brk announces and take at most
 // timeout each.
-func newChamberReader(strg storage.Storage, brk *broker, timeout time.Duration) *chamberReader {
-	return &chamberReader{strg: strg, views: newSharedViews(strg, brk, timeout)}
+func newChamberReader(chambers *storage.Chambers, brk *broker, timeout time.Duration) *chamberReader {
+	return &chamberReader{chambers: chambers, views: newSharedViews(chambers, brk, timeout)}
 }
 
 // Chamber reads the chamber at path: its inherited view, or the chamber as
@@ -56,9 +56,9 @@ func newChamberReader(strg storage.Storage, brk *broker, timeout time.Duration) 
 // stored at path.
 func (cr *chamberReader) Chamber(ctx context.Context, path string, own bool) (*storage.StorageEntry, error) {
 	if own {
-		return storage.Raw(cr.strg).Get(ctx, path)
+		return cr.chambers.Store().Get(ctx, path)
 	}
-	return cr.strg.Get(ctx, path)
+	return cr.chambers.View(ctx, path)
 }
 
 // evaluation is every flag of a chamber resolved for one context.
@@ -91,7 +91,7 @@ func (cr *chamberReader) Evaluate(ctx context.Context, path string, ec realm.Eva
 		}
 		c, rev = v.Chamber, v.Revision
 	} else {
-		lin, err := storage.ReadLineage(ctx, cr.strg, path)
+		lin, err := cr.chambers.Lineage(ctx, path)
 		if err != nil {
 			return evaluation{}, err
 		}
@@ -116,13 +116,13 @@ func (cr *chamberReader) Watched(ctx context.Context, path string) (streamPayloa
 	return streamPayload{data: c.data, revision: c.revision}, nil
 }
 
-// encodedChamber is a view encoded as InheritableStorage.Get encodes it.
+// encodedChamber is a view encoded as storage.Chambers.View encodes it.
 type encodedChamber struct {
 	data     []byte
 	revision uint64
 }
 
-// encodeChamber encodes c as InheritableStorage.Get does, so streams send
+// encodeChamber encodes c as storage.Chambers.View does, so streams send
 // what reads return.
 func encodeChamber(c *realm.Chamber) ([]byte, error) {
 	buf := new(bytes.Buffer)

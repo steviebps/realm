@@ -121,15 +121,15 @@ func subtreeTree(overrides map[string]string, missing ...string) map[string]stri
 	return entries
 }
 
-func walkPaths(t *testing.T, s Storage, root string) ([]View, error) {
+func walkPaths(t *testing.T, c *Chambers, root string) ([]View, error) {
 	t.Helper()
 	ctx := context.Background()
-	paths, err := ListTree(ctx, s, root, 0)
+	paths, err := ListTree(ctx, c.Store(), root, 0)
 	if err != nil {
 		t.Fatalf("ListTree(%s): %v", root, err)
 	}
 	var views []View
-	for v, err := range ReadTree(ctx, s, paths) {
+	for v, err := range c.ReadTree(ctx, paths) {
 		if err != nil {
 			return views, err
 		}
@@ -206,8 +206,8 @@ func TestListTreeLeavesOutReservedPaths(t *testing.T) {
 func TestListTreeScans(t *testing.T) {
 	l := newListingStorage(subtreeTree(nil))
 	src := &scanningStorage{listingStorage: l}
-	inh, _ := NewInheritableStorage(src)
-	if _, err := ListTree(context.Background(), inh, "/", 0); err != nil {
+	inh := NewChambers(src, true)
+	if _, err := ListTree(context.Background(), inh.Store(), "/", 0); err != nil {
 		t.Fatal(err)
 	}
 	if src.scans != 1 || len(l.reads) != 0 {
@@ -216,13 +216,13 @@ func TestListTreeScans(t *testing.T) {
 
 	boom := errors.New("storage unavailable")
 	src.scanErr, src.failAfter = boom, 3
-	if _, err := ListTree(context.Background(), inh, "/", 0); !errors.Is(err, boom) {
+	if _, err := ListTree(context.Background(), inh.Store(), "/", 0); !errors.Is(err, boom) {
 		t.Errorf("ListTree over a failing scan = %v, want %v", err, boom)
 	}
 }
 
 // TestWalkTreeMatchesGet verifies that every view a walk yields is exactly
-// what InheritableStorage.Get returns for its path, errors included, and
+// what Chambers.View returns for its path, errors included, and
 // that the walk reads each chamber once.
 func TestWalkTreeMatchesGet(t *testing.T) {
 	tests := []struct {
@@ -252,7 +252,7 @@ func TestWalkTreeMatchesGet(t *testing.T) {
 func testWalkTreeMatchesGet(t *testing.T, scan bool, root string, entries map[string]string) {
 	ctx := context.Background()
 	src, s := sources(entries, scan)
-	inh, _ := NewInheritableStorage(s)
+	inh := NewChambers(s, true)
 	views, err := walkPaths(t, inh, root)
 	if err != nil {
 		t.Fatal(err)
@@ -287,7 +287,7 @@ func testWalkTreeMatchesGet(t *testing.T, scan bool, root string, entries map[st
 		if v.Path == root && !v.Stored {
 			continue // Get has no view of a path without a chamber
 		}
-		want, wantErr := inh.Get(ctx, v.Path)
+		want, wantErr := inh.View(ctx, v.Path)
 		if (v.Err == nil) != (wantErr == nil) || (wantErr != nil && v.Err.Error() != wantErr.Error()) {
 			t.Fatalf("%s: view error = %v, Get error = %v", v.Path, v.Err, wantErr)
 		}
@@ -339,7 +339,7 @@ func TestWalkTreeEntries(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				_, src := sources(subtreeTree(nil, tt.missing...), scan)
-				inh, _ := NewInheritableStorage(src)
+				inh := NewChambers(src, true)
 				views, err := walkPaths(t, inh, tt.root)
 				if err != nil {
 					t.Fatal(err)
@@ -368,7 +368,7 @@ func TestWalkTreeWithoutInheritance(t *testing.T) {
 
 func testWalkTreeWithoutInheritance(t *testing.T, scan bool) {
 	_, src := sources(subtreeTree(nil), scan)
-	views, err := walkPaths(t, src, "/prod/")
+	views, err := walkPaths(t, NewChambers(src, false), "/prod/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func testWalkTreeWithoutInheritance(t *testing.T, scan bool) {
 	}
 
 	// a root without a chamber is empty
-	views, err = walkPaths(t, src, "/staging/")
+	views, err = walkPaths(t, NewChambers(src, false), "/staging/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestWalkTreeStopsAtFailedRead(t *testing.T) {
 	boom := errors.New("storage unavailable")
 	src := newListingStorage(subtreeTree(nil))
 	src.failing = map[string]error{"/prod/us-east/": boom}
-	inh, _ := NewInheritableStorage(src)
+	inh := NewChambers(src, true)
 	views, err := walkPaths(t, inh, "/prod/")
 	if !errors.Is(err, boom) {
 		t.Fatalf("walk error = %v, want %v", err, boom)
@@ -418,8 +418,8 @@ func TestReadTreeStopsAtFailedScan(t *testing.T) {
 	boom := errors.New("storage unavailable")
 	l := newListingStorage(subtreeTree(nil))
 	src := &scanningStorage{listingStorage: l}
-	inh, _ := NewInheritableStorage(src)
-	paths, err := ListTree(ctx, inh, "/prod/", 0)
+	inh := NewChambers(src, true)
+	paths, err := ListTree(ctx, inh.Store(), "/prod/", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +427,7 @@ func TestReadTreeStopsAtFailedScan(t *testing.T) {
 	// /prod/ is the first entry scanned, /prod/us-east/ the second
 	src.scanErr, src.failAfter = boom, 1
 	var views []View
-	for v, err := range ReadTree(ctx, inh, paths) {
+	for v, err := range inh.ReadTree(ctx, paths) {
 		if err != nil {
 			if !errors.Is(err, boom) || v.Path != "/prod/us-east/" {
 				t.Errorf("walk error = %v at %s, want %v at /prod/us-east/", err, v.Path, boom)
@@ -443,7 +443,7 @@ func TestReadTreeStopsAtFailedScan(t *testing.T) {
 	src.scanErr = nil
 	l.failing = map[string]error{"/": boom}
 	scans := src.scans
-	for v, err := range ReadTree(ctx, inh, paths) {
+	for v, err := range inh.ReadTree(ctx, paths) {
 		if !errors.Is(err, boom) {
 			t.Errorf("walk over a failing ancestor yielded %+v, %v; want %v", v, err, boom)
 		}
@@ -461,8 +461,8 @@ func TestReadTreeSkipsUnlistedEntries(t *testing.T) {
 	bothWays(t, func(t *testing.T, scan bool) {
 		ctx := context.Background()
 		l, src := sources(subtreeTree(nil), scan)
-		inh, _ := NewInheritableStorage(src)
-		paths, err := ListTree(ctx, inh, "/prod/", 0)
+		inh := NewChambers(src, true)
+		paths, err := ListTree(ctx, inh.Store(), "/prod/", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -470,7 +470,7 @@ func TestReadTreeSkipsUnlistedEntries(t *testing.T) {
 		l.entries["/prod/us-east/a/"] = `{"rules":{}}`
 		delete(l.entries, "/prod/us-east/")
 		var got []string
-		for v, err := range ReadTree(ctx, inh, paths) {
+		for v, err := range inh.ReadTree(ctx, paths) {
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -488,10 +488,10 @@ func TestBuildViewMatchesGet(t *testing.T) {
 	for _, failing := range []map[string]error{nil, {"/": boom}, {"/prod/": boom}} {
 		src := newListingStorage(subtreeTree(nil))
 		src.failing = failing
-		inh, _ := NewInheritableStorage(src)
+		inh := NewChambers(src, true)
 		for _, p := range []string{"/", "/prod/", "/prod/us-east/canary/", "/staging/eu/", "/a/../b/"} {
-			v, err := BuildView(ctx, RawLayers(inh), p, true)
-			want, wantErr := inh.Get(ctx, p)
+			v, err := buildView(ctx, layersOf(src), p, true)
+			want, wantErr := inh.View(ctx, p)
 			if wantErr != nil && v.Err == nil {
 				if err == nil || err.Error() != wantErr.Error() {
 					t.Errorf("%s (failing %v): BuildView error %v, Get error %v", p, failing, err, wantErr)

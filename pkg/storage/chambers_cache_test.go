@@ -11,11 +11,10 @@ import (
 	"testing"
 )
 
-// TestInheritableGetCachedMatchesFresh changes the chambers beneath an
-// InheritableStorage, as a write through another replica would, and verifies
-// that after each change its Get answers exactly as a new InheritableStorage
-// (with nothing cached) does.
-func TestInheritableGetCachedMatchesFresh(t *testing.T) {
+// TestViewCachedMatchesFresh changes the chambers beneath Chambers, as a
+// write through another replica would, and verifies that after each change
+// its View answers exactly as new Chambers (with nothing cached) do.
+func TestViewCachedMatchesFresh(t *testing.T) {
 	ctx := context.Background()
 	src := &mapStorage{
 		entries: map[string]string{
@@ -25,7 +24,7 @@ func TestInheritableGetCachedMatchesFresh(t *testing.T) {
 		},
 		versions: map[string]uint64{"/": 1, "/app/": 2, "/app/web/": 3},
 	}
-	inh, _ := NewInheritableStorage(src)
+	inh := NewChambers(src, true)
 
 	steps := []struct {
 		name   string
@@ -74,11 +73,11 @@ func TestInheritableGetCachedMatchesFresh(t *testing.T) {
 	for _, step := range steps {
 		t.Run(step.name, func(t *testing.T) {
 			step.change()
-			fresh, _ := NewInheritableStorage(src)
-			want, wantErr := fresh.Get(ctx, "/app/web/")
+			fresh := NewChambers(src, true)
+			want, wantErr := fresh.View(ctx, "/app/web/")
 			// the second read is answered from the cache
 			for range 2 {
-				got, err := inh.Get(ctx, "/app/web/")
+				got, err := inh.View(ctx, "/app/web/")
 				if (err == nil) != (wantErr == nil) || (err != nil && err.Error() != wantErr.Error()) {
 					t.Fatalf("Get error = %v, want %v", err, wantErr)
 				}
@@ -112,11 +111,11 @@ func TestInheritableGetSharedAncestors(t *testing.T) {
 		"/t/one/": `{"rules":{"theme":{"type":"string","value":"one"}}}`,
 		"/t/two/": `{"rules":{}}`,
 	}}
-	inh, _ := NewInheritableStorage(src)
+	inh := NewChambers(src, true)
 	want := map[string]string{"/t/one/": "one", "/t/two/": "light", "/t/": "light"}
 	for range 2 {
 		for p, theme := range want {
-			e, err := inh.Get(ctx, p)
+			e, err := inh.View(ctx, p)
 			if err != nil {
 				t.Fatalf("Get(%s): %v", p, err)
 			}
@@ -131,7 +130,7 @@ func TestInheritableGetSharedAncestors(t *testing.T) {
 			}
 		}
 	}
-	lin, err := inh.(Layered).Layers(ctx, "/t/two/")
+	lin, err := inh.Lineage(ctx, "/t/two/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +155,7 @@ func TestInheritableGetConcurrentWrites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	inh, _ := NewInheritableStorage(src)
+	inh := NewChambers(src, true)
 	views := map[string]bool{
 		`{"rules":{"n":{"type":"number","value":0}}}` + "\n": true,
 		`{"rules":{"n":{"type":"number","value":1}}}` + "\n": true,
@@ -167,7 +166,7 @@ func TestInheritableGetConcurrentWrites(t *testing.T) {
 	for range 4 {
 		wg.Go(func() {
 			for range 200 {
-				e, err := inh.Get(ctx, "/a/b/")
+				e, err := inh.View(ctx, "/a/b/")
 				if err != nil {
 					errs <- err
 					return
@@ -265,22 +264,22 @@ func inheritedTree(tb testing.TB, s Storage, n int, paths ...string) {
 	}
 }
 
-// BenchmarkInheritableGet reads the inherited view of a chamber with three
+// BenchmarkChambersView reads the inherited view of a chamber with three
 // parents, 25 flags each, none of them changing: an SDK's poll, or what a
 // browser's evaluation reads.
-func BenchmarkInheritableGet(b *testing.B) {
+func BenchmarkChambersView(b *testing.B) {
 	ctx := context.Background()
 	src, err := NewBigCacheStorage(map[string]string{})
 	if err != nil {
 		b.Fatal(err)
 	}
 	inheritedTree(b, src, 25, "/", "/prod/", "/prod/tenants/", "/prod/tenants/t1/")
-	inh, _ := NewInheritableStorage(src)
+	inh := NewChambers(src, true)
 	b.ReportAllocs()
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			if _, err := inh.Get(ctx, "/prod/tenants/t1/"); err != nil {
+			if _, err := inh.View(ctx, "/prod/tenants/t1/"); err != nil {
 				b.Error(err)
 				return
 			}

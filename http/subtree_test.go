@@ -26,11 +26,8 @@ import (
 // configure may change, and returns its URL.
 func subtreeTestServer(t *testing.T, raw storage.Storage, configure func(*HandlerConfig)) string {
 	t.Helper()
-	inh, err := storage.NewInheritableStorage(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := HandlerConfig{Storage: inh}
+	inh := storage.NewChambers(raw, true)
+	config := HandlerConfig{Chambers: inh}
 	if configure != nil {
 		configure(&config)
 	}
@@ -832,11 +829,8 @@ func BenchmarkSubtreeStreamParentWrite(b *testing.B) {
 		streams   = 10
 	)
 	counting := &countingStorage{Storage: newBigCache(b)}
-	inh, err := storage.NewInheritableStorage(counting)
-	if err != nil {
-		b.Fatal(err)
-	}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: inh})
+	inh := storage.NewChambers(counting, true)
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: inh})
 	if err != nil {
 		b.Fatal(err)
 	}
