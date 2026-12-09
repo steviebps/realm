@@ -250,8 +250,8 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   (properties, which are required, string enums) by `models/response.test.ts`.
   The UI sends every API request through `request` (`src/api.ts`), which
   unwraps the envelope and turns each failure into the error the UI shows
-  (or the fallback a caller expects for a status). The UI holds chambers without null flags
-  (`withoutNullFlags`), which writes refuse. A stored one still hides its
+  (or the fallback a caller expects for a status). The UI holds chambers
+  without null flags (`withoutNullFlags`), which writes refuse. A stored one still hides its
   parents' definitions, so saving lists each one it removes and what the
   chamber serves instead (`nullFlagsIn`, `diffChambers`).
 - **Paths are canonicalized once** (`utils.CanonicalPath`: request paths in

@@ -50,7 +50,7 @@ beforeEach(() => {
 
 void test('request returns the data and ETag a response carries', async () => {
   answer = () => json(200, { data: { a: 1 } }, { ETag: '"e1"' });
-  assert.deepEqual(await request('/v1/x'), { data: { a: 1 }, etag: '"e1"' });
+  assert.deepEqual(await request('/v1/x'), { data: { a: 1 }, etag: '"e1"', status: 200 });
   assert.deepEqual(calls[0], { url: '/v1/x', method: 'GET', headers: {}, body: undefined });
 });
 
@@ -60,6 +60,7 @@ void test('request sends a JSON body, and the actor of a POST', async () => {
   assert.deepEqual(await request('/v1/x', { method: 'POST', body: { b: 2 }, headers: { 'If-Match': '"e"' } }), {
     data: undefined,
     etag: null,
+    status: 204,
   });
   assert.deepEqual(calls[0], {
     url: '/v1/x',
@@ -73,7 +74,7 @@ void test('request sends a JSON body, and the actor of a POST', async () => {
 
 void test('a response with a null body has no data', async () => {
   answer = () => new Response('null', { status: 201 });
-  assert.deepEqual(await request('/v1/x', { method: 'POST', body: {} }), { data: undefined, etag: null });
+  assert.deepEqual(await request('/v1/x', { method: 'POST', body: {} }), { data: undefined, etag: null, status: 201 });
 });
 
 void test('request returns what orElse gives for a status the caller expects', async () => {
@@ -146,6 +147,18 @@ void test('getChamber reads the chamber alone when its lineage is refused', asyn
   );
   assert.ok(got.lineageError instanceof ForbiddenError);
   assert.equal(got.etag, '"e2"');
+  assert.deepEqual(got.own, { rules: {} });
+});
+
+void test('getChamber reads the chamber alone when a server sends no lineage', async () => {
+  answer = (call) =>
+    call.url.endsWith('?inherit=layers')
+      ? json(200, { data: null })
+      : json(200, { data: { rules: {} } }, { ETag: '"e3"' });
+  const got = await getChamber('/a/');
+  assert.equal(calls.length, 2);
+  assert.match(got.lineageError!.message, /doesn't report where inherited flags come from/);
+  assert.equal(got.etag, '"e3"');
   assert.deepEqual(got.own, { rules: {} });
 });
 

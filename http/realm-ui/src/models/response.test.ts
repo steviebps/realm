@@ -60,6 +60,21 @@ const literals = (type: ts.TypeNode): string[] | undefined => {
   return values.every((v) => v !== undefined) ? values.sort() : undefined;
 };
 
+/** The JSON Schema type of a TypeScript keyword type, or of a union of string literals; undefined for others. */
+const kindOf = (type: ts.TypeNode): string | undefined => {
+  if (literals(type)) return 'string';
+  switch (type.kind) {
+    case ts.SyntaxKind.StringKeyword:
+      return 'string';
+    case ts.SyntaxKind.NumberKeyword:
+      return 'number';
+    case ts.SyntaxKind.BooleanKeyword:
+      return 'boolean';
+    default:
+      return undefined;
+  }
+};
+
 /** The properties of the object type alias name: whether each is optional, and its type. */
 const propertiesOf = (name: string) => {
   const type = aliases.get(name);
@@ -95,8 +110,13 @@ for (const [name, component, ...path] of objects) {
     const required = [...props].filter(([, p]) => !p.optional).map(([n]) => n);
     assert.deepEqual(required.sort(), [...(schema.required ?? [])].sort(), 'required properties');
     for (const [prop, { type }] of props) {
-      const values = schema.properties![prop].enum;
-      if (values) assert.deepEqual(literals(type), [...values].sort(), `${name}.${prop}`);
+      const wire = schema.properties![prop];
+      // the values of an enum; else the UI may name values only of a string the schema enumerates
+      if (wire.enum) assert.deepEqual(literals(type), [...wire.enum].sort(), `${name}.${prop}`);
+      else assert.equal(literals(type), undefined, `${name}.${prop} names values its schema does not enumerate`);
+      // a primitive's type: an integer is a number in TypeScript
+      const kind = kindOf(type);
+      if (kind && wire.type) assert.equal(kind, wire.type === 'integer' ? 'number' : wire.type, `${name}.${prop}`);
     }
   });
 }

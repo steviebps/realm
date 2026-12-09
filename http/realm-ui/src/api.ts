@@ -80,8 +80,11 @@ export type RequestOptions<T> = {
   orElse?: Partial<Record<number, T>>;
 };
 
-/** What a request returned: the data in the response's envelope (undefined when it has none), and its ETag. */
-export type Reply<T> = { data: T; etag: string | null };
+/**
+ * What a request returned: the data in the response's envelope (undefined when it has none) or the fallback for its
+ * status, its ETag, and its status.
+ */
+export type Reply<T> = { data: T; etag: string | null; status: number };
 
 /**
  * Sends a request to realm's API. It returns the data the response carries, or the data `orElse` gives for its
@@ -104,14 +107,14 @@ export const request = async <T>(url: string, options: RequestOptions<T> = {}): 
   const etag = res.headers.get('ETag');
   if (!res.ok) {
     if (orElse && res.status in orElse) {
-      return { data: orElse[res.status] as T, etag };
+      return { data: orElse[res.status] as T, etag, status: res.status };
     }
     throw await errorFrom(res);
   }
   // a write's response may have no body, or a null one
   const text = res.status === 204 ? '' : await res.text();
   const envelope = text ? (JSON.parse(text) as { data?: T } | null) : null;
-  return { data: envelope?.data as T, etag };
+  return { data: envelope?.data as T, etag, status: res.status };
 };
 
 const apiURL = (route: string, path: string, query = '') =>
@@ -150,12 +153,14 @@ const readLineage = async (
 ): Promise<(Pick<LoadedChamber, 'lineage' | 'lineageError'> & { etag: string | null }) | null> => {
   let reply: Reply<Lineage | null | undefined>;
   try {
-    reply = await request<Lineage | null | undefined>(chamberURL(path, '?inherit=layers'), { orElse: { 404: null } });
+    reply = await request<Lineage | null | undefined>(chamberURL(path, '?inherit=layers'), {
+      orElse: { 404: undefined },
+    });
   } catch (err) {
     return { lineage: null, lineageError: err instanceof Error ? err : new Error(messageOf(err)), etag: null };
   }
-  const { data: lineage, etag } = reply;
-  if (lineage === null) {
+  const { data: lineage, etag, status } = reply;
+  if (status === 404) {
     return null;
   }
   // A server that predates ?inherit=layers answers with the inherited chamber instead.
@@ -201,9 +206,9 @@ export const getChamber = async (path: string): Promise<LoadedChamber> => {
     return loaded({ rules: here.rules ?? {} }, etag, lineage);
   }
   const own = await request<WireChamber | null | undefined>(chamberURL(path, '?inherit=false'), {
-    orElse: { 404: null },
+    orElse: { 404: undefined },
   });
-  if (own.data === null) {
+  if (own.status === 404) {
     return NOTHING;
   }
   return loaded(own.data, own.etag, lineage);
