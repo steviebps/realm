@@ -1020,7 +1020,7 @@ const realm = new ServerClient({
   token: process.env.REALM_TOKEN, // a read key for /prod/tenants/
   pathTemplate: '/prod/tenants/{tenantId}/{locationId}/',
 });
-await realm.start();
+await realm.start().catch(() => {}); // on failure, it retries; getters return fallbacks meanwhile
 realm.bool('new-checkout', { key: userId, attributes: { tenantId, locationId } }, false);
 ```
 

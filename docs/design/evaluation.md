@@ -106,7 +106,7 @@ const realm = new ServerClient({
   attributes: { environment: 'prod' }, // process-wide defaults
   version: '2.4.0',
 });
-await realm.start();
+await realm.start().catch(() => {}); // on failure, it retries; getters return fallbacks meanwhile
 realm.bool('new-checkout', { key: userId, attributes: { tenantId } }, false);
 
 // Browser: an evaluate key, one context at a time.
@@ -117,7 +117,7 @@ const flags = new BrowserClient({
   context: { key: userId, attributes: { tenantId } },
 });
 flags.subscribe(() => render());
-await flags.start();
+await flags.start().catch(() => {}); // likewise
 flags.bool('new-checkout', false);
 await flags.identify({ key: otherUserId }); // re-evaluates for a new context
 ```

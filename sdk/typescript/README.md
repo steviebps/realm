@@ -240,7 +240,7 @@ const realm = new ServerClient({
   token: process.env.REALM_TOKEN, // a read key for /prod/tenants/
   pathTemplate: '/prod/tenants/{tenantId}/{locationId}/',
 });
-await realm.start(); // reads and watches every chamber below /prod/tenants/
+await realm.start().catch(() => {}); // reads and watches every chamber below /prod/tenants/
 
 const context = { key: user.id, attributes: { tenantId: 't-42', locationId: 'loc-7' } };
 realm.bool('new-checkout', context, false); // evaluated against /prod/tenants/t-42/loc-7/
@@ -467,7 +467,7 @@ from the same values, then keeps them current.
    import { renderToString } from 'react-dom/server';
 
    const realm = new ServerClient({ address: 'https://realm.example.com', token: process.env.REALM_TOKEN, path: '/prod/web/' });
-   await realm.start(); // once, at startup
+   await realm.start().catch(() => {}); // once, at startup; on failure, it retries
 
    app.get('/{*splat}', (req, res) => {
      const initialState = realm.initialState({ key: req.user.id, attributes: { tenantId: req.user.tenantId } });
