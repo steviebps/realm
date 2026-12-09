@@ -44,6 +44,17 @@ func newLineageTree(overrides map[string]string, missing ...string) *mapStorage 
 	return &mapStorage{entries: entries}
 }
 
+// fillMissing gives c each flag of its parent from that c does not define:
+// the merge of referenceGet's walk, which knows nothing of seals (the trees
+// it is compared on seal nothing).
+func fillMissing(c, from *realm.Chamber) {
+	for key, f := range from.Rules {
+		if _, ok := c.Rules[key]; !ok {
+			c.Rules[key] = f
+		}
+	}
+}
+
 // referenceGet is the inherited read written as the walk Get used before it
 // was built on Lineage: top down from the root chamber, each ancestor
 // inheriting from the one above. The tests compare Get with it byte for byte.
@@ -79,10 +90,10 @@ func referenceGet(ctx context.Context, src Storage, logicalPath string) ([]byte,
 			if err := json.Unmarshal(entry.Value, curChamber); err != nil {
 				return nil, fmt.Errorf("could not parse parent chamber %s: %w", cur, err)
 			}
-			curChamber.InheritFrom(c) //nolint:staticcheck // the reference walk is the merge Get used before Lineage
+			fillMissing(curChamber, c)
 			c = curChamber
 		}
-		leaf.InheritFrom(c) //nolint:staticcheck // the reference walk is the merge Get used before Lineage
+		fillMissing(leaf, c)
 	}
 	buf := new(bytes.Buffer)
 	if err := utils.WriteInterfaceWith(buf, leaf, false); err != nil {

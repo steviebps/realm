@@ -34,8 +34,8 @@ Chamber                        // a namespace: map[flagKey] -> Flag   (json "rul
   clauses match the evaluation context and, if it has a rollout, the context
   buckets in. Operators: `in`, `notIn`, `startsWith`,
   `semverGte`, `semverLte`.
-- **`Chamber`** (`pkg/chamber.go`) — `map[string]*Flag` plus `InheritFrom`
-  (fill missing flags from a parent) and `OverwriteFrom` (PATCH merges).
+- **`Chamber`** (`pkg/chamber.go`) — `map[string]*Flag` plus `OverwriteFrom`
+  (PATCH merges); inheritance is `storage.Lineage.Merge`.
   **`ChamberEntry`** is the immutable read view the SDK evaluates against; it
   carries the process-wide attributes from `WithAttributes`/`WithVersion`.
 
