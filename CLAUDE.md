@@ -123,8 +123,9 @@ model.
   (`map[string]string`); falls back to process-wide attributes set with
   `WithAttributes` / `WithVersion`. Travels through the request context.
 - **Chamber** — a namespace: `map[flagKey]*Flag` (json `rules`), with
-  `InheritFrom` / `OverwriteFrom`. **ChamberEntry** is the immutable read view
-  the SDK evaluates against, carrying the process-wide attributes.
+  `OverwriteFrom` (PATCH merges; inheritance is `Lineage.Merge`).
+  **ChamberEntry** is the immutable read view the SDK evaluates against,
+  carrying the process-wide attributes.
 - **Realm** — the SDK client object (`NewRealm(WithHttpClient, WithPath |
   WithPathTemplate, WithVersion, WithAttributes, WithPollingInterval,
   WithStreaming, WithLogger)`; `Start`/`Stop`;

@@ -11,8 +11,7 @@ import (
 	"github.com/steviebps/realm/pkg/storage"
 )
 
-// deleteBackends are the storage types recursive delete is checked against;
-// they name listed children differently ("a", "a/", ".").
+// deleteBackends are the storage types recursive delete is checked against.
 var deleteBackends = map[string]func(t *testing.T) storage.Storage{
 	"bigcache": func(t *testing.T) storage.Storage {
 		s, err := storage.NewBigCacheStorage(map[string]string{})
@@ -98,14 +97,11 @@ func TestRecursiveDelete(t *testing.T) {
 			}
 
 			_, out = do(t, http.MethodGet, base+"?list=true", "", nil)
+			// listed alike on every storage
 			var names []string
 			_ = json.Unmarshal(out.Data, &names)
-			for i := range names {
-				names[i] = strings.TrimSuffix(names[i], "/")
-			}
-			slices.Sort(names)
-			if !slices.Equal(names, []string{"other", "testing2"}) {
-				t.Errorf("root listing = %v, want [other testing2]", names)
+			if !slices.Equal(names, []string{"other/", "testing2/"}) {
+				t.Errorf("root listing = %v, want [other/ testing2/]", names)
 			}
 
 			// each deleted chamber records the deletion in its own history

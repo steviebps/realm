@@ -229,11 +229,52 @@ func wrapWithTimeout(h http.Handler, t time.Duration) http.Handler {
 	})
 }
 
-// isWatchRequest reports whether r asks to stream changes (?watch=true) on a
-// route that streams. Such requests are exempt from the request timeout.
+// isWatchRequest reports whether r asks to stream changes (?watch=true) with
+// a request that streams: a chamber read (GET, not a list) or an evaluation
+// (POST). Such requests are exempt from the request timeout, so any other
+// request carrying watch=true is not one.
 func isWatchRequest(r *http.Request) bool {
-	return r.URL.Query().Get("watch") == "true" &&
-		(strings.HasPrefix(r.URL.Path, "/v1/chambers/") || strings.HasPrefix(r.URL.Path, evaluatePrefix))
+	if r.URL.Query().Get("watch") != "true" {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/v1/chambers/"):
+		return r.Method == http.MethodGet && !isListQuery(r)
+	case strings.HasPrefix(r.URL.Path, evaluatePrefix):
+		return r.Method == http.MethodPost
+	}
+	return false
+}
+
+// isListQuery reports whether a GET of a chamber asks for the names below it
+// (?list=true, or any value strconv.ParseBool reads as true).
+func isListQuery(r *http.Request) bool {
+	list, _ := strconv.ParseBool(r.URL.Query().Get("list"))
+	return list
+}
+
+// checkReadQuery refuses the query combinations a chamber GET cannot serve:
+// an inherit value other than true, false, or layers, and a stream (watch)
+// of the chamber as stored or of a list. Subtree combinations are refused
+// by subtreeQuery, and inherit=layers with watch by serveLayers.
+func checkReadQuery(r *http.Request, list bool) error {
+	q := r.URL.Query()
+	inherit := q.Get("inherit")
+	switch inherit {
+	case "", "true", "false", "layers":
+	default:
+		return fmt.Errorf("query parameter \"inherit\" must be true, false, or layers")
+	}
+	if q.Get("watch") != "true" {
+		return nil
+	}
+	if list {
+		return errors.New("list=true cannot be combined with watch=true")
+	}
+	if inherit == "false" {
+		return errors.New("inherit=false cannot be combined with watch=true")
+	}
+	return nil
 }
 
 func wrapCommonHandler(next http.Handler) http.Handler {
@@ -361,6 +402,10 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 		case GetOperation, ListOperation:
 			if !p.CanRead(req.Path) {
 				forbidden(w, r, fmt.Sprintf("not allowed to read %s", req.Path))
+				return
+			}
+			if err := checkReadQuery(r, req.Operation == ListOperation); err != nil {
+				fail(http.StatusBadRequest, err)
 				return
 			}
 		default:
@@ -497,6 +542,11 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 				// hide realm's metadata from the root listing
 				names = slices.DeleteFunc(names, isReservedName)
 			}
+			// the same on every storage: sorted, and empty rather than null
+			if names == nil {
+				names = []string{}
+			}
+			slices.Sort(names)
 			handleOkJSON(ctx, w, names)
 			return
 

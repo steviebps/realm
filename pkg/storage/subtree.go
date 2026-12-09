@@ -109,8 +109,8 @@ func listTree(ctx context.Context, s Storage, root string, limit int) ([]string,
 			return nil, err
 		}
 		for _, name := range names {
-			// backends name a child "a" or "a/", and list a chamber's own
-			// entry as "."
+			// backends name a child "a/" (a Storage of another package may
+			// name it "a"), and list a chamber's own entry as "."
 			name = strings.TrimSuffix(name, "/")
 			if name == "" || name == "." {
 				continue

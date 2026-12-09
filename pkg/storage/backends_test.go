@@ -94,25 +94,33 @@ func TestDeleteRemovesEntry(t *testing.T) {
 
 func TestListImmediateChildren(t *testing.T) {
 	ctx := context.Background()
-	// these backends share the "." / "child/" listing format
-	all := backends(t)
-	for _, name := range []string{"file", "bigcache", "postgres", "etcd", "gcs", "s3"} {
-		s, ok := all[name]
-		if !ok {
-			continue
-		}
+	// every backend lists the entry at the prefix as "." and each child as
+	// "name/", sorted
+	for name, s := range backends(t) {
 		t.Run(name, func(t *testing.T) {
-			for _, key := range []string{"/", "/a/", "/a/b/", "/a/b/c/", "/a/d/", "/x/"} {
+			// /y/ holds no chamber of its own, only one below it
+			for _, key := range []string{"/", "/a/", "/a/b/", "/a/b/c/", "/a/d/", "/x/", "/y/z/"} {
 				if err := s.Put(ctx, StorageEntry{Key: key, Value: []byte(`{}`)}); err != nil {
 					t.Fatalf("put %s: %v", key, err)
 				}
 			}
-			got, err := s.List(ctx, "/a/")
-			if err != nil {
-				t.Fatalf("list: %v", err)
-			}
-			if want := []string{".", "b/", "d/"}; !slices.Equal(got, want) {
-				t.Errorf("List(/a/) = %v, want %v", got, want)
+			for _, tt := range []struct {
+				prefix string
+				want   []string
+			}{
+				{"/", []string{".", "a/", "x/", "y/"}},
+				{"/a/", []string{".", "b/", "d/"}},
+				{"/a/b/", []string{".", "c/"}},
+				{"/y/", []string{"z/"}},
+				{"/a/b/c/", []string{"."}},
+			} {
+				got, err := s.List(ctx, tt.prefix)
+				if err != nil {
+					t.Fatalf("List(%s): %v", tt.prefix, err)
+				}
+				if !slices.Equal(got, tt.want) {
+					t.Errorf("List(%s) = %v, want %v", tt.prefix, got, tt.want)
+				}
 			}
 		})
 	}

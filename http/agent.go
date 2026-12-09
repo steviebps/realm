@@ -2,7 +2,6 @@ package http
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -43,12 +42,8 @@ func buildAgentRequest(req *http.Request) *AgentRequest {
 	switch req.Method {
 	case http.MethodGet:
 		op = GetOperation
-		listStr := req.URL.Query().Get("list")
-		if listStr != "" {
-			list, _ := strconv.ParseBool(listStr)
-			if list {
-				op = ListOperation
-			}
+		if isListQuery(req) {
+			op = ListOperation
 		}
 	case http.MethodPost:
 		op = PutOperation
