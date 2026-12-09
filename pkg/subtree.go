@@ -333,24 +333,15 @@ func (s chamberStream) event(ctx context.Context, name, id string, data []byte) 
 }
 
 // subtreeStream is the stream of the subtree at the Realm's template root.
-// Until the stream's first synced event, it stages the snapshot the server
-// is sending, which then replaces the Realm's; after that, it applies each
-// change as it arrives.
+// It decodes each event, and applies to the snapshot's views what its
+// subtreeSync makes of it.
 type subtreeStream struct {
 	snap *subtreeSnapshot
-	// staged holds the views received before the first synced event, and is
-	// nil after it.
-	staged map[string]*ChamberEntry
-	// sent holds the paths the server sent since the last synced event, so
-	// the next one can drop the paths it did not.
-	sent map[string]struct{}
-	// unread reports an event since the last synced event whose path could
-	// not be read: then the stream is not known to have sent every path.
-	unread bool
+	sync *subtreeSync
 }
 
 func newSubtreeStream(snap *subtreeSnapshot) *subtreeStream {
-	return &subtreeStream{snap: snap, staged: make(map[string]*ChamberEntry), sent: make(map[string]struct{})}
+	return &subtreeStream{snap: snap, sync: newSubtreeSync()}
 }
 
 func (s *subtreeStream) open(ctx context.Context) (*http.Response, error) {
@@ -373,7 +364,7 @@ func (s *subtreeStream) event(ctx context.Context, name, id string, data []byte)
 	case "deleted":
 		return false, s.deleted(ctx, data)
 	case "synced":
-		s.sync(data)
+		s.synced(data)
 		return true, nil
 	}
 	// Events with other names, which newer servers may send, are skipped.
@@ -386,97 +377,152 @@ func (s *subtreeStream) chamber(ctx context.Context, id string, data []byte) err
 	rlm := s.snap.rlm
 	var e subtreeEntry
 	if err := json.Unmarshal(data, &e); err != nil {
-		s.unread = true
+		s.sync.missed()
 		rlm.badEvent(ctx, "", err)
 		return nil
 	}
 	v, err := e.decode()
 	if err != nil {
-		s.unread = true
+		s.sync.missed()
 		return fmt.Errorf("subtree stream: %w", err)
 	}
 	if id != "" {
 		v.revision = parseRevision(id)
 	}
-	s.sent[v.path] = struct{}{}
 	if v.chamber == nil {
+		s.sync.unbuilt(v.path)
 		rlm.badEvent(ctx, v.path, errors.New(v.err))
 		return nil
 	}
 	_, _ = rlm.badEvents.ok()
 	view := rlm.newView(v.path, v.chamber, v.revision)
 	rlm.noteUnsupported(ctx, v)
-	if s.staged != nil {
-		s.staged[v.path] = view
-		return nil
+	if s.sync.sent(v.path, view) {
+		s.snap.views.edit(func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
+			if views == nil {
+				views = make(map[string]*ChamberEntry)
+			}
+			views[v.path] = view
+			return views, true
+		})
 	}
-	rlm.mu.Lock()
-	if s.snap.views == nil {
-		s.snap.views = make(map[string]*ChamberEntry)
-	}
-	s.snap.views[v.path] = view
-	rlm.changed()
-	rlm.mu.Unlock()
 	return nil
 }
 
 // deleted applies a deleted event.
 func (s *subtreeStream) deleted(ctx context.Context, data []byte) error {
-	rlm := s.snap.rlm
 	var e subtreeEntry
 	if err := json.Unmarshal(data, &e); err != nil {
-		s.unread = true
-		rlm.badEvent(ctx, "", err)
+		s.sync.missed()
+		s.snap.rlm.badEvent(ctx, "", err)
 		return nil
 	}
 	if e.Path == "" {
-		s.unread = true
+		s.sync.missed()
 		return fmt.Errorf(`subtree stream: %w: a deleted event has no "path"`, errNotSubtree)
 	}
 	path := utils.CanonicalPath(e.Path)
-	delete(s.sent, path)
-	if s.staged != nil {
-		delete(s.staged, path)
-		return nil
+	if s.sync.deleted(path) {
+		s.snap.views.edit(func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
+			if _, ok := views[path]; !ok {
+				return views, false
+			}
+			delete(views, path)
+			return views, true
+		})
 	}
-	rlm.mu.Lock()
-	if _, ok := s.snap.views[path]; ok {
-		delete(s.snap.views, path)
-		rlm.changed()
-	}
-	rlm.mu.Unlock()
 	return nil
 }
 
-// sync handles a synced event, which ends a snapshot of the subtree: the
-// first replaces the Realm's snapshot with the staged one, and every one
-// drops the paths the server did not send since the last.
-//
-// It drops them only when the stream is known to have sent every path: no
-// event's path went unread, and it sent at least the event's "chambers"
-// (which counts views the server could not build too). Otherwise it cannot
-// tell a deleted chamber from one it missed, so it keeps the views of the
-// paths not sent: dropping a view it cannot rebuild would serve its
-// parent's instead. The TypeScript SDK follows the same rule
-// (sdk/conformance/stream.json).
-func (s *subtreeStream) sync(data []byte) {
+// synced applies a synced event (see subtreeSync.synced).
+func (s *subtreeStream) synced(data []byte) {
 	var body struct {
 		Chambers *int `json:"chambers"`
 	}
-	counted := json.Unmarshal(data, &body) == nil && body.Chambers != nil
-	complete := !s.unread && (!counted || len(s.sent) >= *body.Chambers)
-	sent := s.sent
-	s.sent = make(map[string]struct{}, len(sent))
+	if json.Unmarshal(data, &body) != nil {
+		body.Chambers = nil
+	}
+	s.snap.views.edit(func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
+		return s.sync.synced(body.Chambers, views)
+	})
+}
+
+// subtreeSync is what one subtree stream has sent, and what each event makes
+// of the views held (sdk/conformance/stream.json, which the TypeScript SDK
+// follows too). Until the stream's first synced event it stages the views
+// the stream sends, which then replace those held; after it, each view and
+// deletion applies as it arrives, and each synced event drops the paths the
+// stream did not send since the last. It holds no lock and does no I/O: the
+// caller applies what it returns to the views (see viewSet.edit).
+type subtreeSync struct {
+	// staged holds the views sent before the first synced event, and is nil
+	// after it.
+	staged map[string]*ChamberEntry
+	// sentPaths holds the paths sent since the last synced event, built or
+	// not.
+	sentPaths map[string]struct{}
+	// unread reports an event since the last synced event whose path could
+	// not be read: then the stream is not known to have sent every path.
+	unread bool
+}
+
+func newSubtreeSync() *subtreeSync {
+	return &subtreeSync{staged: make(map[string]*ChamberEntry), sentPaths: make(map[string]struct{})}
+}
+
+// sent records the view sent for path, and reports whether it applies to
+// the views held now: false while it is staged.
+func (s *subtreeSync) sent(path string, view *ChamberEntry) bool {
+	s.sentPaths[path] = struct{}{}
+	if s.staged != nil {
+		s.staged[path] = view
+		return false
+	}
+	return true
+}
+
+// unbuilt records a path sent whose view the server could not build: the
+// view held for it stays.
+func (s *subtreeSync) unbuilt(path string) {
+	s.sentPaths[path] = struct{}{}
+}
+
+// missed records an event whose path could not be read.
+func (s *subtreeSync) missed() {
+	s.unread = true
+}
+
+// deleted records the deletion of path, and reports whether it applies to
+// the views held now: false while views are staged.
+func (s *subtreeSync) deleted(path string) bool {
+	delete(s.sentPaths, path)
+	if s.staged != nil {
+		delete(s.staged, path)
+		return false
+	}
+	return true
+}
+
+// synced ends a snapshot of the subtree, whose synced event counts chambers
+// (nil when it does not say): it returns the views to hold in place of held,
+// and whether they changed. It may change held in place. The first replaces
+// held with the staged views; every one drops the paths not sent since the
+// last.
+//
+// It drops them only when the stream is known to have sent every path: no
+// event's path went unread, and it sent at least chambers paths (which
+// counts views the server could not build too). Otherwise it cannot tell a
+// deleted chamber from one it missed, so it keeps the views of the paths not
+// sent: dropping a view it cannot rebuild would serve its parent's instead.
+func (s *subtreeSync) synced(chambers *int, held map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
+	complete := !s.unread && (chambers == nil || len(s.sentPaths) >= *chambers)
+	sent := s.sentPaths
+	s.sentPaths = make(map[string]struct{}, len(sent))
 	s.unread = false
 
-	snap := s.snap
-	rlm := snap.rlm
-	rlm.mu.Lock()
-	defer rlm.mu.Unlock()
-	if s.staged != nil {
-		staged := s.staged
+	if staged := s.staged; staged != nil {
 		s.staged = nil
-		for path, view := range snap.views {
+		for path, view := range held {
 			if _, ok := staged[path]; ok {
 				continue
 			}
@@ -485,21 +531,17 @@ func (s *subtreeStream) sync(data []byte) {
 				staged[path] = view
 			}
 		}
-		snap.views = staged
-		rlm.changed()
-		return
+		return staged, true
 	}
 	if !complete {
-		return
+		return held, false
 	}
-	n := len(snap.views)
-	maps.DeleteFunc(snap.views, func(path string, _ *ChamberEntry) bool {
+	n := len(held)
+	maps.DeleteFunc(held, func(path string, _ *ChamberEntry) bool {
 		_, ok := sent[path]
 		return !ok
 	})
-	if len(snap.views) != n {
-		rlm.changed()
-	}
+	return held, len(held) != n
 }
 
 // badEvent logs, rate-limited, a streamed view that was skipped.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"strconv"
 	"testing"
@@ -33,6 +34,18 @@ func subtreeOf(rlm *Realm) *subtreeSnapshot {
 	return rlm.snap.(*subtreeSnapshot)
 }
 
+// holdViews replaces the views rlm holds with views.
+func holdViews(rlm *Realm, views map[string]*ChamberEntry) {
+	rlm.views.edit(func(map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) { return views, true })
+}
+
+// heldViews returns a copy of the views rlm holds.
+func heldViews(rlm *Realm) map[string]*ChamberEntry {
+	rlm.views.mu.RLock()
+	defer rlm.views.mu.RUnlock()
+	return maps.Clone(rlm.views.views)
+}
+
 // templateRealm returns a Realm for template that never refreshes, holding a
 // view (with the flag "msg" set to its path) of each of paths.
 func templateRealm(t testing.TB, template string, paths []string, options ...RealmOption) *Realm {
@@ -55,7 +68,7 @@ func templateRealm(t testing.TB, template string, paths []string, options ...Rea
 			}}
 			views[p] = rlm.newView(p, c, uint64(100+i))
 		}
-		subtreeOf(rlm).views = views
+		holdViews(rlm, views)
 	}
 	return rlm
 }
@@ -200,9 +213,10 @@ func TestSubtreeContexts(t *testing.T) {
 	t.Run("a pinned view outlives the snapshot", func(t *testing.T) {
 		pinned := rlm.NewContextWithEvaluation(bg, loc)
 		unpinned := context.WithValue(bg, EvaluationContextKey, loc)
-		rlm.mu.Lock()
-		delete(subtreeOf(rlm).views, "/prod/tenants/t-1/loc-1/")
-		rlm.mu.Unlock()
+		rlm.views.edit(func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
+			delete(views, "/prod/tenants/t-1/loc-1/")
+			return views, true
+		})
 		if got := rlm.ChamberPath(pinned); got != "/prod/tenants/t-1/loc-1/" {
 			t.Errorf("pinned: ChamberPath = %q", got)
 		}
@@ -224,9 +238,7 @@ func TestSubtreeContexts(t *testing.T) {
 			t.Errorf("err = %v, want ErrChamberEmpty", err)
 		}
 		// the context pinned nothing, so it resolves once views arrive
-		empty.mu.Lock()
-		subtreeOf(empty).views = map[string]*ChamberEntry{"/prod/tenants/t-1/": empty.newView("/prod/tenants/t-1/", &Chamber{Rules: map[string]*Flag{}}, 0)}
-		empty.mu.Unlock()
+		holdViews(empty, map[string]*ChamberEntry{"/prod/tenants/t-1/": empty.newView("/prod/tenants/t-1/", &Chamber{Rules: map[string]*Flag{}}, 0)})
 		if got := empty.ChamberPath(ctx); got != "/prod/tenants/t-1/" {
 			t.Errorf("after a load: ChamberPath = %q", got)
 		}
@@ -360,11 +372,14 @@ func BenchmarkRealmSubtreeResolve(b *testing.B) {
 	rlm, ec := benchmarkRealm(b)
 	ec = ec.withDefaults(rlm.attributes)
 
+	// resolve alone, without the lock flag reads take around it
+	// (BenchmarkRealmSubtreeUnpinned measures both)
+	views, tmpl := heldViews(rlm), subtreeOf(rlm).template
 	b.ReportAllocs()
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			if snap := subtreeOf(rlm); snap.template.resolve(snap.views, ec) == nil {
+			if tmpl.resolve(views, ec) == nil {
 				b.Error("no view")
 			}
 		}

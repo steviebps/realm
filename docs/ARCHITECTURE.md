@@ -400,7 +400,10 @@ change announced before it asked, so it never receives a view read before the
 change that woke it. Shared reads are detached from the stream that started
 them and bounded by the request timeout; failures are not shared (the next
 caller reads again), and the cache is dropped 30 seconds after the latest
-change (`sharedViewsTTL`). The Go SDK's `subtreeStream` (`pkg/subtree.go`)
+change (`sharedViewsTTL`). The Go SDK's subtree stream (`pkg/subtree.go`)
+decides what each event does in `subtreeSync`, which holds no lock and does
+no I/O, and applies it to the views flag reads use (`viewSet`,
+`pkg/snapshot.go`, which owns their lock and version). It
 stages the snapshot until the first `synced` and then swaps it in whole;
 after every `synced`, it drops the paths that stream did not send, which is
 how it learns of deletions made while it was disconnected. A view sent with

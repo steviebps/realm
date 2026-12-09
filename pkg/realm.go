@@ -27,19 +27,16 @@ type Realm struct {
 	lifecycle sync.Mutex
 	// running is the background refresh, from Start until Stop.
 	running *refreshRun
-	// mu guards the snapshot's state and the fields that describe it.
-	mu sync.RWMutex
 	// snap is what flag reads evaluate against: the chamber at a path, or
 	// the subtree a path template picks from.
 	snap snapshot
+	// views are snap's views, which count its changes.
+	views *viewSet
+	// mu guards unsupportedSeen and failure.
+	mu sync.Mutex
 	// unsupportedSeen holds the flags this SDK cannot fully evaluate, as
 	// logged (once each).
 	unsupportedSeen map[string]struct{}
-	// version counts the snapshot's changes, so that a chamber fetched
-	// while a newer one arrived (from the stream, say) never replaces it.
-	version uint64
-	// refreshed is when the snapshot last changed.
-	refreshed time.Time
 	// failure is why the latest load or stream attempt failed, unless one
 	// has succeeded since; a repeated Start reports it.
 	failure error
@@ -277,11 +274,12 @@ func NewRealm(options ...RealmOption) (*Realm, error) {
 		semver:          semverCache{raw: v, canonical: canonicalSemver(v)},
 		pollingInterval: cfg.pollingInterval,
 		streaming:       !cfg.polling,
+		views:           &viewSet{},
 	}
 	if template != nil {
-		rlm.snap = &subtreeSnapshot{rlm: rlm, template: template}
+		rlm.snap = &subtreeSnapshot{rlm: rlm, template: template, views: rlm.views}
 	} else {
-		rlm.snap = &chamberSnapshot{rlm: rlm, path: utils.CanonicalPath(cfg.path)}
+		rlm.snap = &chamberSnapshot{rlm: rlm, path: utils.CanonicalPath(cfg.path), views: rlm.views}
 	}
 	return rlm, nil
 }
@@ -342,8 +340,8 @@ func (rlm *Realm) Start() error {
 		if rlm.hasSnapshot() {
 			return nil
 		}
-		rlm.mu.RLock()
-		defer rlm.mu.RUnlock()
+		rlm.mu.Lock()
+		defer rlm.mu.Unlock()
 		if rlm.failure != nil {
 			return rlm.failure
 		}
@@ -394,40 +392,31 @@ func (rlm *Realm) noteFailure(err error) {
 	rlm.mu.Unlock()
 }
 
-// snapshotVersion returns the version of the snapshot, for setChamberIf.
+// snapshotVersion returns the version of the snapshot, for snapshot.fetch
+// and streamHandler.answered.
 func (rlm *Realm) snapshotVersion() uint64 {
-	rlm.mu.RLock()
-	defer rlm.mu.RUnlock()
-	return rlm.version
+	return rlm.views.currentVersion()
 }
 
 // refreshedAt returns when the snapshot last changed, or the zero time if it
 // never did.
 func (rlm *Realm) refreshedAt() time.Time {
-	rlm.mu.RLock()
-	defer rlm.mu.RUnlock()
-	return rlm.refreshed
+	return rlm.views.refreshedAt()
 }
 
 // hasSnapshot reports whether a load (or a stream) has delivered the
 // chamber, or the subtree.
 func (rlm *Realm) hasSnapshot() bool {
-	rlm.mu.RLock()
-	defer rlm.mu.RUnlock()
 	return rlm.snap.loaded()
 }
 
 // pick returns the view flag reads with ec use (see snapshot.pick).
 func (rlm *Realm) pick(ec EvaluationContext) *ChamberEntry {
-	rlm.mu.RLock()
-	defer rlm.mu.RUnlock()
 	return rlm.snap.pick(ec)
 }
 
 // pinned returns the view NewContext pins (see snapshot.pinned).
 func (rlm *Realm) pinned() *ChamberEntry {
-	rlm.mu.RLock()
-	defer rlm.mu.RUnlock()
 	return rlm.snap.pinned()
 }
 
