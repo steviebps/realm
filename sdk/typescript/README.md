@@ -467,7 +467,7 @@ from the same values, then keeps them current.
    import { renderToString } from 'react-dom/server';
 
    const realm = new ServerClient({ address: 'https://realm.example.com', token: process.env.REALM_TOKEN, path: '/prod/web/' });
-   await realm.start().catch(() => {}); // once, at startup; on failure, it retries
+   await realm.start().catch(() => {}); // once, at startup
 
    app.get('/{*splat}', (req, res) => {
      const initialState = realm.initialState({ key: req.user.id, attributes: { tenantId: req.user.tenantId } });

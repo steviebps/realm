@@ -117,7 +117,7 @@ const flags = new BrowserClient({
   context: { key: userId, attributes: { tenantId } },
 });
 flags.subscribe(() => render());
-await flags.start().catch(() => {}); // likewise
+await flags.start().catch(() => {});
 flags.bool('new-checkout', false);
 await flags.identify({ key: otherUserId }); // re-evaluates for a new context
 ```

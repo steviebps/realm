@@ -828,8 +828,8 @@ second):
 rlm, err := realm.NewRealm(
 	realm.WithHttpClient(c),
 	realm.WithPath("/prod/checkout/"),
-	realm.WithStreaming(false),               // poll instead of streaming
-	realm.WithPollingInterval(5*time.Minute), // every 5 minutes, not 15
+	realm.WithStreaming(false),
+	realm.WithPollingInterval(5*time.Minute),
 )
 ```
 

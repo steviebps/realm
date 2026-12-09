@@ -7,7 +7,7 @@
 //	realm client put /prod/checkout/ -f examples/go/chambers.json --address http://localhost:8080
 //	go run ./examples/go
 //
-// It listens on the port the "port" flag gives its version (3001), and serves
+// It listens on the port the "port" flag gives its version, and serves
 // the "message" flag at / and the "custom" flag at /custom.
 package main
 
