@@ -181,7 +181,12 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   `CanRead` on the root only. The wire format is in
   [design/subtree.md](design/subtree.md).
 - **Reads** — chamber reads, evaluations, and their streams go through one
-  module, `chamberReader` (`http/read.go`). Reading a chamber needs `CanRead`
+  module, `chamberReader` (`http/read.go`). A GET of a chamber is parsed
+  once into a `readQuery` (`parseReadQuery`, `http/readquery.go`: the path, a
+  mode — inherited, stored, layers, list, or subtree — and whether it
+  streams), which refuses the combinations no route serves; `Read` serves
+  every mode that does not stream, returning the data, ETag, and revision,
+  or an error `readStatus` maps to a status. Reading a chamber needs `CanRead`
   on its path only: its inherited view includes flags from parents the caller
   may not read, as a key scoped to one chamber must receive what it inherits
   (`?inherit=layers`, which shows the parents themselves, needs `CanRead` on

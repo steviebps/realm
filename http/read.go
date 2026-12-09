@@ -3,23 +3,28 @@ package http
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/steviebps/realm/auth"
+	"github.com/steviebps/realm/helper/logging"
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/utils"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
 
-// chamberReader is the one place chambers are read for requests: a chamber's
-// inherited view or the chamber as stored, its evaluation for a context, and
+// chamberReader is the one place chambers are read for requests: what a GET
+// of a chamber asks for (Read), a chamber's evaluation for a context, and
 // what watch streams of either are sent. It decides two things every read
 // route shares:
 //
@@ -51,14 +56,123 @@ func newChamberReader(chambers *storage.Chambers, brk *broker, timeout time.Dura
 	return &chamberReader{chambers: chambers, views: newSharedViews(chambers, brk, timeout)}
 }
 
-// Chamber reads the chamber at path: its inherited view, or the chamber as
-// stored when own is set. It returns a NotFoundError when no chamber is
-// stored at path.
-func (cr *chamberReader) Chamber(ctx context.Context, path string, own bool) (*storage.StorageEntry, error) {
-	if own {
-		return cr.chambers.Store().Get(ctx, path)
+// readResult is what Read read: the response's data, and its headers.
+type readResult struct {
+	// Data is the response's data: a chamber, a lineage (Layers), or names.
+	Data json.RawMessage
+	// ETag is the ETag of the chamber as stored, which writes are checked
+	// against: set when q read it (inherit=false) or its lineage
+	// (inherit=layers), and empty otherwise. The inherited view carries none,
+	// as writes are not checked against it.
+	ETag string
+	// Revision is the storage revision of what was read (see
+	// storage.Lineage.Revision): of the inherited view, or of the chamber as
+	// stored; 0 when the storage does not track revisions, and for lineages
+	// and lists.
+	Revision uint64
+}
+
+// forbiddenError refuses a read the principal may not make.
+type forbiddenError struct{ msg string }
+
+func (e *forbiddenError) Error() string { return e.msg }
+
+// Read reads what q asks for on behalf of p: the inherited view, the
+// chamber as stored, its lineage, or the names below it. Streams and
+// subtrees are served by streamChamber and subtrees, which write as they
+// read.
+//
+// It refuses with a forbiddenError a principal who may not read q.Path, or
+// for a lineage, every parent chamber in it. It returns a NotFoundError when
+// no chamber is stored at q.Path (lists are never refused for it), and a
+// ChamberError, which p may not be told unless p may read it (see
+// readStatus), when the view cannot be built. readStatus gives each error's
+// status.
+func (cr *chamberReader) Read(ctx context.Context, p *auth.Principal, q readQuery) (res readResult, err error) {
+	if q.Mode == readLayers {
+		// as layers reads have always been marked on the request's span
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("realm.server.inherit", "layers"))
 	}
-	return cr.chambers.View(ctx, path)
+	ctx, span := otel.Tracer("github.com/steviebps/realm").Start(ctx, "chamberReader Read", trace.WithAttributes(
+		attribute.String("realm.server.path", q.Path), attribute.String("realm.server.read", q.Mode.String())))
+	defer func() {
+		if err != nil {
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}()
+	if !p.CanRead(q.Path) {
+		return readResult{}, &forbiddenError{fmt.Sprintf("not allowed to read %s", q.Path)}
+	}
+	switch q.Mode {
+	case readInherited:
+		entry, err := cr.chambers.View(ctx, q.Path)
+		if err != nil {
+			return readResult{}, err
+		}
+		return readResult{Data: entry.Value, Revision: entry.Version}, nil
+	case readStored:
+		entry, err := cr.chambers.Store().Get(ctx, q.Path)
+		if err != nil {
+			return readResult{}, err
+		}
+		return readResult{Data: entry.Value, ETag: etagOf(entry.Value), Revision: entry.Version}, nil
+	case readLayers:
+		return cr.layers(ctx, p, q.Path)
+	case readList:
+		return cr.list(ctx, q.Path)
+	}
+	return readResult{}, fmt.Errorf("a %s read is not served by Read", q.Mode)
+}
+
+// layers reads the lineage of the chamber at path (see layersView), once p
+// is known to read path.
+func (cr *chamberReader) layers(ctx context.Context, p *auth.Principal, path string) (readResult, error) {
+	lin, err := cr.chambers.Lineage(ctx, path)
+	if err != nil {
+		return readResult{}, err
+	}
+	for _, l := range lin.Layers[1:] {
+		if !p.CanRead(l.Path) {
+			return readResult{}, &forbiddenError{fmt.Sprintf("not allowed to read the parent chambers of %s", path)}
+		}
+	}
+	resp := layersView(lin)
+	if resp.Error != "" {
+		logging.Ctx(ctx).WarnCtx(ctx).Str("path", path).Str("error", resp.Error).Msg("the inherited view cannot be built")
+	}
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return readResult{}, err
+	}
+	res := readResult{Data: data}
+	// the ETag of the chamber as stored, from the same read as its layers,
+	// so an editor can save against exactly what it shows
+	if raw := lin.Layers[0].Raw; raw != nil {
+		res.ETag = etagOf(raw)
+	}
+	return res, nil
+}
+
+// list reads the names below path: sorted, never null, and at the root
+// without realm's metadata.
+func (cr *chamberReader) list(ctx context.Context, path string) (readResult, error) {
+	names, err := cr.chambers.Store().List(ctx, path)
+	if err != nil {
+		return readResult{}, err
+	}
+	if path == "/" {
+		names = slices.DeleteFunc(names, isReservedName)
+	}
+	if names == nil {
+		names = []string{}
+	}
+	slices.Sort(names)
+	data, err := json.Marshal(names)
+	if err != nil {
+		return readResult{}, err
+	}
+	return readResult{Data: data}, nil
 }
 
 // evaluation is every flag of a chamber resolved for one context.
@@ -161,7 +275,10 @@ func visibleError(p *auth.Principal, err error) string {
 func readStatus(p *auth.Principal, err error) (status int, shown bool) {
 	var nf *storage.NotFoundError
 	var ce *storage.ChamberError
+	var fe *forbiddenError
 	switch {
+	case errors.As(err, &fe):
+		return http.StatusForbidden, true
 	case errors.As(err, &nf), errors.Is(err, os.ErrNotExist):
 		return http.StatusNotFound, true
 	case errors.Is(err, storage.ErrInvalidPath):
