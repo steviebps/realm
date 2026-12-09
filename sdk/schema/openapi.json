@@ -1207,6 +1207,9 @@
           "408": {
             "$ref": "#/components/responses/Timeout"
           },
+          "409": {
+            "$ref": "#/components/responses/KeysConflict"
+          },
           "413": {
             "$ref": "#/components/responses/TooLarge"
           },
@@ -1245,11 +1248,14 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "500": {
-            "$ref": "#/components/responses/ServerError"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/KeysConflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
           }
         }
       }
@@ -2321,6 +2327,16 @@
       },
       "CatalogConflict": {
         "description": "The catalog kept changing under the write; try again.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "KeysConflict": {
+        "description": "The keys kept changing under the write; try again.",
         "content": {
           "application/json": {
             "schema": {

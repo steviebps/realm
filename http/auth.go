@@ -52,7 +52,8 @@ func withPrincipal(authn *auth.Authenticator, h http.Handler) http.Handler {
 			respondErr(ctx, w, withStatus(http.StatusForbidden, err))
 			return
 		case err != nil:
-			respondErr(ctx, w, err)
+			// any other failure to check credentials is the server's
+			respondErr(ctx, w, withStatus(http.StatusInternalServerError, err))
 			return
 		}
 		if p == nil {

@@ -217,10 +217,11 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 - **Errors map to statuses in one table.** `errorStatus` (`http/errors.go`)
   gives each error its status, and `errorMessage` what the caller may be told
   (never a server error's cause, nor why a chamber the caller may not read
-  cannot be parsed). Give an error that the table cannot tell apart its
-  status where it is made (`withStatus`, `forbiddenf`, `bodyError`), or add a
-  case to the table; never pick a status in a handler. Chamber routes take
-  their path through `chamberPath`, which refuses reserved and invalid paths.
+  cannot be parsed). An error a handler or module makes may carry its status
+  (`withStatus`, `forbiddenf`, `bodyError`); an error it receives is answered
+  with `respondErr` as is, never mapped to a status by hand (add a case to
+  the table instead). Chamber routes take their path through `chamberPath`,
+  which refuses reserved and invalid paths.
 - **Wrap meaningful work in an OTel span:** `ctx, span := tracer.Start(ctx, "…")`.
 - **SDK config uses functional options** (`WithX(...) RealmOption`). Extend that
   pattern rather than adding constructor parameters.
