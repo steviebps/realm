@@ -474,21 +474,3 @@ func (s *subtreeStream) affected() []string {
 		}
 	})
 }
-
-// subtreeQuery reports whether r asks for a subtree (?subtree=true),
-// refusing combinations a subtree cannot serve with fail.
-func subtreeQuery(r *http.Request, fail func(int, error)) (subtree, ok bool) {
-	subtree, err := queryBool(r, "subtree")
-	if err != nil {
-		fail(http.StatusBadRequest, err)
-		return false, false
-	}
-	if !subtree {
-		return false, true
-	}
-	if inherit := r.URL.Query().Get("inherit"); inherit == "false" || inherit == "layers" {
-		fail(http.StatusBadRequest, fmt.Errorf("subtree=true cannot be combined with inherit=%s", inherit))
-		return false, false
-	}
-	return true, true
-}

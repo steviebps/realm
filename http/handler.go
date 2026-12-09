@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -233,7 +232,8 @@ func wrapWithTimeout(h http.Handler, t time.Duration) http.Handler {
 }
 
 // isWatchRequest reports whether r asks to stream changes (?watch=true) with
-// a request that streams: a chamber read (GET, not a list) or an evaluation
+// a request that streams: a chamber read that parseReadQuery takes as a
+// stream (a GET of the inherited view or a subtree), or an evaluation
 // (POST). Such requests are exempt from the request timeout, so any other
 // request carrying watch=true is not one.
 func isWatchRequest(r *http.Request) bool {
@@ -242,42 +242,15 @@ func isWatchRequest(r *http.Request) bool {
 	}
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/v1/chambers/"):
-		return r.Method == http.MethodGet && !isListQuery(r)
+		if r.Method != http.MethodGet {
+			return false
+		}
+		q, err := parseReadQuery(r, "")
+		return err == nil && q.Watch
 	case strings.HasPrefix(r.URL.Path, evaluatePrefix):
 		return r.Method == http.MethodPost
 	}
 	return false
-}
-
-// isListQuery reports whether a GET of a chamber asks for the names below it
-// (?list=true, or any value strconv.ParseBool reads as true).
-func isListQuery(r *http.Request) bool {
-	list, _ := strconv.ParseBool(r.URL.Query().Get("list"))
-	return list
-}
-
-// checkReadQuery refuses the query combinations a chamber GET cannot serve:
-// an inherit value other than true, false, or layers, and a stream (watch)
-// of the chamber as stored or of a list. Subtree combinations are refused
-// by subtreeQuery, and inherit=layers with watch by serveLayers.
-func checkReadQuery(r *http.Request, list bool) error {
-	q := r.URL.Query()
-	inherit := q.Get("inherit")
-	switch inherit {
-	case "", "true", "false", "layers":
-	default:
-		return fmt.Errorf("query parameter \"inherit\" must be true, false, or layers")
-	}
-	if q.Get("watch") != "true" {
-		return nil
-	}
-	if list {
-		return errors.New("list=true cannot be combined with watch=true")
-	}
-	if inherit == "false" {
-		return errors.New("inherit=false cannot be combined with watch=true")
-	}
-	return nil
 }
 
 func wrapCommonHandler(next http.Handler) http.Handler {
@@ -376,7 +349,6 @@ func handleError(ctx context.Context, w http.ResponseWriter, status int, resp ap
 }
 
 func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, trees *subtrees) http.Handler {
-	chambers := reader.chambers
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
 		ctx := r.Context()
@@ -401,13 +373,17 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 		}
 
 		p := auth.FromContext(ctx)
+		var read readQuery
 		switch req.Operation {
 		case GetOperation, ListOperation:
+			// every read, streams and subtrees included, needs this; Read
+			// checks it again, with what each read needs beyond it
 			if !p.CanRead(req.Path) {
 				forbidden(w, r, fmt.Sprintf("not allowed to read %s", req.Path))
 				return
 			}
-			if err := checkReadQuery(r, req.Operation == ListOperation); err != nil {
+			var err error
+			if read, err = parseReadQuery(r, req.Path); err != nil {
 				fail(http.StatusBadRequest, err)
 				return
 			}
@@ -473,49 +449,28 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 		}
 
 		switch req.Operation {
-		case GetOperation:
-			// ?subtree=true returns the view of the path and of every
-			// chamber below it, or streams them with watch=true (see
+		case GetOperation, ListOperation:
+			switch {
+			// the view of the path and of every chamber below it (see
 			// subtree.go)
-			subtree, ok := subtreeQuery(r, fail)
-			if !ok {
-				return
-			}
-			if subtree {
-				if isWatchRequest(r) {
-					trees.stream(w, r, req.Path, fail)
-				} else {
-					trees.serve(w, r, req.Path, fail)
-				}
-				return
-			}
-			// ?inherit=layers returns the chamber and each parent chamber its
-			// inherited view is built from, nearest first (see layers.go).
-			if r.URL.Query().Get("inherit") == "layers" {
-				serveLayers(w, r, chambers, p, req.Path, fail)
-				return
-			}
-			if isWatchRequest(r) {
+			case read.Mode == readSubtree && read.Watch:
+				trees.stream(w, r, req.Path, fail)
+			case read.Mode == readSubtree:
+				trees.serve(w, r, req.Path, fail)
+			case read.Watch:
 				streamChamber(w, r, reader, brk, req.Path)
-				return
+			default:
+				res, err := reader.Read(ctx, p, read)
+				if err != nil {
+					failRead(ctx, w, p, err)
+					return
+				}
+				if res.ETag != "" {
+					w.Header().Set("ETag", res.ETag)
+				}
+				setRevision(w, res.Revision)
+				handleWithStatus(w, http.StatusOK, createResponseWithErrors(res.Data, nil))
 			}
-
-			// ?inherit=false returns the chamber exactly as stored at this path,
-			// without rules inherited from its parents, plus its ETag (used by
-			// editors). The default, inherited view carries no ETag because it
-			// is not the representation that writes are checked against.
-			own := r.URL.Query().Get("inherit") == "false"
-			entry, err := reader.Chamber(ctx, req.Path, own)
-			if err != nil {
-				failRead(ctx, w, p, err)
-				return
-			}
-
-			if own {
-				w.Header().Set("ETag", etagOf(entry.Value))
-			}
-			setRevision(w, entry.Version)
-			handleOk(w, createResponseWithErrors(entry.Value, nil))
 			return
 
 		case PutOperation:
@@ -533,24 +488,6 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 				return
 			}
 			write(http.StatusOK, recursive)
-			return
-
-		case ListOperation:
-			names, err := chambers.Store().List(ctx, req.Path)
-			if err != nil {
-				failRead(ctx, w, p, err)
-				return
-			}
-			if req.Path == "/" {
-				// hide realm's metadata from the root listing
-				names = slices.DeleteFunc(names, isReservedName)
-			}
-			// the same on every storage: sorted, and empty rather than null
-			if names == nil {
-				names = []string{}
-			}
-			slices.Sort(names)
-			handleOkJSON(ctx, w, names)
 			return
 
 		default:
