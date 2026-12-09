@@ -1,20 +1,18 @@
-import {
+import type {
   ApiKey,
   Catalog,
   Chamber,
-  ChamberResponse,
   CreatedKey,
-  KeyAccess,
   Lineage,
-  ListResponse,
   Me,
+  NewKey,
   Revision,
   WireChamber,
-} from './models/response';
-import { withoutNullFlags } from './utils/flags';
-import { encodePath, ensureTrailingSlash } from './utils/path';
-import { nullFlagsIn, type NullFlag } from './utils/provenance';
-import { messageOf } from './utils/strings';
+} from './models/response.ts';
+import { withoutNullFlags } from './utils/flags.ts';
+import { encodePath, ensureTrailingSlash } from './utils/path.ts';
+import { nullFlagsIn, type NullFlag } from './utils/provenance.ts';
+import { messageOf } from './utils/strings.ts';
 
 const ACTOR_KEY = 'realm.actor';
 
@@ -55,10 +53,14 @@ export class ForbiddenError extends Error {}
 /** Dispatched on window whenever a request is refused for lack of a session. */
 export const UNAUTHORIZED_EVENT = 'realm:unauthorized';
 
+/** The error a failed response carries: by its status, with the server's message. */
 const errorFrom = async (res: Response) => {
   if (res.status === 401) {
     window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
     return new UnauthorizedError();
+  }
+  if (res.status === 412) {
+    return new ConflictError();
   }
   const Failure = res.status === 403 ? ForbiddenError : Error;
   try {
@@ -69,12 +71,47 @@ const errorFrom = async (res: Response) => {
   }
 };
 
-/** Returns the data in a response's envelope, or throws the error it carries. */
-const dataFrom = async <T>(res: Response): Promise<T> => {
+export type RequestOptions<T> = {
+  method?: 'GET' | 'POST' | 'DELETE';
+  /** Sent as JSON. A POST also says who makes the change (see getActor). */
+  body?: unknown;
+  headers?: Record<string, string>;
+  /** The failure statuses the caller expects, each with the data to return for it instead of throwing. */
+  orElse?: Partial<Record<number, T>>;
+};
+
+/** What a request returned: the data in the response's envelope (undefined when it has none), and its ETag. */
+export type Reply<T> = { data: T; etag: string | null };
+
+/**
+ * Sends a request to realm's API. It returns the data the response carries, or the data `orElse` gives for its
+ * status. Any other failure throws the error the response carries: an UnauthorizedError for a 401 (after
+ * dispatching UNAUTHORIZED_EVENT), a ForbiddenError for a 403, a ConflictError for a 412, and an Error with the
+ * server's message otherwise.
+ */
+export const request = async <T>(url: string, options: RequestOptions<T> = {}): Promise<Reply<T>> => {
+  const { method = 'GET', body, headers, orElse } = options;
+  const res = await fetch(url, {
+    method,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    headers: {
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      // the server records an unset actor as anonymous
+      ...(method === 'POST' && getActor() ? { 'X-Realm-Actor': getActor() } : {}),
+      ...headers,
+    },
+  });
+  const etag = res.headers.get('ETag');
   if (!res.ok) {
+    if (orElse && res.status in orElse) {
+      return { data: orElse[res.status] as T, etag };
+    }
     throw await errorFrom(res);
   }
-  return ((await res.json()) as { data: T }).data;
+  // a write's response may have no body, or a null one
+  const text = res.status === 204 ? '' : await res.text();
+  const envelope = text ? (JSON.parse(text) as { data?: T } | null) : null;
+  return { data: envelope?.data as T, etag };
 };
 
 const apiURL = (route: string, path: string, query = '') =>
@@ -83,17 +120,8 @@ const chamberURL = (path: string, query = '') => apiURL('chambers', path, query)
 const historyURL = (path: string, query = '') => apiURL('history', path, query);
 
 /** The names below path; none when nothing is stored there (404). Any other failure is thrown. */
-export const listChambers = async (path: string): Promise<string[]> => {
-  const res = await fetch(chamberURL(path, '?list=true'));
-  if (res.status === 404) {
-    return [];
-  }
-  if (!res.ok) {
-    throw await errorFrom(res);
-  }
-  const body = (await res.json()) as ListResponse;
-  return body.data ?? [];
-};
+export const listChambers = async (path: string): Promise<string[]> =>
+  (await request<string[] | undefined>(chamberURL(path, '?list=true'), { orElse: { 404: [] } })).data ?? [];
 
 export type LoadedChamber = {
   /** The chamber as stored at this path; this is what gets edited. */
@@ -109,21 +137,32 @@ export type LoadedChamber = {
 
 const OLDER_SERVER = "This server doesn't report where inherited flags come from. Update it to see parent chambers.";
 
+/** The chamber at a path the server has nothing stored at. */
+const NOTHING: LoadedChamber = { own: null, etag: null, lineage: null, lineageError: null, nullFlags: [] };
+
 /**
- * Reads the lineage in a response to `?inherit=layers`. It never throws: a failure is returned, so that the
- * chamber stays editable without it.
+ * Reads the lineage of the chamber at path (`?inherit=layers`), with the ETag of the chamber as stored. A missing
+ * chamber reads as null. Any other failure is returned, not thrown, so that the chamber stays editable without its
+ * lineage.
  */
-const lineageFrom = async (res: Response): Promise<Pick<LoadedChamber, 'lineage' | 'lineageError'>> => {
+const readLineage = async (
+  path: string
+): Promise<(Pick<LoadedChamber, 'lineage' | 'lineageError'> & { etag: string | null }) | null> => {
+  let reply: Reply<Lineage | null | undefined>;
   try {
-    const lineage = await dataFrom<Lineage | undefined>(res);
-    // A server that predates ?inherit=layers answers with the inherited chamber instead.
-    if (typeof lineage?.inheritable !== 'boolean' || !Array.isArray(lineage.layers) || lineage.layers.length === 0) {
-      return { lineage: null, lineageError: new Error(OLDER_SERVER) };
-    }
-    return { lineage, lineageError: null };
+    reply = await request<Lineage | null | undefined>(chamberURL(path, '?inherit=layers'), { orElse: { 404: null } });
   } catch (err) {
-    return { lineage: null, lineageError: err instanceof Error ? err : new Error(messageOf(err)) };
+    return { lineage: null, lineageError: err instanceof Error ? err : new Error(messageOf(err)), etag: null };
   }
+  const { data: lineage, etag } = reply;
+  if (lineage === null) {
+    return null;
+  }
+  // A server that predates ?inherit=layers answers with the inherited chamber instead.
+  if (typeof lineage?.inheritable !== 'boolean' || !Array.isArray(lineage.layers) || lineage.layers.length === 0) {
+    return { lineage: null, lineageError: new Error(OLDER_SERVER), etag };
+  }
+  return { lineage, lineageError: null, etag };
 };
 
 /**
@@ -152,57 +191,43 @@ const loaded = (
  * moment.
  */
 export const getChamber = async (path: string): Promise<LoadedChamber> => {
-  const layersRes = await fetch(chamberURL(path, '?inherit=layers'));
-  if (layersRes.status === 404) {
-    return { own: null, etag: null, lineage: null, lineageError: null, nullFlags: [] };
+  const read = await readLineage(path);
+  if (read === null) {
+    return NOTHING;
   }
-  const etag = layersRes.headers.get('ETag');
-  const lineage = await lineageFrom(layersRes);
+  const { etag, ...lineage } = read;
   const here = lineage.lineage?.layers[0];
   if (etag && here?.status === 'ok') {
     return loaded({ rules: here.rules ?? {} }, etag, lineage);
   }
-  const ownRes = await fetch(chamberURL(path, '?inherit=false'));
-  if (ownRes.status === 404) {
-    return { own: null, etag: null, lineage: null, lineageError: null, nullFlags: [] };
+  const own = await request<WireChamber | null | undefined>(chamberURL(path, '?inherit=false'), {
+    orElse: { 404: null },
+  });
+  if (own.data === null) {
+    return NOTHING;
   }
-  if (!ownRes.ok) {
-    throw await errorFrom(ownRes);
-  }
-  const own = (await ownRes.json()) as ChamberResponse;
-  return loaded(own.data, ownRes.headers.get('ETag'), lineage);
+  return loaded(own.data, own.etag, lineage);
 };
 
-// The server records an unset actor as anonymous.
-const writeHeaders = (precondition: Record<string, string>) => ({
-  'Content-Type': 'application/json',
-  ...(getActor() ? { 'X-Realm-Actor': getActor() } : {}),
-  ...precondition,
-});
-
-/** Replaces the chamber at path. Pass the ETag it was loaded with, or null to create it. */
+/**
+ * Replaces the chamber at path. Pass the ETag it was loaded with, or null to create it. A ConflictError says the
+ * chamber changed (or was created) since.
+ */
 export const saveChamber = async (path: string, chamber: Chamber, etag: string | null) => {
-  const res = await fetch(chamberURL(path), {
+  await request(chamberURL(path), {
     method: 'POST',
-    body: JSON.stringify(chamber),
-    headers: writeHeaders(etag ? { 'If-Match': etag } : { 'If-None-Match': '*' }),
+    body: chamber,
+    headers: etag ? { 'If-Match': etag } : { 'If-None-Match': '*' },
   });
-  if (res.status === 412) {
-    throw new ConflictError();
-  }
-  if (!res.ok) {
-    throw await errorFrom(res);
-  }
 };
 
 export const createChamber = (path: string) => saveChamber(path, { rules: {} }, null);
 
-export const getHistory = async (path: string) =>
-  (await dataFrom<Revision[] | undefined>(await fetch(historyURL(path)))) ?? [];
+export const getHistory = async (path: string) => (await request<Revision[] | undefined>(historyURL(path))).data ?? [];
 
 export const getRevision = async (path: string, revision: number): Promise<Revision> => {
-  const rev = await dataFrom<Revision & { chamber?: WireChamber | null }>(
-    await fetch(historyURL(path, `?revision=${revision}`))
+  const { data: rev } = await request<Revision & { chamber?: WireChamber | null }>(
+    historyURL(path, `?revision=${revision}`)
   );
   return { ...rev, chamber: withoutNullFlags(rev.chamber) };
 };
@@ -211,41 +236,25 @@ export const getRevision = async (path: string, revision: number): Promise<Revis
  * The attribute catalog's labels. A caller who may not read the catalog (403) gets none, as labels are optional;
  * any other failure is thrown.
  */
-export const getCatalog = async (): Promise<Catalog> => {
-  const res = await fetch('/v1/catalog');
-  if (res.status === 403) {
-    return {};
-  }
-  if (!res.ok) {
-    throw await errorFrom(res);
-  }
-  return ((await res.json()) as { data?: Catalog }).data ?? {};
-};
+export const getCatalog = async (): Promise<Catalog> =>
+  (await request<Catalog | undefined>('/v1/catalog', { orElse: { 403: {} } })).data ?? {};
 
-export const getMe = async () => dataFrom<Me>(await fetch('/v1/auth/me'));
+export const getMe = async () => (await request<Me>('/v1/auth/me')).data;
 
 /** Where to send the browser to sign in with a provider, returning here afterwards. */
 export const signInURL = (provider: string) =>
   `/v1/auth/login/${encodeURIComponent(provider)}?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`;
 
+/** Ends the session. A failure is ignored: the caller reloads who is signed in either way. */
 export const signOut = async () => {
   await fetch('/v1/auth/logout', { method: 'POST' });
 };
 
-export const listKeys = async () => (await dataFrom<ApiKey[] | undefined>(await fetch('/v1/keys'))) ?? [];
+export const listKeys = async () => (await request<ApiKey[] | undefined>('/v1/keys')).data ?? [];
 
-export const createKey = async (key: { name: string; access: KeyAccess; path: string }) =>
-  dataFrom<CreatedKey>(
-    await fetch('/v1/keys', {
-      method: 'POST',
-      body: JSON.stringify(key),
-      headers: { 'Content-Type': 'application/json' },
-    })
-  );
+export const createKey = async (key: NewKey) =>
+  (await request<CreatedKey>('/v1/keys', { method: 'POST', body: key })).data;
 
 export const revokeKey = async (id: string) => {
-  const res = await fetch(`/v1/keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  if (!res.ok) {
-    throw await errorFrom(res);
-  }
+  await request(`/v1/keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
 };

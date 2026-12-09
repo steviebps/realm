@@ -246,7 +246,11 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   is `required` in the schema and not optional in `types.ts`;
   the UI's `http/realm-ui/src/models/response.ts` re-exports them (type-only,
   so the Docker UI stage copies just that file) and declares only the shapes
-  the UI alone reads. The UI holds chambers without null flags
+  the UI alone reads, each held to its schema in `sdk/schema/openapi.json`
+  (properties, which are required, string enums) by `models/response.test.ts`.
+  The UI sends every API request through `request` (`src/api.ts`), which
+  unwraps the envelope and turns each failure into the error the UI shows
+  (or the fallback a caller expects for a status). The UI holds chambers without null flags
   (`withoutNullFlags`), which writes refuse. A stored one still hides its
   parents' definitions, so saving lists each one it removes and what the
   chamber serves instead (`nullFlagsIn`, `diffChambers`).
@@ -316,6 +320,8 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   an operation it never sends. `/v1/docs` shows the change by itself; if
   `sdk/schema/docs`'s tests refuse a keyword, field, or markdown the
   documents now use, teach the renderer to show it (`model.go`, `view.go`).
+  If the UI reads a new response shape, declare it in the UI's
+  `models/response.ts` and list it in `objects` in `models/response.test.ts`.
 - **Add a CLI subcommand:** add a `*cobra.Command` in `cmd/`, register it in an
   `init()` with `rootCmd.AddCommand(...)`.
 

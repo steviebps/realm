@@ -1,11 +1,7 @@
-export type ListResponse = {
-  data?: Array<string>;
-  errors?: Array<string>;
-};
-
 // The wire types realm's API shares with the TypeScript SDK are the SDK's
 // (sdk/typescript/src/types.ts), so the two cannot drift; only the shapes the
-// UI alone reads are declared here. Type-only, so nothing of the SDK reaches the
+// UI alone reads are declared here, and response.test.ts holds each to its
+// schema in sdk/schema/openapi.json. Type-only, so nothing of the SDK reaches the
 // bundle, and node:test can still strip these imports.
 export type {
   Clause,
@@ -34,11 +30,6 @@ export type Rules = Record<string, Flag>;
  * them as it loads a chamber, and saving lists each one it removes: see NullFlag in utils/provenance).
  */
 export type Chamber = { rules: Rules };
-
-export type ChamberResponse = {
-  data?: WireChamber;
-  errors?: Array<string>;
-};
 
 /**
  * How a chamber in a lineage was read: `ok` (its rules hold every flag it
@@ -102,17 +93,21 @@ export type PathRole = {
 };
 
 export type Principal = {
-  kind: 'user' | 'key' | 'anonymous';
+  kind: 'user' | 'key' | 'adminKey' | 'anonymous';
   id: string;
   name?: string;
   provider?: string;
-  /** A signed-in user's role on every chamber. */
+  /** A signed-in user's role on every chamber (`admin` for the admin key and anonymous callers). */
   role: Role;
   /**
    * The higher roles a signed-in user holds on the chambers at and beneath some paths, sorted by path. Each is higher
    * than `role` and than the roles of the paths above its own. Omitted when there are none.
    */
   paths?: PathRole[];
+  /** What a key may do. */
+  access?: KeyAccess;
+  /** The path a key's access is limited to. */
+  path?: string;
 };
 
 export type Provider = {
@@ -144,6 +139,13 @@ export type ApiKey = {
   path: string;
   createdAt: string;
   createdBy: string;
+};
+
+/** A key to create; its access is limited to path, or `/` when it is empty. */
+export type NewKey = {
+  name: string;
+  access: KeyAccess;
+  path?: string;
 };
 
 /** A newly created key; the token is shown only once. */
