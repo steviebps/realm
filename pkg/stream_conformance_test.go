@@ -69,10 +69,9 @@ func TestStreamConformance(t *testing.T) {
 				_, _ = st.event(ctx, ev.Event, ev.ID, eventData(ev.Data))
 			}
 
-			rlm.mu.RLock()
-			defer rlm.mu.RUnlock()
-			got := make(map[string]string, len(snap.views))
-			for p, v := range snap.views {
+			views := heldViews(rlm)
+			got := make(map[string]string, len(views))
+			for p, v := range views {
 				msg, _ := v.rules["msg"].Value.(string)
 				got[p] = msg
 			}
@@ -85,7 +84,7 @@ func TestStreamConformance(t *testing.T) {
 				}
 			}
 			for p, want := range tc.Revisions {
-				if v := snap.views[p]; v == nil || v.revision != want {
+				if v := views[p]; v == nil || v.revision != want {
 					t.Errorf("revision of %s = %v, want %d", p, v, want)
 				}
 			}
