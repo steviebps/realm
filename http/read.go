@@ -16,6 +16,7 @@ import (
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/utils"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
@@ -87,8 +88,19 @@ func (e *forbiddenError) Error() string { return e.msg }
 // ChamberError, which p may not be told unless p may read it (see
 // readStatus), when the view cannot be built. readStatus gives each error's
 // status.
-func (cr *chamberReader) Read(ctx context.Context, p *auth.Principal, q readQuery) (readResult, error) {
-	trace.SpanFromContext(ctx).SetAttributes(attribute.String("realm.server.read", q.Mode.String()))
+func (cr *chamberReader) Read(ctx context.Context, p *auth.Principal, q readQuery) (res readResult, err error) {
+	if q.Mode == readLayers {
+		// as layers reads have always been marked on the request's span
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("realm.server.inherit", "layers"))
+	}
+	ctx, span := otel.Tracer("github.com/steviebps/realm").Start(ctx, "chamberReader Read", trace.WithAttributes(
+		attribute.String("realm.server.path", q.Path), attribute.String("realm.server.read", q.Mode.String())))
+	defer func() {
+		if err != nil {
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}()
 	if !p.CanRead(q.Path) {
 		return readResult{}, &forbiddenError{fmt.Sprintf("not allowed to read %s", q.Path)}
 	}
