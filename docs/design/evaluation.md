@@ -116,10 +116,10 @@ const flags = new BrowserClient({
   path: '/prod/checkout/',
   context: { key: userId, attributes: { tenantId } },
 });
+flags.subscribe(() => render());
 await flags.start();
 flags.bool('new-checkout', false);
-flags.subscribe(() => render());
-await flags.identify({ key: otherUser }); // re-evaluates for a new context
+await flags.identify({ key: otherUserId }); // re-evaluates for a new context
 ```
 
 `@steviebps/realm-sdk/react` wraps a `BrowserClient` for React 18+: a `RealmProvider`

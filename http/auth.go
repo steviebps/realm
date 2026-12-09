@@ -128,7 +128,7 @@ type createdKey struct {
 // handleKeys manages API keys. Register it behind requireAdmin:
 //
 //	GET    /v1/keys       → every key (without secrets)
-//	POST   /v1/keys       → {"name", "access": "read"|"write", "path"} creates a key
+//	POST   /v1/keys       → {"name", "access": "evaluate"|"read"|"write", "path"} creates a key
 //	DELETE /v1/keys/<id>  → revokes a key
 func handleKeys(keys *auth.KeyStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

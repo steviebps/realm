@@ -246,10 +246,11 @@ So the UI can show names instead of opaque IDs, realm keeps a global,
 application-supplied catalog:
 
 ```
-GET    /v1/catalog                      → list attributes
+GET    /v1/catalog                      → every attribute and its labels
 GET    /v1/catalog/<attribute>          → { "values": { "<id>": "<label>" } }
 PUT    /v1/catalog/<attribute>          → replace
 PATCH  /v1/catalog/<attribute>          → upsert labels (null deletes one)
+DELETE /v1/catalog/<attribute>          → remove the attribute
 ```
 
 The application keeps it current — for example by calling `PATCH` when a

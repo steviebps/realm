@@ -135,10 +135,10 @@ of everyone else, and ask realm who gets it.
    docker run --rm -p 8080:8080 ghcr.io/steviebps/realm server --dev
    ```
 
-2. Create a chamber named `root` with one flag:
+2. Create the chamber `/prod/checkout/` with one flag:
 
    ```bash
-   curl -X POST http://localhost:8080/v1/chambers/root \
+   curl -X POST http://localhost:8080/v1/chambers/prod/checkout/ \
      -H 'Content-Type: application/json' \
      -d '{"rules":{"new-checkout":{"type":"boolean","value":false,"targeting":[
            {"clauses":[{"attribute":"plan","op":"in","values":["beta"]}],"value":true},
@@ -148,7 +148,8 @@ of everyone else, and ask realm who gets it.
 3. Evaluate the flag for a beta user:
 
    ```bash
-   curl -X POST http://localhost:8080/v1/evaluate/root \
+   curl -X POST http://localhost:8080/v1/evaluate/prod/checkout/ \
+     -H 'Content-Type: application/json' \
      -d '{"key":"user-1","attributes":{"plan":"beta"}}'
    ```
 
@@ -166,7 +167,7 @@ of everyone else, and ask realm who gets it.
    a key gets the same answer every time.
 
 4. Open the web UI at <http://localhost:8080/ui/> to edit the rules, or read
-   the chamber with `curl http://localhost:8080/v1/chambers/root`.
+   the chamber with `curl http://localhost:8080/v1/chambers/prod/checkout/`.
 
 > [!NOTE]
 > Dev mode keeps all data in memory. When the server stops, the data is lost.
@@ -180,7 +181,7 @@ of everyone else, and ask realm who gets it.
 | Docker | `docker pull ghcr.io/steviebps/realm` | Included |
 | Release binary | Download from [GitHub Releases](https://github.com/steviebps/realm/releases) | Included |
 | `go install` | `go install github.com/steviebps/realm@latest` | Not included |
-| From source | `make build-ui` (needs Node 20+) | Included |
+| From source | `make build-ui` (needs Node 22.18+) | Included |
 
 Docker images are multi-arch (`linux/amd64`, `linux/arm64`). The `latest` tag
 and the semver tags are releases. The `edge` tag follows `master`.
@@ -342,7 +343,7 @@ realm server --dev
        "storage": "cacheable",
        "port": "8080",
        "inheritable": true,
-       "options": { "cache": "bigcache", "source": "boltdb", "path": "./.realm" }
+       "options": { "cache": "bigcache", "source": "file", "path": "./.realm" }
      }
    }
    ```
@@ -721,6 +722,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -740,7 +742,7 @@ func main() {
 
 	rlm, err := realm.NewRealm(
 		realm.WithHttpClient(c),
-		realm.WithPath("root"),
+		realm.WithPath("/prod/checkout/"),
 		realm.WithVersion("v1.0.0"),
 	)
 	if err != nil {
@@ -760,11 +762,12 @@ func main() {
 	// Outside a request, make a context that holds the current snapshot.
 	ctx := rlm.NewContext(context.Background())
 	port, _ := rlm.Float64(ctx, "port", 3000)
-	log.Println("port:", port)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		msg, _ := rlm.String(r.Context(), "message", "DEFAULT")
+		msg, _ := rlm.String(r.Context(), "message", "Hello, world!")
+		// plain text: a flag value is data, never markup
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte(msg))
 	})
 
@@ -772,7 +775,7 @@ func main() {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mux.ServeHTTP(w, r.WithContext(rlm.NewContext(r.Context())))
 	})
-	log.Fatal(http.ListenAndServe(":3000", handler))
+	log.Fatal(http.ListenAndServe(fmt.Sprintf(":%d", int(port)), handler))
 }
 ```
 
@@ -793,7 +796,7 @@ the request value replaces the process value.
 ```go
 rlm, _ := realm.NewRealm(
 	realm.WithHttpClient(c),
-	realm.WithPath("root"),
+	realm.WithPath("/prod/checkout/"),
 	realm.WithVersion("v2.3.0"), // sets the "version" attribute
 	realm.WithAttributes(map[string]string{
 		"environment": "prod",
@@ -819,7 +822,22 @@ at the polling interval until the stream recovers. If the server does not
 support streaming, the SDK polls, and tries the stream again every few
 minutes. To only poll, use `WithStreaming(false)`; the SDK then polls every 15
 minutes. To change the interval, use `WithPollingInterval` (at least 1
-second).
+second):
+
+```go
+rlm, err := realm.NewRealm(
+	realm.WithHttpClient(c),
+	realm.WithPath("/prod/checkout/"),
+	realm.WithStreaming(false),               // poll instead of streaming
+	realm.WithPollingInterval(5*time.Minute), // every 5 minutes, not 15
+)
+```
+
+To watch a chamber without the SDK, use curl:
+
+```bash
+curl -N 'http://localhost:8080/v1/chambers/prod/checkout/?watch=true'
+```
 
 The SDK never stops your service: when realm is unreachable it keeps serving
 the last flags it loaded (or your defaults), and retries with jittered backoff,
@@ -843,13 +861,6 @@ The SDK reads flags written by newer realm servers: a targeting rule that uses
 an operator it does not know never applies, and a flag of a type it does not
 know returns your default with an error. The server refuses both in writes it
 does not support.
-
-```go
-rlm, _ := realm.NewRealm(
-	realm.WithHttpClient(c),
-	realm.WithPath("root"),
-)
-```
 
 ### Measure who got what
 
@@ -875,12 +886,6 @@ traces. Counting adds an atomic increment to a flag read (and, on a flag's
 first read after the chamber changes, finds its counters), never an allocation
 after that; the counts are read when your exporter collects them.
 
-To watch a chamber without the SDK, use curl:
-
-```bash
-curl -N 'http://localhost:8080/v1/chambers/root?watch=true'
-```
-
 ## Use the TypeScript SDK
 
 [`sdk/typescript`](sdk/typescript) has two clients. Install it with
@@ -901,9 +906,9 @@ const flags = new BrowserClient({
   path: '/prod/web/',
   context: { key: userId, attributes: { tenantId } },
 });
-await flags.start();
-flags.bool('new-checkout', false);
 flags.subscribe(() => render()); // runs when a value changes
+await flags.start().catch(() => {}); // on failure, it retries; getters return fallbacks meanwhile
+flags.bool('new-checkout', false);
 ```
 
 Both clients receive changes over server-sent events. For the options and the
@@ -914,6 +919,7 @@ Other languages can call the evaluation endpoint directly:
 ```bash
 curl -X POST http://localhost:8080/v1/evaluate/prod/web/ \
   -H "Authorization: Bearer $REALM_TOKEN" \
+  -H 'Content-Type: application/json' \
   -d '{"key": "user-123", "attributes": {"tenantId": "acme"}}'
 ```
 
