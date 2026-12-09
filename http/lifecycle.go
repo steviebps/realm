@@ -2,10 +2,8 @@ package http
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -25,20 +23,6 @@ const RequestIDHeader = "X-Request-Id"
 // take to receive a response. It is generous so that slow links can still
 // load the UI or a large chamber.
 const responseWriteGrace = 50 * time.Second
-
-// readFailure returns the status and error to answer a request whose body
-// could not be read with: 408 when it did not arrive in time, 413 when it was
-// too large, else 400.
-func readFailure(err error) (int, error) {
-	var tooLarge *http.MaxBytesError
-	switch {
-	case errors.Is(err, os.ErrDeadlineExceeded):
-		return http.StatusRequestTimeout, errors.New("the request body did not arrive in time")
-	case errors.As(err, &tooLarge):
-		return http.StatusRequestEntityTooLarge, fmt.Errorf("request body must be at most %d bytes", tooLarge.Limit)
-	}
-	return http.StatusBadRequest, err
-}
 
 // requestInfo is what the request lifecycle learns about a request from the
 // handlers it wraps, for the access log.
@@ -102,7 +86,7 @@ func withLifecycle(h http.Handler, logger *logging.TracedLogger, timeout time.Du
 			if v != nil {
 				reqLogger.ErrorCtx(ctx).Str("panic", fmt.Sprint(v)).Str("stack", string(debug.Stack())).Msg("panic serving request")
 				if !underway {
-					handleError(ctx, rec, http.StatusInternalServerError, createResponseWithErrors(nil, nil))
+					writeError(ctx, rec, http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError))
 				}
 			}
 			logAccess(reqLogger, r, info, rec, time.Since(start))

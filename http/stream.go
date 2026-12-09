@@ -171,13 +171,13 @@ type eventStream struct {
 // request lifecycle recovers from does not keep a broker subscription.
 func openStream(ctx context.Context, w http.ResponseWriter, subscribe func() (<-chan struct{}, func(), bool), prepare func(http.ResponseWriter) (http.ResponseWriter, func(), bool)) *eventStream {
 	if _, ok := w.(http.Flusher); !ok {
-		handleError(ctx, w, http.StatusInternalServerError, createResponseWithErrors(nil, []string{"streaming is not supported"}))
+		respondErr(ctx, w, errors.New("streaming is not supported"))
 		return nil
 	}
 	signals, unsubscribe, ok := subscribe()
 	if !ok {
 		w.Header().Set("Retry-After", "5")
-		handleError(ctx, w, http.StatusServiceUnavailable, createResponseWithErrors(nil, []string{"too many open streams; try again later"}))
+		respondErr(ctx, w, withStatus(http.StatusServiceUnavailable, errors.New("too many open streams; try again later")))
 		return nil
 	}
 	st := &eventStream{signals: signals, release: []func(){unsubscribe}}

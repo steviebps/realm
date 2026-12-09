@@ -70,16 +70,14 @@ type subtrees struct {
 	compress bool
 }
 
-// list lists the subtree at root, responding to errors with fail.
-func (s *subtrees) list(ctx context.Context, root string, fail func(int, error)) ([]string, bool) {
+// list lists the subtree at root, responding to w when it cannot.
+func (s *subtrees) list(ctx context.Context, w http.ResponseWriter, root string) ([]string, bool) {
 	paths, err := storage.ListTree(ctx, s.chambers.Store(), root, s.limit)
 	switch {
 	case errors.Is(err, storage.ErrSubtreeTooLarge):
-		fail(http.StatusRequestEntityTooLarge, fmt.Errorf("%w; read a smaller subtree", err))
-	case errors.Is(err, storage.ErrInvalidPath):
-		fail(http.StatusBadRequest, err)
+		respondErr(ctx, w, fmt.Errorf("%w; read a smaller subtree", err))
 	case err != nil:
-		fail(http.StatusInternalServerError, err)
+		respondErr(ctx, w, err)
 	default:
 		return paths, true
 	}
@@ -92,14 +90,14 @@ func (s *subtrees) list(ctx context.Context, root string, fail func(int, error))
 // partway through ends the body early, so clients see JSON that does not
 // parse and retry. The body is gzipped when the request accepts it, and
 // each flush sends the entries written so far.
-func (s *subtrees) serve(w http.ResponseWriter, r *http.Request, root string, fail func(int, error)) {
+func (s *subtrees) serve(w http.ResponseWriter, r *http.Request, root string) {
 	ctx := r.Context()
 	logger := logging.Ctx(ctx)
 	span := trace.SpanFromContext(ctx)
 	span.SetAttributes(attribute.Bool("realm.server.subtree", true))
 	varyByEncoding(w)
 
-	paths, ok := s.list(ctx, root, fail)
+	paths, ok := s.list(ctx, w, root)
 	if !ok {
 		return
 	}
@@ -157,7 +155,7 @@ func (s *subtrees) serve(w http.ResponseWriter, r *http.Request, root string, fa
 // The stream is gzipped when the request accepts it, and each flush (a
 // batch of events, or a heartbeat) sends what was written so far. The
 // caller has checked that the request may read root.
-func (s *subtrees) stream(w http.ResponseWriter, r *http.Request, root string, fail func(int, error)) {
+func (s *subtrees) stream(w http.ResponseWriter, r *http.Request, root string) {
 	ctx := r.Context()
 	logger := logging.Ctx(ctx)
 	span := trace.SpanFromContext(ctx)
@@ -178,7 +176,7 @@ func (s *subtrees) stream(w http.ResponseWriter, r *http.Request, root string, f
 		// listed, announced, or both; and before responding, so an
 		// oversized subtree is refused with a status
 		var ok bool
-		if paths, ok = s.list(ctx, root, fail); !ok {
+		if paths, ok = s.list(ctx, w, root); !ok {
 			return nil, nil, false
 		}
 		cw, end := compressible(w, r, s.compress)

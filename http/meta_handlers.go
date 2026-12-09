@@ -11,7 +11,6 @@ import (
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/utils"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -23,48 +22,34 @@ func handleHistory(meta *metaStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
 		ctx := r.Context()
-		span := trace.SpanFromContext(ctx)
-
+		fail := func(err error) { respondErr(ctx, w, err) }
 		if r.Method != http.MethodGet {
-			handleError(ctx, w, http.StatusMethodNotAllowed, createResponseWithErrors(nil, []string{http.StatusText(http.StatusMethodNotAllowed)}))
+			fail(errMethodNotAllowed)
 			return
 		}
-
-		chamberPath := logicalPath(r, "/v1/history")
-		span.SetAttributes(attribute.String("realm.server.logicalPath", chamberPath))
-		if err := storage.ValidatePath(chamberPath); err != nil {
-			handleError(ctx, w, http.StatusBadRequest, createResponseWithErrors(nil, []string{err.Error()}))
+		path, err := chamberPath(r, "/v1/history")
+		if err != nil {
+			fail(err)
 			return
 		}
-		if !auth.FromContext(ctx).CanRead(chamberPath) {
-			forbidden(w, r, fmt.Sprintf("not allowed to read %s", chamberPath))
+		if !auth.FromContext(ctx).CanRead(path) {
+			fail(forbiddenf("not allowed to read %s", path))
 			return
 		}
 
 		var body any
-		var err error
 		if revStr := r.URL.Query().Get("revision"); revStr != "" {
 			rev, convErr := strconv.Atoi(revStr)
 			if convErr != nil || rev < 1 {
-				handleError(ctx, w, http.StatusBadRequest, createResponseWithErrors(nil, []string{"revision must be a positive integer"}))
+				fail(withStatus(http.StatusBadRequest, errors.New("revision must be a positive integer")))
 				return
 			}
-			body, err = meta.revision(ctx, chamberPath, rev)
+			body, err = meta.revision(ctx, path, rev)
 		} else {
-			body, err = meta.history(ctx, chamberPath)
+			body, err = meta.history(ctx, path)
 		}
 		if err != nil {
-			span.SetStatus(codes.Error, err.Error())
-			status := http.StatusInternalServerError
-			var nf *storage.NotFoundError
-			switch {
-			case errors.As(err, &nf):
-				status = http.StatusNotFound
-			case errors.Is(err, storage.ErrInvalidPath):
-				status = http.StatusBadRequest
-			}
-			noteFailure(ctx, status, err)
-			handleError(ctx, w, status, createResponseWithErrors(nil, []string{err.Error()}))
+			fail(err)
 			return
 		}
 
@@ -94,22 +79,18 @@ func handleCatalog(meta *metaStore) http.Handler {
 		attr := routeParam(r, "/v1/catalog")
 		span.SetAttributes(attribute.String("realm.server.catalog.attribute", attr))
 
-		fail := func(status int, err error) {
-			span.SetStatus(codes.Error, err.Error())
-			noteFailure(ctx, status, err)
-			handleError(ctx, w, status, createResponseWithErrors(nil, []string{err.Error()}))
-		}
+		fail := func(err error) { respondErr(ctx, w, err) }
 		p := auth.FromContext(ctx)
 		if !p.CanReadCatalog() {
-			forbidden(w, r, "not allowed to read the catalog")
+			fail(forbiddenf("not allowed to read the catalog"))
 			return
 		}
 		if r.Method != http.MethodGet && !p.IsAdmin() {
-			forbidden(w, r, "only administrators may change the catalog")
+			fail(forbiddenf("only administrators may change the catalog"))
 			return
 		}
 		if attr == "" && r.Method != http.MethodGet {
-			fail(http.StatusMethodNotAllowed, errors.New(http.StatusText(http.StatusMethodNotAllowed)))
+			fail(errMethodNotAllowed)
 			return
 		}
 
@@ -119,7 +100,7 @@ func handleCatalog(meta *metaStore) http.Handler {
 				if errors.Is(err, io.EOF) {
 					err = errors.New("request body must not be empty")
 				}
-				fail(http.StatusBadRequest, err)
+				fail(bodyError(err))
 				return nil, false
 			}
 			return &body, true
@@ -129,7 +110,7 @@ func handleCatalog(meta *metaStore) http.Handler {
 		case http.MethodGet:
 			c, err := meta.catalog(ctx)
 			if err != nil {
-				fail(http.StatusInternalServerError, err)
+				fail(err)
 				return
 			}
 			if attr == "" {
@@ -138,7 +119,7 @@ func handleCatalog(meta *metaStore) http.Handler {
 			}
 			values, ok := c[attr]
 			if !ok {
-				fail(http.StatusNotFound, fmt.Errorf("attribute %q is not in the catalog", attr))
+				fail(withStatus(http.StatusNotFound, fmt.Errorf("attribute %q is not in the catalog", attr)))
 				return
 			}
 			handleOkJSON(ctx, w, map[string]any{"values": values})
@@ -151,7 +132,7 @@ func handleCatalog(meta *metaStore) http.Handler {
 			values := make(map[string]string, len(body.Values))
 			for v, label := range body.Values {
 				if label == nil {
-					fail(http.StatusBadRequest, fmt.Errorf("label for %q must not be null when replacing", v))
+					fail(withStatus(http.StatusBadRequest, fmt.Errorf("label for %q must not be null when replacing", v)))
 					return
 				}
 				values[v] = *label
@@ -160,7 +141,7 @@ func handleCatalog(meta *metaStore) http.Handler {
 				c[attr] = values
 				return nil
 			}); err != nil {
-				fail(http.StatusInternalServerError, err)
+				fail(err)
 				return
 			}
 			handleOk(w, nil)
@@ -186,7 +167,7 @@ func handleCatalog(meta *metaStore) http.Handler {
 				return nil
 			})
 			if err != nil {
-				fail(http.StatusInternalServerError, err)
+				fail(err)
 				return
 			}
 			handleOkJSON(ctx, w, map[string]any{"values": c[attr]})
@@ -199,18 +180,13 @@ func handleCatalog(meta *metaStore) http.Handler {
 				delete(c, attr)
 				return nil
 			}); err != nil {
-				var nf *storage.NotFoundError
-				if errors.As(err, &nf) {
-					fail(http.StatusNotFound, err)
-					return
-				}
-				fail(http.StatusInternalServerError, err)
+				fail(err)
 				return
 			}
 			handleOk(w, nil)
 
 		default:
-			fail(http.StatusMethodNotAllowed, errors.New(http.StatusText(http.StatusMethodNotAllowed)))
+			fail(errMethodNotAllowed)
 		}
 	})
 }

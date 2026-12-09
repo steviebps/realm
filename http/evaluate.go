@@ -13,9 +13,6 @@ import (
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/internal/evaluations"
 	realm "github.com/steviebps/realm/pkg"
-	"github.com/steviebps/realm/pkg/storage"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 )
 
 // evaluatePrefix is the route of the evaluation endpoint.
@@ -49,29 +46,19 @@ func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
 		ctx := r.Context()
-		path := logicalPath(r, strings.TrimSuffix(evaluatePrefix, "/"))
-		span := trace.SpanFromContext(ctx)
-		span.SetAttributes(attribute.String("realm.server.logicalPath", path))
-		fail := func(status int, err error) {
-			noteFailure(ctx, status, err)
-			handleError(ctx, w, status, createResponseWithErrors(nil, []string{err.Error()}))
-		}
-
+		fail := func(err error) { respondErr(ctx, w, err) }
+		path, err := chamberPath(r, strings.TrimSuffix(evaluatePrefix, "/"))
 		if r.Method != http.MethodPost {
-			fail(http.StatusMethodNotAllowed, errors.New(http.StatusText(http.StatusMethodNotAllowed)))
+			fail(errMethodNotAllowed)
 			return
 		}
-		if storage.IsReservedPath(path) {
-			fail(http.StatusBadRequest, fmt.Errorf("paths under %q are reserved", storage.ReservedPrefix))
-			return
-		}
-		if err := storage.ValidatePath(path); err != nil {
-			fail(http.StatusBadRequest, err)
+		if err != nil {
+			fail(err)
 			return
 		}
 		p := auth.FromContext(ctx)
 		if !p.CanEvaluate(path) {
-			forbidden(w, r, fmt.Sprintf("not allowed to evaluate %s", path))
+			fail(forbiddenf("not allowed to evaluate %s", path))
 			return
 		}
 		// Browsers send Origin with every POST, and anyone can copy a key out
@@ -83,17 +70,17 @@ func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 			if p.Kind == auth.KindAdminKey {
 				msg = "the admin key must not be used in browsers, where anyone can copy it; use an evaluate key"
 			}
-			forbidden(w, r, msg)
+			fail(forbiddenf("%s", msg))
 			return
 		}
 
 		var req evaluateRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxEvaluateBody)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			status, err := readFailure(err)
-			if status == http.StatusBadRequest {
-				err = fmt.Errorf("invalid evaluation context: %w", err)
+			if err := bodyError(err); errorStatus(err) != http.StatusBadRequest {
+				fail(err)
+			} else {
+				fail(withStatus(http.StatusBadRequest, fmt.Errorf("invalid evaluation context: %w", errors.Unwrap(err))))
 			}
-			fail(status, err)
 			return
 		}
 		ec := realm.EvaluationContext{Key: req.Key, Attributes: req.Attributes}
@@ -116,7 +103,7 @@ func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 
 		ev, err := reader.Evaluate(ctx, path, ec, false)
 		if err != nil {
-			failRead(ctx, w, p, err)
+			fail(err)
 			return
 		}
 		countEvaluations(path, ev.flags)

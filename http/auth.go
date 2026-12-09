@@ -7,8 +7,6 @@ import (
 	"strings"
 
 	"github.com/steviebps/realm/auth"
-	"github.com/steviebps/realm/helper/logging"
-	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/utils"
 )
 
@@ -51,11 +49,10 @@ func withPrincipal(authn *auth.Authenticator, h http.Handler) http.Handler {
 			unauthorized(w, r, err.Error())
 			return
 		case errors.Is(err, auth.ErrCrossOrigin):
-			handleError(ctx, w, http.StatusForbidden, createResponseWithErrors(nil, []string{err.Error()}))
+			respondErr(ctx, w, withStatus(http.StatusForbidden, err))
 			return
 		case err != nil:
-			logging.Ctx(ctx).ErrorCtx(ctx).Msg(err.Error())
-			handleError(ctx, w, http.StatusInternalServerError, createResponseWithErrors(nil, []string{http.StatusText(http.StatusInternalServerError)}))
+			respondErr(ctx, w, err)
 			return
 		}
 		if p == nil {
@@ -77,22 +74,17 @@ func withPrincipal(authn *auth.Authenticator, h http.Handler) http.Handler {
 func requireAdmin(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !auth.FromContext(r.Context()).IsAdmin() {
-			forbidden(w, r, "only administrators may do this")
+			respondErr(r.Context(), w, forbiddenf("only administrators may do this"))
 			return
 		}
 		h.ServeHTTP(w, r)
 	})
 }
 
+// unauthorized refuses a request without valid credentials, saying why.
 func unauthorized(w http.ResponseWriter, r *http.Request, message string) {
-	noteFailure(r.Context(), http.StatusUnauthorized, errors.New(message))
 	w.Header().Set("WWW-Authenticate", `Bearer realm="realm"`)
-	handleError(r.Context(), w, http.StatusUnauthorized, createResponseWithErrors(nil, []string{message}))
-}
-
-func forbidden(w http.ResponseWriter, r *http.Request, message string) {
-	noteFailure(r.Context(), http.StatusForbidden, errors.New(message))
-	handleError(r.Context(), w, http.StatusForbidden, createResponseWithErrors(nil, []string{message}))
+	respondErr(r.Context(), w, withStatus(http.StatusUnauthorized, errors.New(message)))
 }
 
 // meResponse tells the UI whether sign-in is required, who is signed in,
@@ -112,7 +104,7 @@ type meResponse struct {
 func handleMe(authn *auth.Authenticator) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			handleError(r.Context(), w, http.StatusMethodNotAllowed, createResponseWithErrors(nil, []string{http.StatusText(http.StatusMethodNotAllowed)}))
+			respondErr(r.Context(), w, errMethodNotAllowed)
 			return
 		}
 		p := auth.FromContext(r.Context())
@@ -141,17 +133,14 @@ func handleKeys(keys *auth.KeyStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
 		ctx := r.Context()
-		fail := func(status int, err error) {
-			noteFailure(ctx, status, err)
-			handleError(ctx, w, status, createResponseWithErrors(nil, []string{err.Error()}))
-		}
+		fail := func(err error) { respondErr(ctx, w, err) }
 
 		id := routeParam(r, "/v1/keys")
 		switch {
 		case r.Method == http.MethodGet && id == "":
 			list, err := keys.List(ctx)
 			if err != nil {
-				fail(http.StatusInternalServerError, err)
+				fail(err)
 				return
 			}
 			handleOkJSON(ctx, w, list)
@@ -159,34 +148,25 @@ func handleKeys(keys *auth.KeyStore) http.Handler {
 		case r.Method == http.MethodPost && id == "":
 			var req auth.NewKeyRequest
 			if err := utils.ReadInterfaceWith(r.Body, &req); err != nil {
-				fail(http.StatusBadRequest, err)
+				fail(bodyError(err))
 				return
 			}
 			key, token, err := keys.Create(ctx, req, auth.FromContext(ctx).Actor())
-			if errors.Is(err, auth.ErrInvalidKeyRequest) {
-				fail(http.StatusBadRequest, err)
-				return
-			}
 			if err != nil {
-				fail(http.StatusInternalServerError, err)
+				fail(err)
 				return
 			}
 			handleJSON(ctx, w, http.StatusCreated, createdKey{Key: key, Token: token})
 
 		case r.Method == http.MethodDelete && id != "":
 			if err := keys.Revoke(ctx, id); err != nil {
-				var nf *storage.NotFoundError
-				if errors.As(err, &nf) {
-					fail(http.StatusNotFound, err)
-					return
-				}
-				fail(http.StatusInternalServerError, err)
+				fail(err)
 				return
 			}
 			handleOk(w, nil)
 
 		default:
-			fail(http.StatusMethodNotAllowed, errors.New(http.StatusText(http.StatusMethodNotAllowed)))
+			fail(errMethodNotAllowed)
 		}
 	})
 }
