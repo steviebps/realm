@@ -188,11 +188,8 @@ func TestEvaluateCORS(t *testing.T) {
 // how long to wait: Retry-After is not a CORS-safelisted response header, so
 // it must be exposed.
 func TestEvaluateStreamRefusalIsReadableCrossOrigin(t *testing.T) {
-	inh, err := storage.NewInheritableStorage(newBigCache(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: inh, MaxStreams: 1})
+	inh := storage.NewChambers(newBigCache(t), true)
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: inh, MaxStreams: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

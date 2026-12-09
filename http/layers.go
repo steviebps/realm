@@ -86,7 +86,7 @@ func layersView(lin *storage.Lineage) layersResponse {
 // serveLayers serves GET /v1/chambers/<path>?inherit=layers, responding to
 // errors with fail. The caller has already checked that p may read path and
 // that path is not reserved.
-func serveLayers(w http.ResponseWriter, r *http.Request, strg storage.Storage, p *auth.Principal, path string, fail func(int, error)) {
+func serveLayers(w http.ResponseWriter, r *http.Request, chambers *storage.Chambers, p *auth.Principal, path string, fail func(int, error)) {
 	ctx := r.Context()
 	logger := logging.Ctx(ctx)
 	span := trace.SpanFromContext(ctx)
@@ -102,7 +102,7 @@ func serveLayers(w http.ResponseWriter, r *http.Request, strg storage.Storage, p
 		return
 	}
 
-	lin, err := storage.ReadLineage(ctx, strg, path)
+	lin, err := chambers.Lineage(ctx, path)
 	if err != nil {
 		failRead(ctx, w, p, err)
 		return

@@ -27,11 +27,8 @@ func newInheritableTestServer(t *testing.T) *httptest.Server {
 // newInheritableTestServerOn serves an inheriting handler over stg.
 func newInheritableTestServerOn(t *testing.T, stg storage.Storage) *httptest.Server {
 	t.Helper()
-	inh, err := storage.NewInheritableStorage(stg)
-	if err != nil {
-		t.Fatalf("inheritable: %v", err)
-	}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: inh})
+	inh := storage.NewChambers(stg, true)
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: inh})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}

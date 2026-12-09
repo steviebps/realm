@@ -113,7 +113,7 @@ func TestConstraintsWithoutInheritance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: stg})
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, false)})
 	if err != nil {
 		t.Fatal(err)
 	}

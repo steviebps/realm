@@ -45,11 +45,8 @@ func newAuthTestServerWith(t *testing.T, access auth.AccessConfig) *authTestServ
 	if err != nil {
 		t.Fatal(err)
 	}
-	inh, err := storage.NewInheritableStorage(stg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler, err = NewHandler(context.Background(), HandlerConfig{Storage: inh, Auth: &auth.Config{
+	inh := storage.NewChambers(stg, true)
+	handler, err = NewHandler(context.Background(), HandlerConfig{Chambers: inh, Auth: &auth.Config{
 		ExternalURL:   srv.URL,
 		SessionSecret: "0123456789abcdef0123456789abcdef",
 		Access:        access,
@@ -384,11 +381,8 @@ func TestAdminKeyOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inh, err := storage.NewInheritableStorage(stg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler, err := NewHandler(context.Background(), HandlerConfig{Storage: inh, Auth: &auth.Config{AdminKey: adminKey}})
+	inh := storage.NewChambers(stg, true)
+	handler, err := NewHandler(context.Background(), HandlerConfig{Chambers: inh, Auth: &auth.Config{AdminKey: adminKey}})
 	if err != nil {
 		t.Fatal(err)
 	}

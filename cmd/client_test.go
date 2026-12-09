@@ -52,7 +52,7 @@ func TestClientAddressesChambersByName(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = stg.Close(ctx) })
-	h, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Storage: stg})
+	h, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: storage.NewChambers(stg, false)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestClientPutNeverEmptiesAChamber(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = stg.Close(context.Background()) })
-	h, err := realmhttp.NewHandler(context.Background(), realmhttp.HandlerConfig{Storage: stg})
+	h, err := realmhttp.NewHandler(context.Background(), realmhttp.HandlerConfig{Chambers: storage.NewChambers(stg, false)})
 	if err != nil {
 		t.Fatal(err)
 	}

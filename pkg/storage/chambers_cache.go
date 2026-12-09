@@ -16,7 +16,7 @@ const maxParsedBytes = 8 << 20
 // usually hold already.
 const maxViewBytes = 8 << 20
 
-// viewCache remembers the chambers InheritableStorage parsed and the inherited
+// viewCache remembers the chambers Chambers parsed and the inherited
 // views it encoded from them, so that reading chambers that have not changed
 // neither parses nor encodes them again: an SDK's poll or a browser's
 // evaluation would otherwise parse every chamber of the path's lineage.

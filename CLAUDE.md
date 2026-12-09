@@ -147,8 +147,8 @@ model.
   1,024 of them.
 - **Metadata** — ETags, history (`/v1/history/<path>`), and the catalog
   (`/v1/catalog/<attribute>`) live in `http/meta.go` / `http/meta_handlers.go`,
-  stored under the reserved `/_realm/` prefix in the raw storage beneath the
-  `inheritable` wrapper. A chamber change is recorded in history in the same
+  stored under the reserved `/_realm/` prefix in the chambers' storage
+  (`Chambers.Store`). A chamber change is recorded in history in the same
   `storage.Update`: it reads `historyKeys(paths...)`, and `recordRevision`
   returns the history's ops (refusing an index left unread).
 - **Principal** (`auth/`) — the caller of a request: an API key (`Access`
@@ -170,7 +170,7 @@ model.
 | `main.go` | Entry point → `cmd.Execute()` |
 | `cmd/` | Cobra CLI: `root.go`, `server.go`, `config.go`, `client*.go` |
 | `pkg/` | Core domain + SDK (package `realm`); the snapshot flag reads evaluate against in `snapshot.go` (`chamberSnapshot` for `WithPath`, `subtreeSnapshot` for `WithPathTemplate`: the only place the two modes differ), refresh in `refresh.go`, `realm.flag.evaluations` for getters in `evaluations.go` (each `ChamberEntry` a Realm builds finds a flag's counters on its first read, so later reads never allocate), path templates in `template.go` (parse, resolve), subtree reads and streams in `subtree.go` |
-| `pkg/storage/` | `Storage` interface + backends (`file`, `boltdb`, `bigcache`, `gcs`, `s3`, `postgres`, `etcd`; `gcs` and `s3` share the object layout in `bucket.go`) and wrappers (`cacheable`, `inheritable`, which reuses unchanged chambers' parses and merged views via `inheritable_cache.go`); backends self-register in `StorageOptions`; `open.go`: `Open`, which the server starts from (creates the backend, wraps it for inheritance outermost, creates the root chamber, and closes the backend if any of that fails); optional `Transactional` / `Watchable` / `Locker` capabilities and `Update` in `txn.go` (callers ask `IsInheritable`, `CanScan`, `ChangeFeed`, `Health` rather than type-asserting: each capability is found along the wrapper chain, so wrapper order does not matter), and `Scanner` (one range read of a prefix: `postgres`, `etcd`, `boltdb`) in `scan.go`; `feed.go`: `changeFeed`, the change feed shared by `postgres` and `etcd` (running Watches, restart backoff, staleness, `Health`, the feed age metric, `Close`), each supplying one `feedSession` (LISTEN and catch-up; an etcd watch); `file_{unix,windows,other}.go` hold the file backend's per-platform locking; `subtree.go`: `ListTree` (the paths below a root, capped; one `ScanKeys` on a `Scanner`), `ReadTree` (each view, reading each chamber once, with one `Scan` when it can), `WalkTree`, `ScanLayers`, `ReadLayers` (`ScanLayers` or a read each), `BuildView` |
+| `pkg/storage/` | `Storage` interface + backends (`file`, `boltdb`, `bigcache`, `gcs`, `s3`, `postgres`, `etcd`; `gcs` and `s3` share the object layout in `bucket.go`) and the `cacheable` wrapper; backends self-register in `StorageOptions`; `chambers.go`: `Chambers`, the one place chambers are read (the backend as `Store`, for writes and metadata, and whether chambers inherit; `View`, `Lineage`, `Layer`, `LineageFrom`, `ViewFrom`, `ReadTree`), reusing unchanged chambers' parses and merged views via `chambers_cache.go`; `open.go`: `Open`, which the server starts from (creates the backend, creates the root chamber, closing the backend if that fails, and returns its `Chambers`); optional `Transactional` / `Watchable` / `Locker` capabilities and `Update` in `txn.go` (callers ask `CanScan`, `ChangeFeed`, `Health` rather than type-asserting), and `Scanner` (one range read of a prefix: `postgres`, `etcd`, `boltdb`) in `scan.go`; `feed.go`: `changeFeed`, the change feed shared by `postgres` and `etcd` (running Watches, restart backoff, staleness, `Health`, the feed age metric, `Close`), each supplying one `feedSession` (LISTEN and catch-up; an etcd watch); `file_{unix,windows,other}.go` hold the file backend's per-platform locking; `subtree.go`: `ListTree` (the paths below a root, capped; one `ScanKeys` on a `Scanner`), the tree walk behind `Chambers.ReadTree` (each view, reading each chamber once, with one `Scan` when it can), `ScanLayers`, `ReadLayers` (`ScanLayers` or a read each) |
 | `internal/evaluations/` | The process-wide counters of `realm.flag.evaluations` (by flag, path, rule) that `pkg` and `http/evaluate.go` add to, observed when the meter provider collects; internal so SDK users cannot add to them. `evaluationstest/` collects them in tests |
 | `client/http.go` | `HttpClient` used by both CLI and SDK (sends `Token` as a bearer API key) |
 | `auth/` | API keys, sessions, OIDC / GitHub providers, roles; `authtest/` is a fake OIDC issuer for tests |
@@ -248,10 +248,12 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   flag's type (like `TargetingRule.Value`) are type-checked by the owning
   `Flag` via `Rule.assertType`; other types validate their own invariants. Give them json tags so they round-trip through the server
   (the handler just unmarshals → re-marshals; see below).
-- **Lineages are built in one place.** `storage.BuildLineage` reads a
-  chamber and the ancestors it consults; the inherited view (`Merge`),
-  `Ancestry` (seals and constraints above), and `Resolve` all come from a
-  `Lineage`, so never walk parent paths by hand.
+- **Lineages are built in one place.** `storage.Chambers` reads a chamber
+  and the ancestors it consults (`Lineage`, `LineageFrom`); the inherited
+  view (`Merge`), `Ancestry` (seals and constraints above), and `Resolve` all
+  come from a `Lineage`, so never walk parent paths by hand, and read
+  inherited views through `Chambers` (its `Store` holds chambers only as
+  written).
 - **Chamber writes go through `chamberWriter.Write`** (`http/write.go`),
   never `storage.Update` on a chamber directly from a handler.
 - **Read-modify-write goes through `storage.Update` / `UpdateJSON`** (never a

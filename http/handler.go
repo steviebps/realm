@@ -43,7 +43,10 @@ var errorCounter, _ = meter.Int64Counter(
 	metric.WithUnit("{call}"))
 
 type HandlerConfig struct {
-	Storage        storage.Storage
+	// Chambers are the chambers the server serves (see storage.Open), and
+	// the storage that holds them, which also holds history, the catalog,
+	// and API keys.
+	Chambers       *storage.Chambers
 	RequestTimeout time.Duration
 	// Auth enables authentication. When nil every request is allowed.
 	Auth *auth.Config
@@ -79,8 +82,8 @@ func RealmHandler(rlm *realm.Realm, h http.Handler) http.Handler {
 }
 
 func NewHandler(ctx context.Context, config HandlerConfig) (http.Handler, error) {
-	if config.Storage == nil {
-		return nil, fmt.Errorf("storage cannot be nil")
+	if config.Chambers == nil {
+		return nil, fmt.Errorf("chambers cannot be nil")
 	}
 	if config.RequestTimeout <= 0 {
 		config.RequestTimeout = DefaultHandlerTimeout
@@ -94,7 +97,7 @@ func NewHandler(ctx context.Context, config HandlerConfig) (http.Handler, error)
 	var authn *auth.Authenticator
 	if config.Auth != nil {
 		var err error
-		if authn, err = auth.New(*config.Auth, storage.Raw(config.Storage)); err != nil {
+		if authn, err = auth.New(*config.Auth, config.Chambers.Store()); err != nil {
 			return nil, err
 		}
 	}
@@ -146,12 +149,12 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 		mux.Handle("/ui/", handleUIEmpty())
 	}
 
-	meta := &metaStore{strg: storage.Raw(hc.Storage)}
+	meta := &metaStore{strg: hc.Chambers.Store()}
 
 	// A backend that reports every change, including other servers' writes,
 	// drives the broker; otherwise the handler notifies it after each write.
 	notify := brk.Notify
-	if feed, ok := storage.ChangeFeed(hc.Storage); ok {
+	if feed, ok := storage.ChangeFeed(hc.Chambers.Store()); ok {
 		notify = func(string) {}
 		go func() {
 			for c := range feed.Watch(ctx) {
@@ -163,9 +166,9 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 		}()
 	}
 
-	reader := newChamberReader(hc.Storage, brk, hc.RequestTimeout)
-	trees := &subtrees{strg: hc.Storage, views: reader.views, brk: brk, limit: hc.MaxSubtreeChambers, compress: !hc.DisableSubtreeCompression}
-	mux.Handle("/v1/chambers/", handleChambers(reader, newChamberWriter(hc.Storage, notify), brk, trees))
+	reader := newChamberReader(hc.Chambers, brk, hc.RequestTimeout)
+	trees := &subtrees{chambers: hc.Chambers, views: reader.views, brk: brk, limit: hc.MaxSubtreeChambers, compress: !hc.DisableSubtreeCompression}
+	mux.Handle("/v1/chambers/", handleChambers(reader, newChamberWriter(hc.Chambers, notify), brk, trees))
 	mux.Handle("/v1/evaluate/", handleEvaluate(reader, brk))
 	mux.Handle("/v1/history/", handleHistory(meta))
 	mux.Handle("/v1/catalog", handleCatalog(meta))
@@ -183,7 +186,7 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 	mux.HandleFunc("GET /healthz", handleHealth)
 	// Readiness: storage answers and the server is not draining. Also public
 	// and untraced.
-	mux.HandleFunc("GET /readyz", handleReady(storage.Raw(hc.Storage), hc.Draining))
+	mux.HandleFunc("GET /readyz", handleReady(hc.Chambers.Store(), hc.Draining))
 	// The API's contract, and the reference page that shows it (see
 	// contract.go). Public (see publicPaths).
 	mux.Handle("GET "+openAPIPath, serveFile(schema.OpenAPI, "application/openapi+json"))
@@ -373,7 +376,7 @@ func handleError(ctx context.Context, w http.ResponseWriter, status int, resp ap
 }
 
 func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, trees *subtrees) http.Handler {
-	strg := reader.strg
+	chambers := reader.chambers
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
 		ctx := r.Context()
@@ -489,7 +492,7 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 			// ?inherit=layers returns the chamber and each parent chamber its
 			// inherited view is built from, nearest first (see layers.go).
 			if r.URL.Query().Get("inherit") == "layers" {
-				serveLayers(w, r, strg, p, req.Path, fail)
+				serveLayers(w, r, chambers, p, req.Path, fail)
 				return
 			}
 			if isWatchRequest(r) {
@@ -533,7 +536,7 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 			return
 
 		case ListOperation:
-			names, err := strg.List(ctx, req.Path)
+			names, err := chambers.Store().List(ctx, req.Path)
 			if err != nil {
 				failRead(ctx, w, p, err)
 				return

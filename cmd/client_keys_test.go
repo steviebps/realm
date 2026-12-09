@@ -36,7 +36,7 @@ func TestClientKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = stg.Close(context.Background()) })
-	h, err := realmhttp.NewHandler(context.Background(), realmhttp.HandlerConfig{Storage: stg, Auth: &auth.Config{AdminKey: adminKey}})
+	h, err := realmhttp.NewHandler(context.Background(), realmhttp.HandlerConfig{Chambers: storage.NewChambers(stg, false), Auth: &auth.Config{AdminKey: adminKey}})
 	if err != nil {
 		t.Fatal(err)
 	}

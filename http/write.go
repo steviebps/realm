@@ -29,20 +29,17 @@ import (
 // no request: handlers turn requests into a writeRequest, and its errors
 // into statuses with writeStatus.
 type chamberWriter struct {
-	// raw holds chambers as stored (see storage.Raw), along with their
-	// history.
-	raw storage.Storage
-	// inheritable reports whether chambers inherit from the chambers above
-	// them, so that seals and constraints bind those below.
-	inheritable bool
+	// chambers are the server's chambers; their storage holds their
+	// history too.
+	chambers *storage.Chambers
 	// notify announces a change of a chamber (see broker.Notify).
 	notify func(path string)
 }
 
-// newChamberWriter returns the chamberWriter for the server's storage strg,
+// newChamberWriter returns the chamberWriter of the server's chambers,
 // announcing changes with notify.
-func newChamberWriter(strg storage.Storage, notify func(path string)) *chamberWriter {
-	return &chamberWriter{raw: storage.Raw(strg), inheritable: storage.IsInheritable(strg), notify: notify}
+func newChamberWriter(chambers *storage.Chambers, notify func(path string)) *chamberWriter {
+	return &chamberWriter{chambers: chambers, notify: notify}
 }
 
 // writeRequest is one write of a chamber.
@@ -187,7 +184,7 @@ func (cw *chamberWriter) write(ctx context.Context, req writeRequest) (writeResu
 	}
 
 	var etag string
-	err := storage.Update(ctx, cw.raw, append([]string{req.Path}, historyKeys(req.Path)...), func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
+	err := storage.Update(ctx, cw.chambers.Store(), append([]string{req.Path}, historyKeys(req.Path)...), func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
 		stored := cur[req.Path]
 		if err := req.Preconditions.check(stored); err != nil {
 			return nil, err
@@ -259,14 +256,14 @@ func (cw *chamberWriter) deleteTree(ctx context.Context, req writeRequest) (writ
 	if root == "/" {
 		return writeResult{}, errDeleteEverything
 	}
-	paths, err := storage.ListTree(ctx, cw.raw, root, 0)
+	paths, err := storage.ListTree(ctx, cw.chambers.Store(), root, 0)
 	if err != nil {
 		return writeResult{}, err
 	}
 	keys := append(slices.Clone(paths), historyKeys(paths...)...)
 
 	var deleted []string
-	err = storage.Update(ctx, cw.raw, keys, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
+	err = storage.Update(ctx, cw.chambers.Store(), keys, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
 		if err := req.Preconditions.check(cur[root]); err != nil {
 			return nil, err
 		}
@@ -320,11 +317,11 @@ func (cw *chamberWriter) prepare(ctx context.Context, req writeRequest) (*writeG
 	ctx, span := otel.Tracer("github.com/steviebps/realm").Start(ctx, "chamberWriter prepare", trace.WithAttributes(attribute.String("realm.server.path", req.Path)))
 	defer span.End()
 
-	if !cw.inheritable {
+	if !cw.chambers.Inheritable() {
 		// without inheritance, no chamber is above another
 		return &writeGuard{ancestry: &storage.Ancestry{}}, nil
 	}
-	lin, err := storage.BuildLineage(ctx, storage.RawLayers(cw.raw), req.Path, true)
+	lin, err := cw.chambers.LineageFrom(ctx, cw.chambers.Layer, req.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +342,7 @@ func (cw *chamberWriter) prepare(ctx context.Context, req writeRequest) (*writeG
 		return nil, err
 	}
 	g.scanned, g.checkedBelow = true, constraintChanges(before, next)
-	if err := checkBelow(ctx, cw.raw, req.Path, next, g.checkedBelow); err != nil {
+	if err := checkBelow(ctx, cw.chambers, req.Path, next, g.checkedBelow); err != nil {
 		return nil, err
 	}
 	return g, nil

@@ -303,8 +303,8 @@ func TestLayers(t *testing.T) {
 			ctx := context.Background()
 			src := newLineageTree(tt.overrides, tt.missing...)
 			src.failing = tt.failing
-			inh, _ := NewInheritableStorage(src)
-			lin, err := inh.(Layered).Layers(ctx, tt.path)
+			inh := NewChambers(src, true)
+			lin, err := inh.Lineage(ctx, tt.path)
 			if tt.wantErr != nil {
 				var nf *NotFoundError
 				if errors.As(tt.wantErr, &nf) {
@@ -397,9 +397,9 @@ func TestGetMatchesReference(t *testing.T) {
 			ctx := context.Background()
 			src := newLineageTree(tt.overrides, tt.missing...)
 			src.failing = tt.failing
-			inh, _ := NewInheritableStorage(src)
+			inh := NewChambers(src, true)
 
-			got, gotErr := inh.Get(ctx, tt.path)
+			got, gotErr := inh.View(ctx, tt.path)
 			var want []byte
 			wantErr := ValidatePath(tt.path)
 			if wantErr == nil {
@@ -431,8 +431,8 @@ func TestGetMatchesReference(t *testing.T) {
 }
 
 func TestMergeDoesNotMutateLayers(t *testing.T) {
-	inh, _ := NewInheritableStorage(newLineageTree(nil))
-	lin, err := inh.(Layered).Layers(context.Background(), "/prod/us-east/canary/")
+	inh := NewChambers(newLineageTree(nil), true)
+	lin, err := inh.Lineage(context.Background(), "/prod/us-east/canary/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,11 +447,11 @@ func TestMergeDoesNotMutateLayers(t *testing.T) {
 	}
 }
 
-func TestReadLineage(t *testing.T) {
+func TestChambersLineage(t *testing.T) {
 	ctx := context.Background()
 	src := newLineageTree(nil)
 
-	plain, err := ReadLineage(ctx, src, "/prod/us-east/canary/")
+	plain, err := NewChambers(src, false).Lineage(ctx, "/prod/us-east/canary/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,8 +462,8 @@ func TestReadLineage(t *testing.T) {
 		t.Errorf("layer = %s", got)
 	}
 
-	inh, _ := NewInheritableStorage(src)
-	layered, err := ReadLineage(ctx, inh, "/prod/us-east/canary/")
+	inh := NewChambers(src, true)
+	layered, err := inh.Lineage(ctx, "/prod/us-east/canary/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestReadLineage(t *testing.T) {
 	}
 
 	var nf *NotFoundError
-	if _, err := ReadLineage(ctx, src, "/nope/"); !errors.As(err, &nf) {
+	if _, err := NewChambers(src, false).Lineage(ctx, "/nope/"); !errors.As(err, &nf) {
 		t.Errorf("missing chamber: %v, want a NotFoundError", err)
 	}
 	// backends reject parent references
@@ -480,7 +480,7 @@ func TestReadLineage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadLineage(ctx, bc, "/prod/../x/"); err == nil {
+	if _, err := NewChambers(bc, false).Lineage(ctx, "/prod/../x/"); err == nil {
 		t.Error("a path with .. was accepted")
 	}
 }
@@ -493,7 +493,7 @@ func TestInheritedRevision(t *testing.T) {
 	for name, open := range transactionalBackends() {
 		t.Run(name, func(t *testing.T) {
 			s := open(t)
-			inh, _ := NewInheritableStorage(s)
+			inh := NewChambers(s, true)
 			// put writes a chamber at key and returns its revision.
 			put := func(key string) uint64 {
 				t.Helper()
@@ -502,15 +502,15 @@ func TestInheritedRevision(t *testing.T) {
 			}
 
 			own := put("/a/b/")
-			if got := versionOf(t, inh, "/a/b/"); got != own {
+			if got := viewVersion(t, inh, "/a/b/"); got != own {
 				t.Errorf("without parents: %d, want the chamber's own %d", got, own)
 			}
 			for _, parent := range []string{"/a/", "/", "/a/b/"} {
 				rev := put(parent)
-				if got := versionOf(t, inh, "/a/b/"); got != rev {
+				if got := viewVersion(t, inh, "/a/b/"); got != rev {
 					t.Errorf("after writing %s: %d, want %d", parent, got, rev)
 				}
-				lin, err := ReadLineage(ctx, inh, "/a/b/")
+				lin, err := inh.Lineage(ctx, "/a/b/")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -522,8 +522,8 @@ func TestInheritedRevision(t *testing.T) {
 	}
 
 	// storage without revisions has none to report
-	plain, _ := NewInheritableStorage(newLineageTree(nil))
-	if got := versionOf(t, plain, "/a/b/"); got != 0 {
+	plain := NewChambers(newLineageTree(nil), true)
+	if got := viewVersion(t, plain, "/a/b/"); got != 0 {
 		t.Errorf("unversioned storage: revision %d, want 0", got)
 	}
 }
@@ -542,7 +542,7 @@ var sealTree = map[string]string{
 
 func TestMergeSeals(t *testing.T) {
 	ctx := context.Background()
-	inh, _ := NewInheritableStorage(&mapStorage{entries: maps.Clone(sealTree)})
+	inh := NewChambers(&mapStorage{entries: maps.Clone(sealTree)}, true)
 
 	tests := []struct {
 		path         string
@@ -582,7 +582,7 @@ func TestMergeSeals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
-			lin, err := inh.(Layered).Layers(ctx, tt.path)
+			lin, err := inh.Lineage(ctx, tt.path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -601,7 +601,7 @@ func TestMergeSeals(t *testing.T) {
 			}
 
 			// Get serves the same view
-			entry, err := inh.Get(ctx, tt.path)
+			entry, err := inh.View(ctx, tt.path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -616,7 +616,7 @@ func TestMergeSeals(t *testing.T) {
 			}
 
 			// Ancestry agrees with the lineage
-			lin, err = inh.(Layered).Layers(ctx, tt.path)
+			lin, err = inh.Lineage(ctx, tt.path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -642,7 +642,7 @@ func TestAncestry(t *testing.T) {
 	src := &mapStorage{entries: entries}
 
 	ancestry := func(s Storage, inheritable bool, p string) (*Ancestry, error) {
-		lin, err := BuildLineage(ctx, RawLayers(s), p, inheritable)
+		lin, err := buildLineage(ctx, layersOf(s), p, inheritable)
 		if err != nil {
 			return nil, err
 		}
@@ -686,18 +686,18 @@ func TestAncestry(t *testing.T) {
 	if _, err := ancestry(src, true, "/broken/child/"); !errors.As(err, &ce) || ce.Path != "/broken/" {
 		t.Errorf("below a broken parent: %v, want its ChamberError", err)
 	}
-	inh, _ := NewInheritableStorage(src)
-	if _, err := inh.Get(ctx, "/broken/child/"); !errors.As(err, &ce) || ce.Path != "/broken/" {
+	inh := NewChambers(src, true)
+	if _, err := inh.View(ctx, "/broken/child/"); !errors.As(err, &ce) || ce.Path != "/broken/" {
 		t.Errorf("a read below the broken parent: %v, want the same ChamberError", err)
 	}
 
 	if got, err := ancestry(src, false, "/t/a/"); err != nil || len(got.Seals) != 0 || len(got.Constraints) != 0 {
 		t.Errorf("without inheritance: %+v, %v; want nothing sealed or constrained", got, err)
 	}
-	if _, err := inh.(Layered).Layers(ctx, "/t/../x/"); !errors.Is(err, ErrInvalidPath) {
+	if _, err := inh.Lineage(ctx, "/t/../x/"); !errors.Is(err, ErrInvalidPath) {
 		t.Errorf("a path with ..: %v, want ErrInvalidPath", err)
 	}
-	if _, err := ReadLineage(ctx, src, "/t/../x/"); !errors.Is(err, ErrInvalidPath) {
+	if _, err := NewChambers(src, false).Lineage(ctx, "/t/../x/"); !errors.Is(err, ErrInvalidPath) {
 		t.Errorf("a path with .. without inheritance: %v, want ErrInvalidPath", err)
 	}
 	src.failing = map[string]error{"/t/": errors.New("boom")}
@@ -721,7 +721,7 @@ func TestBuildLineage(t *testing.T) {
 		return ls
 	}
 
-	lin, err := BuildLineage(ctx, RawLayers(src), "/x/y/z/", true)
+	lin, err := buildLineage(ctx, layersOf(src), "/x/y/z/", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,12 +732,12 @@ func TestBuildLineage(t *testing.T) {
 		t.Error("a path without a chamber is Stored")
 	}
 
-	lin, err = BuildLineage(ctx, RawLayers(src), "/x/y/", false)
+	lin, err = buildLineage(ctx, layersOf(src), "/x/y/", false)
 	if err != nil || !lin.Stored() || !slices.Equal(summary(lin), []string{"/x/y/=ok[b]"}) {
 		t.Errorf("without inheritance: %v, %v; want the chamber alone", lin, err)
 	}
 
-	lin, err = BuildLineage(ctx, RawLayers(src), "/bad/c/", true)
+	lin, err = buildLineage(ctx, layersOf(src), "/bad/c/", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,7 +747,26 @@ func TestBuildLineage(t *testing.T) {
 
 	// reads go farthest first, so a failed read reports the farthest
 	src.failing = map[string]error{"/": errors.New("root"), "/x/": errors.New("x")}
-	if _, err := BuildLineage(ctx, RawLayers(src), "/x/y/", true); err == nil || err.Error() != "root" {
+	if _, err := buildLineage(ctx, layersOf(src), "/x/y/", true); err == nil || err.Error() != "root" {
 		t.Errorf("failed reads: %v, want the farthest's", err)
 	}
+}
+
+// layersOf returns a LayerReader that reads each chamber from s, as stored,
+// without the parse cache Chambers.Layer keeps.
+func layersOf(s Storage) LayerReader {
+	return func(ctx context.Context, p string) (Layer, error) {
+		return ReadLayer(ctx, s, p)
+	}
+}
+
+// viewVersion returns the revision of the inherited view at p, failing the
+// test when it cannot be read.
+func viewVersion(t *testing.T, c *Chambers, p string) uint64 {
+	t.Helper()
+	e, err := c.View(context.Background(), p)
+	if err != nil {
+		t.Fatalf("View %s: %v", p, err)
+	}
+	return e.Version
 }

@@ -151,26 +151,26 @@ func TestScanMatchesListAndGet(t *testing.T) {
 
 // testReadTreeMatches checks that ReadTree over s, which scans, yields the
 // views it yields over s read one path at a time, which are those
-// InheritableStorage.Get returns.
+// Chambers.View returns.
 func testReadTreeMatches(t *testing.T, s Storage, root string, paths []string) {
 	t.Helper()
 	ctx := context.Background()
-	scanning, _ := NewInheritableStorage(s)
-	reading, _ := NewInheritableStorage(unscanned{s})
-	got := collectViews(t, ReadTree(ctx, scanning, paths))
-	want := collectViews(t, ReadTree(ctx, reading, paths))
+	scanning := NewChambers(s, true)
+	reading := NewChambers(unscanned{s}, true)
+	got := collectViews(t, scanning.ReadTree(ctx, paths))
+	want := collectViews(t, reading.ReadTree(ctx, paths))
 	if !slices.Equal(got, want) {
 		t.Errorf("ReadTree(%s) scanning =\n  %q\nreading each path =\n  %q", root, got, want)
 	}
 	// and each view is what Get returns
-	for v, err := range ReadTree(ctx, scanning, paths) {
+	for v, err := range scanning.ReadTree(ctx, paths) {
 		if err != nil {
 			t.Fatalf("walk: %v", err)
 		}
 		if v.Path == root && !v.Stored {
 			continue
 		}
-		e, err := scanning.Get(ctx, v.Path)
+		e, err := scanning.View(ctx, v.Path)
 		if err != nil {
 			if v.Err == nil || v.Err.Error() != err.Error() {
 				t.Errorf("%s: view error %v, Get error %v", v.Path, v.Err, err)
@@ -290,17 +290,17 @@ func TestCacheableDoesNotScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inh, _ := NewInheritableStorage(c)
-	if _, ok := Raw(inh).(Scanner); ok {
+	inh := NewChambers(c, true)
+	if _, ok := inh.Store().(Scanner); ok {
 		t.Fatal("cacheable is a Scanner")
 	}
-	mustPut(t, inh, "/a/", `{"rules":{}}`)
-	mustPut(t, inh, "/a/b/", `{"rules":{}}`)
-	paths, err := ListTree(context.Background(), inh, "/a/", 0)
+	mustPut(t, inh.Store(), "/a/", `{"rules":{}}`)
+	mustPut(t, inh.Store(), "/a/b/", `{"rules":{}}`)
+	paths, err := ListTree(context.Background(), inh.Store(), "/a/", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for v, err := range ReadTree(context.Background(), inh, paths) {
+	for v, err := range inh.ReadTree(context.Background(), paths) {
 		if err != nil || v.Revision != 0 {
 			t.Errorf("%s: revision %d, error %v; want 0, nil (cacheable reads carry no version)", v.Path, v.Revision, err)
 		}
@@ -404,16 +404,16 @@ func BenchmarkSubtreeRead(b *testing.B) {
 				s    Storage
 			}{{"scan", countingScanner{countingStorage: counted, sc: sc}}, {"levels", counted}} {
 				b.Run(way.name, func(b *testing.B) {
-					inh, _ := NewInheritableStorage(way.s)
+					inh := NewChambers(way.s, true)
 					calls.Store(0)
 					views, reads := 0, 0
 					for b.Loop() {
 						reads++
-						paths, err := ListTree(ctx, inh, "/prod/tenants/", 0)
+						paths, err := ListTree(ctx, inh.Store(), "/prod/tenants/", 0)
 						if err != nil {
 							b.Fatal(err)
 						}
-						for _, err := range ReadTree(ctx, inh, paths) {
+						for _, err := range inh.ReadTree(ctx, paths) {
 							if err != nil {
 								b.Fatal(err)
 							}

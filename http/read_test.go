@@ -28,10 +28,7 @@ func newBrokenParentReader(t *testing.T) *chamberReader {
 			t.Fatal(err)
 		}
 	}
-	inh, err := storage.NewInheritableStorage(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	inh := storage.NewChambers(raw, true)
 	return newChamberReader(inh, newBroker(0), time.Second)
 }
 

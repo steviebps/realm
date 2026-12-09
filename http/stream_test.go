@@ -20,7 +20,7 @@ func newTestHandler(t *testing.T) http.Handler {
 	if err != nil {
 		t.Fatalf("could not create storage: %v", err)
 	}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: stg, RequestTimeout: DefaultHandlerTimeout})
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, false), RequestTimeout: DefaultHandlerTimeout})
 	if err != nil {
 		t.Fatalf("could not create handler: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestStreamChamberFramesMultiLinePayloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHandler(context.Background(), HandlerConfig{Storage: stg})
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, false)})
 	if err != nil {
 		t.Fatal(err)
 	}

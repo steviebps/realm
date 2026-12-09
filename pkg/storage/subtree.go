@@ -26,7 +26,7 @@ var ErrSubtreeTooLarge = errors.New("the subtree holds too many chambers")
 // paths returned. At "/", realm's reserved paths (see ReservedPrefix) are left
 // out.
 //
-// When the innermost storage (see Raw) is a Scanner, ListTree reads every key
+// When s is a Scanner, ListTree reads every key
 // below root with one ScanKeys and derives the paths that only lead to
 // chambers from them; otherwise it lists each level of the tree with List.
 // The paths are the same either way.
@@ -41,7 +41,7 @@ func ListTree(ctx context.Context, s Storage, root string, limit int) ([]string,
 
 	var paths []string
 	var err error
-	if sc, ok := find[Scanner](s); ok {
+	if sc, ok := s.(Scanner); ok {
 		span.SetAttributes(attribute.Bool("realm.subtree.scan", true))
 		paths, err = scanTree(ctx, sc, root, limit)
 	} else {
@@ -140,7 +140,7 @@ func listTree(ctx context.Context, s Storage, root string, limit int) ([]string,
 type LayerReader func(ctx context.Context, p string) (Layer, error)
 
 // ReadLayer reads the chamber stored at the canonical path p from s, which
-// should hold chambers as written (see Raw). When no chamber is stored there,
+// holds chambers as written (see Chambers.Store). When no chamber is stored there,
 // the layer has neither Chamber nor Err; when it cannot be parsed, Err is a
 // ChamberError. A failed read is returned as an error.
 func ReadLayer(ctx context.Context, s Storage, p string) (Layer, error) {
@@ -160,13 +160,13 @@ func readLayerWith(ctx context.Context, s Storage, p string, parse func(string, 
 }
 
 // ScanLayers reads the chamber stored at each of paths, which ListTree
-// returned (the root first), with one Scan of the root when Raw(s) is a
-// Scanner, as ReadLayer would read each: a path with no chamber stored has a
-// layer with neither Chamber nor Err. Entries written below the root after
-// the paths were listed are left out. ok is false, and nothing is read, when
-// Raw(s) is not a Scanner. The layers are held in memory together.
+// returned (the root first), with one Scan of the root when s is a Scanner,
+// as ReadLayer would read each: a path with no chamber stored has a layer
+// with neither Chamber nor Err. Entries written below the root after the
+// paths were listed are left out. ok is false, and nothing is read, when s
+// is not a Scanner. The layers are held in memory together.
 func ScanLayers(ctx context.Context, s Storage, paths []string) (layers map[string]Layer, ok bool, err error) {
-	sc, ok := find[Scanner](s)
+	sc, ok := s.(Scanner)
 	if !ok || len(paths) == 0 {
 		return nil, ok, nil
 	}
@@ -193,8 +193,8 @@ func ScanLayers(ctx context.Context, s Storage, paths []string) (layers map[stri
 }
 
 // ReadLayers reads the chamber stored at each of paths, which ListTree
-// returned (the root first), as ReadLayer would: with one Scan when Raw(s)
-// is a Scanner (see ScanLayers), and one read of s each otherwise. The
+// returned (the root first), as ReadLayer would: with one Scan when s is a
+// Scanner (see ScanLayers), and one read of s each otherwise. The
 // layers are held in memory together.
 func ReadLayers(ctx context.Context, s Storage, paths []string) (map[string]Layer, error) {
 	if layers, scanned, err := ScanLayers(ctx, s, paths); scanned || err != nil {
@@ -209,21 +209,6 @@ func ReadLayers(ctx context.Context, s Storage, paths []string) (map[string]Laye
 		layers[p] = l
 	}
 	return layers, nil
-}
-
-// RawLayers returns a LayerReader that reads each chamber from Raw(s).
-func RawLayers(s Storage) LayerReader {
-	raw := Raw(s)
-	return func(ctx context.Context, p string) (Layer, error) {
-		return ReadLayer(ctx, raw, p)
-	}
-}
-
-// IsInheritable reports whether s applies inheritance to the chambers it
-// reads (see Layered).
-func IsInheritable(s Storage) bool {
-	_, ok := find[Layered](s)
-	return ok
 }
 
 // View is the view of one path of a subtree: the chamber a plain read of the
@@ -242,24 +227,24 @@ type View struct {
 	// storage does not track revisions.
 	Revision uint64
 	// Err says why the view cannot be built: the chamber, or one it
-	// inherits from, cannot be parsed. It is the error InheritableStorage.Get
+	// inherits from, cannot be parsed. It is the error Chambers.View
 	// returns for Path, and wraps a ChamberError.
 	Err error
 }
 
-// BuildView builds the view of the canonical path p from the chambers read
+// buildView builds the view of the canonical path p from the chambers read
 // returns. With inheritable, it merges p's chamber with every ancestor it
-// consults, exactly as InheritableStorage.Get does; otherwise the view is
+// consults, exactly as Chambers.View does; otherwise the view is
 // p's chamber alone. When no chamber is stored at p, the view is built from
 // its ancestors alone (Stored is false), and is empty without any.
 //
 // A chamber that cannot be parsed sets the view's Err; a failed read, or a
 // path storage refuses (see ValidatePath), is returned as an error.
-func BuildView(ctx context.Context, read LayerReader, p string, inheritable bool) (View, error) {
+func buildView(ctx context.Context, read LayerReader, p string, inheritable bool) (View, error) {
 	if err := ValidatePath(p); err != nil {
 		return View{}, err
 	}
-	lin, err := BuildLineage(ctx, read, p, inheritable)
+	lin, err := buildLineage(ctx, read, p, inheritable)
 	if err != nil {
 		return View{}, err
 	}
@@ -268,41 +253,14 @@ func BuildView(ctx context.Context, read LayerReader, p string, inheritable bool
 	return v, nil
 }
 
-// WalkTree yields the view of each path in paths, which ListTree returned:
+// walkTree yields the view of each path in paths, which ListTree returned:
 // the root's view always, then the view of each path below it that holds a
-// chamber, parents before children. It reads each chamber through read at
-// most once, keeping those above the root and along the path being walked,
-// and merges every view from them in memory. A view that cannot be built is
-// yielded with its Err, and the walk carries on; a failed read ends it with
-// that error.
-func WalkTree(ctx context.Context, read LayerReader, inheritable bool, paths []string) iter.Seq2[View, error] {
-	return walkTree(ctx, read, inheritable, paths, nil)
-}
-
-// ReadTree yields the view of each path in paths, which ListTree returned for
-// s, as WalkTree does with RawLayers(s): the same views, with the same
-// errors and revisions, in the same order.
-//
-// When the innermost storage (see Raw) is a Scanner, ReadTree reads the
-// chambers at and below the root with one Scan instead of a Get each, once it
-// has read the root's ancestors, which lie outside the scan, with Get. It
-// matches the scanned entries to paths as they arrive (both are in byte
-// order), and keeps only the chambers above the root and along the path
-// being walked, as WalkTree does; how much of the subtree the scan itself
-// holds at once is up to the backend (see each one's Scan). As with WalkTree,
-// a chamber created after ListTree listed the paths is left out, and one
-// deleted since is not Stored. A failed read of the root's ancestors is
-// reported before a failed scan.
-func ReadTree(ctx context.Context, s Storage, paths []string) iter.Seq2[View, error] {
-	var scan func(context.Context, string) iter.Seq2[*StorageEntry, error]
-	if sc, ok := find[Scanner](s); ok {
-		scan = sc.Scan
-	}
-	return walkTree(ctx, RawLayers(s), IsInheritable(s), paths, scan)
-}
-
-// walkTree is WalkTree, reading the chambers at and below the root with scan
-// when it is not nil (see ReadTree).
+// chamber, parents before children (see Chambers.ReadTree). It reads each
+// chamber through read at most once, keeping those above the root and along
+// the path being walked, and merges every view from them in memory, reading
+// the chambers at and below the root with scan when it is not nil. A view
+// that cannot be built is yielded with its Err, and the walk carries on; a
+// failed read ends it with that error.
 func walkTree(ctx context.Context, read LayerReader, inheritable bool, paths []string, scan func(context.Context, string) iter.Seq2[*StorageEntry, error]) iter.Seq2[View, error] {
 	return func(yield func(View, error) bool) {
 		if len(paths) == 0 {
@@ -388,7 +346,7 @@ func walkTree(ctx context.Context, read LayerReader, inheritable bool, paths []s
 				}
 				known[p] = l
 			}
-			v, err := BuildView(ctx, cached, p, inheritable)
+			v, err := buildView(ctx, cached, p, inheritable)
 			if err != nil {
 				fail(p, err)
 				return
