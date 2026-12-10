@@ -121,7 +121,7 @@ it from Node.
 
 3. Read it from Node, in `flags.mjs`:
 
-   ```ts
+   ```js
    import { ServerClient } from '@steviebps/realm-sdk';
 
    const realm = new ServerClient({ address: 'http://localhost:8080', path: '/prod/checkout/' });
@@ -173,7 +173,10 @@ const realm = new ServerClient({
   version: process.env.APP_VERSION, // the "version" attribute, for semver rules
 });
 
-await realm.start(); // resolves once the chamber has loaded
+// Resolves once the chamber has loaded. If realm is unreachable, it rejects
+// (after onError reports why) but keeps retrying, and getters return your
+// fallbacks until then: don't let that stop your service.
+await realm.start().catch(() => {});
 ```
 
 Pass a context to each getter, with the attributes your rules target:
@@ -201,7 +204,7 @@ read, and with `pathTemplate` the template is resolved once:
 const flags = realm.pin(context);
 flags.bool('new-checkout', false);
 flags.number('max-items', 50);
-span.setAttribute('realm.revision', flags.revision() ?? 0);
+span.setAttribute('realm.revision', String(flags.revision() ?? 0));
 ```
 
 A flag of a type this version of the SDK doesn't know, or a rule with an
@@ -237,7 +240,7 @@ const realm = new ServerClient({
   token: process.env.REALM_TOKEN, // a read key for /prod/tenants/
   pathTemplate: '/prod/tenants/{tenantId}/{locationId}/',
 });
-await realm.start(); // reads and watches every chamber below /prod/tenants/
+await realm.start().catch(() => {}); // reads and watches every chamber below /prod/tenants/
 
 const context = { key: user.id, attributes: { tenantId: 't-42', locationId: 'loc-7' } };
 realm.bool('new-checkout', context, false); // evaluated against /prod/tenants/t-42/loc-7/
@@ -282,12 +285,14 @@ const flags = new BrowserClient({
   context: { key: user.id, attributes: { tenantId: user.tenantId } },
 });
 
-await flags.start(); // resolves once the first evaluation has arrived
+const unsubscribe = flags.subscribe(() => render()); // runs when any value changes
+
+// Resolves once the first evaluation has arrived. If that fails, getters
+// return their fallbacks while the client retries.
+await flags.start().catch(() => {});
 
 flags.bool('new-checkout', false);
 flags.string('banner', '');
-
-const unsubscribe = flags.subscribe(() => render()); // runs when any value changes
 ```
 
 When the user changes, such as on sign-in, re-evaluate for the new context:
@@ -312,7 +317,7 @@ network (a PWA reloaded offline, say) serves every flag's fallback until the
 server answers. Two options give it values to start from:
 
 ```ts
-import { BrowserClient, indexedDbAdapter, localStorageAdapter } from '@steviebps/realm-sdk';
+import { BrowserClient, localStorageAdapter } from '@steviebps/realm-sdk';
 
 const flags = new BrowserClient({
   address: 'https://realm.example.com',
@@ -462,9 +467,9 @@ from the same values, then keeps them current.
    import { renderToString } from 'react-dom/server';
 
    const realm = new ServerClient({ address: 'https://realm.example.com', token: process.env.REALM_TOKEN, path: '/prod/web/' });
-   await realm.start(); // once, at startup
+   await realm.start().catch(() => {}); // once, at startup
 
-   app.get('*', (req, res) => {
+   app.get('/{*splat}', (req, res) => {
      const initialState = realm.initialState({ key: req.user.id, attributes: { tenantId: req.user.tenantId } });
      const html = renderToString(<App flags={createFlags(initialState)} />);
      res.send(`<!doctype html><div id="root">${html}</div>
@@ -595,7 +600,7 @@ Then each rule decides which 20% it serves:
 ```ts
 import { serverVisitorId } from '@steviebps/realm-sdk';
 
-app.get('*', (req, res) => {
+app.get('/{*splat}', (req, res) => {
   const visitor = serverVisitorId(req.headers.cookie);
   if (visitor.setCookie) res.append('Set-Cookie', visitor.setCookie);
   const initialState = realm.initialState(contextFor(req.user, visitor.id));

@@ -2,28 +2,8 @@
     "rules": {
         "port": {
             "type": "number",
-            "value": 80,
+            "value": 3000,
             "targeting": [
-                {
-                    "id": "v0-v1",
-                    "clauses": [
-                        {
-                            "attribute": "version",
-                            "op": "semverGte",
-                            "values": [
-                                "v0.0.1"
-                            ]
-                        },
-                        {
-                            "attribute": "version",
-                            "op": "semverLte",
-                            "values": [
-                                "v2.0.0"
-                            ]
-                        }
-                    ],
-                    "value": 3001
-                },
                 {
                     "id": "v2",
                     "clauses": [
@@ -43,12 +23,32 @@
                         }
                     ],
                     "value": 3002
+                },
+                {
+                    "id": "v0-v1",
+                    "clauses": [
+                        {
+                            "attribute": "version",
+                            "op": "semverGte",
+                            "values": [
+                                "v0.0.1"
+                            ]
+                        },
+                        {
+                            "attribute": "version",
+                            "op": "semverLte",
+                            "values": [
+                                "v2.0.0"
+                            ]
+                        }
+                    ],
+                    "value": 3001
                 }
             ]
         },
         "message": {
             "type": "string",
-            "value": "<html><body><h1>Hello, world!!!</h1></body></html>"
+            "value": "Hello from realm!"
         },
         "custom": {
             "type": "custom",

@@ -5,10 +5,10 @@ day-to-day workflow, and the conventions the codebase follows.
 
 ## Prerequisites
 
-- **Go** 1.25+ (CI tests against 1.24.x–1.26.x).
-- **Node** 20+ and npm — only needed to build the embedded web UI
+- **Go** 1.27.3+, the version `go.mod` requires (CI uses the same).
+- **Node** 22.18+ and npm — only needed to build the embedded web UI
   (`http/realm-ui`). Not required for backend-only work.
-- **golangci-lint** v2.5+ — for `make lint`
+- **golangci-lint** v2.15+ (the version CI uses) — for `make lint`
   (https://golangci-lint.run/welcome/install/).
 
 ## Getting started
@@ -39,7 +39,7 @@ Flag content (including targeting rules and rollouts) is set by writing a chambe
 via the web UI. For example, with the server running:
 
 ```bash
-curl -X POST http://localhost:8080/v1/chambers/root \
+curl -X POST http://localhost:8080/v1/chambers/prod/checkout/ \
   -H 'Content-Type: application/json' \
   -d '{"rules":{"new-checkout":{"type":"boolean","value":false,
         "targeting":[{"value":true,"rollout":{"percentage":20}}]}}}'

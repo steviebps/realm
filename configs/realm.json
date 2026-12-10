@@ -5,19 +5,11 @@
     "server": {
         "storage": "cacheable",
         "port": "8080",
-        "certFile": "",
-        "keyFile": "",
-        "logLevel": "",
         "inheritable": true,
         "options": {
-            "path": "./.realm",
             "cache": "bigcache",
-            "source": "boltdb",
-            "shards": "",
-            "life_window": "",
-            "clean_window": "",
-            "bucket": "",
-            "project_id": ""
+            "source": "file",
+            "path": "./.realm"
         }
     }
 }
