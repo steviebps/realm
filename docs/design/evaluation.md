@@ -106,7 +106,7 @@ const realm = new ServerClient({
   attributes: { environment: 'prod' }, // process-wide defaults
   version: '2.4.0',
 });
-await realm.start();
+await realm.start().catch(() => {}); // on failure, it retries; getters return fallbacks meanwhile
 realm.bool('new-checkout', { key: userId, attributes: { tenantId } }, false);
 
 // Browser: an evaluate key, one context at a time.
@@ -116,10 +116,10 @@ const flags = new BrowserClient({
   path: '/prod/checkout/',
   context: { key: userId, attributes: { tenantId } },
 });
-await flags.start();
-flags.bool('new-checkout', false);
 flags.subscribe(() => render());
-await flags.identify({ key: otherUser }); // re-evaluates for a new context
+await flags.start().catch(() => {});
+flags.bool('new-checkout', false);
+await flags.identify({ key: otherUserId }); // re-evaluates for a new context
 ```
 
 `@steviebps/realm-sdk/react` wraps a `BrowserClient` for React 18+: a `RealmProvider`

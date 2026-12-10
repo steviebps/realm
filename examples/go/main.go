@@ -1,3 +1,14 @@
+// Command example is a web service that reads its flags from realm with the
+// Go SDK, and shuts down gracefully.
+//
+// Start a realm server, load the example's chamber, and run it:
+//
+//	realm server --dev
+//	realm client put /prod/checkout/ -f examples/go/chambers.json --address http://localhost:8080
+//	go run ./examples/go
+//
+// It listens on the port the "port" flag gives its version, and serves
+// the "message" flag at / and the "custom" flag at /custom.
 package main
 
 import (
@@ -14,7 +25,6 @@ import (
 
 	"github.com/steviebps/realm/client"
 	realm "github.com/steviebps/realm/pkg"
-	realmtrace "github.com/steviebps/realm/trace"
 )
 
 type CustomStruct struct {
@@ -22,19 +32,12 @@ type CustomStruct struct {
 }
 
 func main() {
-	ctx := context.Background()
-	shutdownFn, err := realmtrace.SetupOtelInstrumentation(ctx, false, "v1.0.0")
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer func() { _ = shutdownFn(ctx) }()
-
-	client, err := client.NewHttpClient(&client.HttpClientConfig{Address: "http://localhost:8080", Token: os.Getenv("REALM_TOKEN")})
+	c, err := client.NewHttpClient(&client.HttpClientConfig{Address: "http://localhost:8080", Token: os.Getenv("REALM_TOKEN")})
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	rlm, err := realm.NewRealm(realm.WithHttpClient(client), realm.WithVersion("v1.0.0"), realm.WithPath("/a new thing"), realm.WithPollingInterval(1*time.Minute))
+	rlm, err := realm.NewRealm(realm.WithHttpClient(c), realm.WithVersion("v1.0.0"), realm.WithPath("/prod/checkout/"))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -45,19 +48,19 @@ func main() {
 	}
 	defer rlm.Stop()
 
-	bootCtx := rlm.NewContext(ctx)
+	bootCtx := rlm.NewContext(context.Background())
 	port, _ := rlm.Float64(bootCtx, "port", 3000)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		message, _ := rlm.String(r.Context(), "message", "DEFAULT")
+		message, _ := rlm.String(r.Context(), "message", "Hello, world!")
 		// plain text: a flag value is data, never markup
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte(message))
 	})
 
 	mux.HandleFunc("/custom", func(w http.ResponseWriter, r *http.Request) {
-		var custom *CustomStruct
+		var custom CustomStruct
 		if err := rlm.CustomValue(r.Context(), "custom", &custom); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -76,7 +79,7 @@ func main() {
 	server := &http.Server{Addr: fmt.Sprintf(":%d", int(port)), Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 
 	go func() {
-		log.Println("Listening on :", port)
+		log.Printf("listening on %s", server.Addr)
 		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			log.Fatal(err)
 		}
