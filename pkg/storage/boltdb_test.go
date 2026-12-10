@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -47,6 +49,40 @@ func writeRawBolt(t *testing.T, dir string, buckets map[string]map[string]string
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestBoltCreatesItsDirectory checks that the database opens in a directory
+// that does not exist yet, creating it and any missing parents private to
+// their owner, as the file backend does, so that a config's path (./.realm in
+// a fresh checkout, say) works on the first run.
+func TestBoltCreatesItsDirectory(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		dir  string // the path option, below an empty directory
+	}{
+		{"missing", "realm"},
+		{"missing parents", filepath.Join("a", "b", "realm")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), tt.dir)
+			s := newBolt(t, dir)
+			mustPut(t, s, "/a/", `{}`)
+			if got := valueOf(t, s, "/a/"); got != `{}` {
+				t.Errorf("Get(/a/) = %s, want {}", got)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "realm.db")); err != nil {
+				t.Errorf("the database file: %v", err)
+			}
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Windows has no Unix permissions to check: it reports 0777
+			if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm&0o077 != 0 {
+				t.Errorf("%s has permissions %v, want them private to its owner (0700)", dir, perm)
+			}
+		})
 	}
 }
 

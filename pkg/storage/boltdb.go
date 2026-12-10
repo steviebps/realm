@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -54,7 +55,9 @@ var (
 // process (usually a running server) to release its exclusive lock.
 const boltLockTimeout = time.Second
 
-// NewBoltStorage creates a new BoltDB storage backend
+// NewBoltStorage opens the database realm.db in the directory conf["path"],
+// creating the directory, with any missing parents, and the database if they
+// do not exist.
 func NewBoltStorage(conf map[string]string) (Storage, error) {
 	var err error
 	path := conf["path"]
@@ -62,6 +65,11 @@ func NewBoltStorage(conf map[string]string) (Storage, error) {
 		return nil, fmt.Errorf("'path' must be set")
 	}
 
+	// bbolt creates the database file, not its directory: create it private
+	// to its owner, as the file backend does
+	if err = os.MkdirAll(path, 0o700); err != nil {
+		return nil, err
+	}
 	file := filepath.Join(path, "realm.db")
 	db, err := bolt.Open(file, 0600, &bolt.Options{Timeout: boltLockTimeout})
 	if err != nil {
