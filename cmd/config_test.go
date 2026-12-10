@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/steviebps/realm/pkg/storage"
 )
 
 // isolateConfig points the default config locations at empty temporary
@@ -124,6 +125,36 @@ func TestLoadConfigNamedFileMustExist(t *testing.T) {
 
 	if _, _, err := loadConfig(testCmd(t)); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("loadConfig with a missing $%s: err = %v", ConfigEnv, err)
+	}
+}
+
+// TestSampleConfigOpensStorage checks that the server can open the storage of
+// configs/realm.json, the sample config that the README starts from and that
+// release archives ship, read as `realm server --config` reads it. Its storage
+// path is resolved below an empty directory, where ./.realm does not exist
+// yet, as in a fresh checkout.
+func TestSampleConfigOpensStorage(t *testing.T) {
+	ctx := context.Background()
+	sample := filepath.Join("..", "configs", "realm.json")
+	config, _, err := loadConfig(testCmd(t, "--config", sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := config.Server
+	server.StorageOptions["path"] = filepath.Join(t.TempDir(), server.StorageOptions["path"])
+
+	chambers, err := storage.Open(ctx, server.StorageType, server.StorageOptions, server.Inheritable)
+	if err != nil {
+		t.Fatalf("opening %s's %q storage: %v", sample, server.StorageType, err)
+	}
+	defer func() {
+		if err := chambers.Close(ctx); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+	root, err := chambers.Store().Get(ctx, "/")
+	if err != nil || string(root.Value) != `{"rules":{}}` {
+		t.Errorf("root = %v, %v; want the empty chamber Open creates", root, err)
 	}
 }
 
