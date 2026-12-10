@@ -4,6 +4,10 @@
 BINARY := realm
 UI_DIR  := http/realm-ui
 
+# govulncheck's version, pinned so CI and local runs agree; bump it by hand
+# (Dependabot does not see a `go run` version)
+GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
+
 .DEFAULT_GOAL := help
 
 .PHONY: help
@@ -68,6 +72,10 @@ vet: ## Run go vet
 .PHONY: lint
 lint: ## Run golangci-lint (see .golangci.yml)
 	golangci-lint run
+
+.PHONY: vuln
+vuln: ## Report known vulnerabilities the code reaches (Go and modules)
+	go run $(GOVULNCHECK) ./...
 
 .PHONY: tidy
 tidy: ## Tidy go.mod / go.sum

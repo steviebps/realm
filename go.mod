@@ -2,6 +2,8 @@ module github.com/steviebps/realm
 
 go 1.27.3
 
+toolchain go1.27.4
+
 require (
 	cloud.google.com/go/storage v1.70.0
 	github.com/NYTimes/gziphandler v1.1.1

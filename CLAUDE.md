@@ -195,6 +195,7 @@ make test-race    # go test -race ./...   (CI's gate)
 make lint         # golangci-lint run
 make fmt          # gofmt -w
 make vet          # go vet ./...
+make vuln         # govulncheck ./...   (CI runs it; Go fixes land via go.mod's toolchain line)
 make run          # go run . server --dev   (bigcache, port 8080)
 make tidy         # go mod tidy
 make sdk-test     # typecheck, test, and build the TypeScript SDK
