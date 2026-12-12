@@ -112,6 +112,19 @@ jobs:
         with:
           version: v2.15
 
+  # Known vulnerabilities in the standard library and the modules realm
+  # requires, reported only where the code reaches them. The Go it scans is
+  # go.mod's toolchain, which the release binaries are built with too: a
+  # standard library fix lands by bumping that line.
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make vuln
+
   typescript-sdk:
     name: typescript sdk (node ${{ matrix.node }})
     strategy:
@@ -214,7 +227,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [go, postgres, etcd, lint, typescript-sdk, typescript-sdk-node18, ui, e2e]
+    needs: [go, postgres, etcd, lint, govulncheck, typescript-sdk, typescript-sdk-node18, ui, e2e]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
