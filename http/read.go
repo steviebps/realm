@@ -27,9 +27,10 @@ import (
 //   - What a principal may see. Reading a chamber needs CanRead on its path
 //     only: its inherited view includes flags from parent chambers the
 //     principal may not read, as a key scoped to one chamber must receive
-//     what it inherits. Seeing a parent chamber itself (inherit=layers) needs
-//     CanRead on each. Why a chamber cannot be parsed is told only to
-//     principals that may read it (see errorMessage, visibleError).
+//     what it inherits, and so does its lineage (inherit=layers), which
+//     lists each parent's own flags: the chamber is built from them. Why a
+//     chamber cannot be parsed is told only to principals that may read it
+//     (see errorMessage, visibleError).
 //   - Which reads are shared. Ordinary requests read storage directly, so a
 //     client always sees its own writes, even through another replica.
 //     Watch streams, which a write wakes all at once, share their reads and
@@ -73,10 +74,10 @@ type readResult struct {
 // subtrees are served by streamChamber and subtrees, which write as they
 // read.
 //
-// It refuses with a forbiddenError a principal who may not read q.Path, or
-// for a lineage, every parent chamber in it. It returns a NotFoundError when
-// no chamber is stored at q.Path (lists are never refused for it), and a
-// ChamberError, which p may not be told unless p may read it (see
+// It refuses with a forbiddenError a principal who may not read q.Path (one
+// who may reads its lineage, parents included). It returns a NotFoundError
+// when no chamber is stored at q.Path (lists are never refused for it), and
+// a ChamberError, which p may not be told unless p may read it (see
 // errorMessage), when the view cannot be built. errorStatus gives each
 // error's status.
 func (cr *chamberReader) Read(ctx context.Context, p *auth.Principal, q readQuery) (res readResult, err error) {
@@ -116,21 +117,16 @@ func (cr *chamberReader) Read(ctx context.Context, p *auth.Principal, q readQuer
 	return readResult{}, fmt.Errorf("a %s read is not served by Read", q.Mode)
 }
 
-// layers reads the lineage of the chamber at path (see layersView), once p
-// is known to read path.
+// layers reads the lineage of the chamber at path for p, who may read it
+// (see layersView).
 func (cr *chamberReader) layers(ctx context.Context, p *auth.Principal, path string) (readResult, error) {
 	lin, err := cr.chambers.Lineage(ctx, path)
 	if err != nil {
 		return readResult{}, err
 	}
-	for _, l := range lin.Layers[1:] {
-		if !p.CanRead(l.Path) {
-			return readResult{}, forbiddenf("not allowed to read the parent chambers of %s", path)
-		}
-	}
-	resp := layersView(lin)
-	if resp.Error != "" {
-		logging.Ctx(ctx).WarnCtx(ctx).Str("path", path).Str("error", resp.Error).Msg("the inherited view cannot be built")
+	resp, viewErr := layersView(lin, p)
+	if viewErr != nil {
+		logging.Ctx(ctx).WarnCtx(ctx).Str("path", path).Err(viewErr).Msg("the inherited view cannot be built")
 	}
 	data, err := json.Marshal(resp)
 	if err != nil {

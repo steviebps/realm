@@ -73,4 +73,17 @@ func TestClientKeys(t *testing.T) {
 	if out, _, _ := runKeys(t, srv.URL, adminKey, "list"); strings.Contains(out, id) {
 		t.Errorf("revoked key still listed: %q", out)
 	}
+
+	// --catalog lets a key label catalog values
+	t.Cleanup(func() { _ = clientKeysCreate.Flags().Set("catalog", "false") })
+	if _, msg, err := runKeys(t, srv.URL, adminKey, "create", "--name", "onboarding", "--access", "write", "--path", "/prod/tenants/", "--catalog"); err != nil || !strings.Contains(msg, "may label catalog values") {
+		t.Fatalf("create --catalog: %q, %v", msg, err)
+	}
+	if _, _, err := runKeys(t, srv.URL, adminKey, "create", "--name", "browser", "--access", "evaluate", "--catalog"); err == nil || !strings.Contains(err.Error(), "cannot label the catalog") {
+		t.Errorf("create an evaluate key with --catalog: err = %v, want refusal", err)
+	}
+	out, _, err = runKeys(t, srv.URL, adminKey, "list")
+	if err != nil || !regexp.MustCompile(`onboarding\s+write\s+/prod/tenants/\s.*\skey:admin\s+yes\s`).MatchString(out) {
+		t.Errorf("list = %q, %v; want the onboarding key labeling the catalog", out, err)
+	}
 }

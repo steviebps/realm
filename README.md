@@ -677,7 +677,7 @@ serves it at `/v1/openapi.json`. Every API response links to it with a
 |---|---|
 | `GET /v1/chambers/<path>` | Returns the chamber, with the flags that it inherits. |
 | `GET /v1/chambers/<path>?inherit=false` | Returns the chamber as stored, with an `ETag`. |
-| `GET /v1/chambers/<path>?inherit=layers` | Returns the chamber and each parent chamber its inherited view consults, nearest first, and which chamber serves each flag (`sources`). Also returns the flags that parents seal (`sealedBy`) and the definitions that those seals hide (`hidden`). Needs read access to each of those parent chambers. |
+| `GET /v1/chambers/<path>?inherit=layers` | Returns the chamber and each parent chamber its inherited view consults, nearest first, and which chamber serves each flag (`sources`). Also returns the flags that parents seal (`sealedBy`) and the definitions that those seals hide (`hidden`). Needs read access to the chamber only, as for the inherited view: its parents are what it is built from. |
 | `GET /v1/chambers/<path>?list=true` | Lists the chambers below the path. |
 | `GET /v1/chambers/<path>?watch=true` | Streams the chamber as server-sent events. |
 | `GET /v1/chambers/<path>?subtree=true` | Returns the chamber and every chamber below it, each with the flags that it inherits. Refer to [Serve many tenants and locations](#serve-many-tenants-and-locations). |
@@ -1084,7 +1084,9 @@ Authentication has three parts:
   browsers: it can only evaluate flags, so you can put it in front-end code. A
   `read` key is for server SDKs. A `write` key is for automation. Keep `read`
   and `write` keys secret: the server refuses them on requests from browsers.
-  A key gives access to its path and to all chambers below it.
+  A key gives access to its path and to all chambers below it. A `read` or
+  `write` key made with `--catalog` may also label values in the attribute
+  catalog, so automation can name the tenants or locations it creates.
 - **An admin key**, declared in the server config, for headless installs and
   automation. It can do everything an `admin` user can, including making and
   revoking API keys.

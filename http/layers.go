@@ -1,6 +1,7 @@
 package http
 
 import (
+	"github.com/steviebps/realm/auth"
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 )
@@ -11,7 +12,8 @@ const (
 	layerOK = "ok"
 	// layerMissing: there is no chamber at the layer's path; it contributes nothing.
 	layerMissing = "missing"
-	// layerInvalid: the chamber cannot be parsed; error says why.
+	// layerInvalid: the chamber cannot be parsed; error says why, or
+	// hiddenLayerError to those who may not read it.
 	layerInvalid = "invalid"
 )
 
@@ -44,19 +46,24 @@ type layersResponse struct {
 	// seal hides their definitions. Omitted when there are none or Error is
 	// set.
 	Hidden map[string][]string `json:"hidden,omitempty"`
-	// Error says why the inherited view cannot be built: the error the
-	// inherited GET of the path returns.
+	// Error says why the inherited view cannot be built, as far as the
+	// caller may be told (see visibleError): what a subtree read says of
+	// the path.
 	Error string `json:"error,omitempty"`
 }
 
-// layersView describes lin for a layers response.
-func layersView(lin *storage.Lineage) layersResponse {
-	resp := layersResponse{
+// layersView describes lin for a layers response to p, who may read the
+// chamber at its path, and so every layer of it: each parent's flags are
+// part of what the chamber is built from. Why a parent cannot be parsed is
+// told only if p may read the parent (see mayKnowWhy). viewErr is why the
+// inherited view cannot be built, in full, for the server's log.
+func layersView(lin *storage.Lineage, p *auth.Principal) (resp layersResponse, viewErr error) {
+	resp = layersResponse{
 		Inheritable: lin.Inheritable,
 		Layers:      make([]layerView, 0, len(lin.Layers)),
 	}
 	if res, err := lin.Resolve(); err != nil {
-		resp.Error = err.Error()
+		resp.Error, viewErr = visibleError(p, err), err
 	} else {
 		resp.Sources, resp.SealedBy, resp.Hidden = res.Sources, res.SealedBy, res.Hidden
 	}
@@ -65,6 +72,9 @@ func layersView(lin *storage.Lineage) layersResponse {
 		switch {
 		case l.Err != nil:
 			v.Status, v.Error = layerInvalid, l.Err.Error()
+			if !mayKnowWhy(p, l.Err) {
+				v.Error = hiddenLayerError
+			}
 		case l.Chamber == nil:
 			v.Status = layerMissing
 		default:
@@ -72,5 +82,5 @@ func layersView(lin *storage.Lineage) layersResponse {
 		}
 		resp.Layers = append(resp.Layers, v)
 	}
-	return resp
+	return resp, viewErr
 }

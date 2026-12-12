@@ -108,6 +108,8 @@ export type Principal = {
   access?: KeyAccess;
   /** The path a key's access is limited to. */
   path?: string;
+  /** Whether a key may label values in the attribute catalog. Omitted when it may not. */
+  catalog?: boolean;
 };
 
 export type Provider = {
@@ -137,6 +139,11 @@ export type ApiKey = {
   name: string;
   access: KeyAccess;
   path: string;
+  /**
+   * Whether the key may label values in the attribute catalog, whatever its path (without reading the catalog unless
+   * it is scoped to `/`). Omitted when it may not.
+   */
+  catalog?: boolean;
   createdAt: string;
   createdBy: string;
 };
@@ -146,6 +153,8 @@ export type NewKey = {
   name: string;
   access: KeyAccess;
   path?: string;
+  /** Lets the key label values in the attribute catalog; `read` and `write` keys only. */
+  catalog?: boolean;
 };
 
 /** A newly created key; the token is shown only once. */

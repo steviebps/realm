@@ -132,7 +132,7 @@ export type LoadedChamber = {
   etag: string | null;
   /** The chamber and the parent chambers it inherits from, or null when they could not be loaded. */
   lineage: Lineage | null;
-  /** Why the lineage could not be loaded: a ForbiddenError when the caller may not read every parent chamber. */
+  /** Why the lineage could not be loaded: a ForbiddenError when the server refuses it to the caller. */
   lineageError: Error | null;
   /** The flags the stored chamber writes as null, which own leaves out and saving it removes. */
   nullFlags: NullFlag[];
@@ -192,7 +192,7 @@ const loaded = (
 /**
  * Loads the chamber at path for editing: as stored, with its ETag, and the lineage it inherits from, all from one
  * read when the server sends the ETag with the lineage. Otherwise (an older server, a chamber that cannot be parsed,
- * or parents the caller may not read) it also reads the chamber on its own, and the lineage may then be from another
+ * or a lineage the server refuses) it also reads the chamber on its own, and the lineage may then be from another
  * moment.
  */
 export const getChamber = async (path: string): Promise<LoadedChamber> => {

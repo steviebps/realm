@@ -3,6 +3,7 @@ import {
   Alert,
   Badge,
   Button,
+  Checkbox,
   ClipboardWithIconText,
   Drawer,
   DrawerHeader,
@@ -31,6 +32,9 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
   const [name, setName] = useState('');
   const [access, setAccess] = useState<KeyAccess>('read');
   const [scope, setScope] = useState(path);
+  const [labelsCatalog, setLabelsCatalog] = useState(false);
+  // evaluate keys are public, so they cannot label the catalog
+  const mayLabel = access !== 'evaluate';
   const [created, setCreated] = useState<CreatedKey | null>(null);
 
   const create = useMutation({
@@ -58,7 +62,10 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
         <p className="text-sm text-gray-500 dark:text-gray-400">
           Browsers use an <strong>evaluate</strong> key, which only reveals the values a user receives, so it is safe to
           ship in front-end code. Backend services read flags with a <strong>read</strong> key; automation that changes
-          flags needs a <strong>write</strong> key. A key only works for chambers at or beneath its path.
+          flags needs a <strong>write</strong> key. A key only works for chambers at or beneath its path, and what they
+          inherit. A read or write key may also <strong>label catalog values</strong>, whatever its path, so automation
+          can name the tenants or locations it creates; it still can&apos;t read the catalog unless its path is{' '}
+          <code>/</code>.
         </p>
 
         {created && (
@@ -77,7 +84,12 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
           className="flex flex-col gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700"
           onSubmit={(e) => {
             e.preventDefault();
-            create.mutate({ name: name.trim(), access, path: scope });
+            create.mutate({
+              name: name.trim(),
+              access,
+              path: scope,
+              ...(mayLabel && labelsCatalog && { catalog: true }),
+            });
           }}
         >
           <div>
@@ -105,6 +117,12 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
               <TextInput id="key-path" value={scope} onChange={(e) => setScope(e.target.value)} />
             </div>
           </div>
+          {mayLabel && (
+            <div className="flex items-center gap-2">
+              <Checkbox id="key-catalog" checked={labelsCatalog} onChange={(e) => setLabelsCatalog(e.target.checked)} />
+              <Label htmlFor="key-catalog">May label catalog values</Label>
+            </div>
+          )}
           {create.error instanceof Error && <Alert color="failure">{create.error.message}</Alert>}
           <Button type="submit" size="sm" disabled={!name.trim() || create.isPending}>
             Create key
@@ -127,6 +145,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
                   <Badge color={key.access === 'write' ? 'warning' : key.access === 'evaluate' ? 'gray' : 'info'}>
                     {key.access}
                   </Badge>
+                  {key.catalog && <Badge color="purple">labels catalog</Badge>}
                   <code className="text-xs text-gray-500">{key.path}</code>
                 </div>
                 <div className="text-gray-500">

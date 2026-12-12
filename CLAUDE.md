@@ -36,7 +36,8 @@ attribute catalog (value → label) for the UI; storage includes S3,
 Postgres, and etcd, the last two safe for many replicas (writes are
 version-checked in the database, and every replica streams every change via
 LISTEN/NOTIFY or an etcd watch). Optional
-auth: path-scoped read/write **API keys** for SDKs and automation, an
+auth: path-scoped read/write **API keys** for SDKs and automation (a key
+created with the **catalog** capability may also label catalog values), an
 optional **admin key** declared in the config (for headless installs; it
 manages keys over `/v1/keys`), and optional OIDC / GitHub **sign-in** with
 viewer / editor / admin roles for the UI, each granted on every chamber or
@@ -152,12 +153,15 @@ model.
   `storage.Update`: it reads `historyKeys(paths...)`, and `recordRevision`
   returns the history's ops (refusing an index left unread).
 - **Principal** (`auth/`) — the caller of a request: an API key (`Access`
-  evaluate/read/write, `Path` scope), the config's admin key (`KindAdminKey`,
+  evaluate/read/write, `Path` scope, `Catalog`: may label catalog values),
+  the config's admin key (`KindAdminKey`,
   `RoleAdmin`), a signed-in user (`Role` on every chamber, plus the higher
   roles of `Paths`; `RoleAt(path)` combines them), or `auth.Anonymous`
   when the server has no `auth` config. Handlers read it with
   `auth.FromContext(ctx)` and check `CanEvaluate(path)` / `CanRead(path)` /
-  `CanWrite(path)` / `CanReadCatalog()` / `IsAdmin()`. Keys are hashed under `/_realm/keys/`; sessions are encrypted
+  `CanWrite(path)` / `CanReadCatalog()` / `CanLabelCatalog()` / `IsAdmin()`;
+  whoever may read a chamber may read its lineage (`?inherit=layers`),
+  parents included. Keys are hashed under `/_realm/keys/`; sessions are encrypted
   cookies; roles are recomputed from config on every request
   (`Config.RolesFor`: each role in `AccessConfig` takes one `Grant` or a
   list, and a grant's `Paths` limit it). The UI works out each chamber's

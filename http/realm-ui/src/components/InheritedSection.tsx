@@ -248,7 +248,8 @@ export const InheritedSection = ({ here, prov, loadError, onRetry, catalog, onOv
       {loadError instanceof ForbiddenError ? (
         // retrying would not help
         <p className="text-sm text-gray-600 dark:text-gray-400">
-          The flags this chamber inherits aren&rsquo;t shown, because you can&rsquo;t read every chamber above it.
+          The flags this chamber inherits aren&rsquo;t shown, because the server won&rsquo;t show you where they come
+          from.
         </p>
       ) : (
         loadError && (

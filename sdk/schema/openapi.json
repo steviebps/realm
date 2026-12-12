@@ -753,7 +753,7 @@
         ],
         "operationId": "patchCatalogAttribute",
         "summary": "Change an attribute's labels",
-        "description": "Admins only. Sets the labels the body names; a null label removes the value.",
+        "description": "Sets the labels the body names; a null label removes the value. Admins may, and so may keys with the catalog capability (`catalog` on the key), whose answer holds only the labels of the values the body names, as they may not read the catalog (unless scoped to `/`).",
         "requestBody": {
           "required": true,
           "content": {
@@ -766,7 +766,7 @@
         },
         "responses": {
           "200": {
-            "description": "The attribute's labels now.",
+            "description": "The attribute's labels now; to a caller who may not read the catalog, those of the values the body names.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1504,7 +1504,7 @@
         "additionalProperties": false
       },
       "Layer": {
-        "description": "One chamber of a lineage: its flags when it is `ok`, or why it cannot be parsed when it is `invalid`; a `missing` chamber contributes nothing.",
+        "description": "One chamber of a lineage: its flags when it is `ok`, or why it cannot be parsed when it is `invalid` (to a caller who may not read that chamber, only that it cannot be); a `missing` chamber contributes nothing.",
         "type": "object",
         "properties": {
           "path": {
@@ -1534,7 +1534,7 @@
         "additionalProperties": false
       },
       "Layers": {
-        "description": "The lineage of a chamber's inherited view.",
+        "description": "The lineage of a chamber's inherited view. Whoever may read the chamber may read its lineage, the flags of the parent chambers included, as the chamber is built from them.",
         "type": "object",
         "properties": {
           "inheritable": {
@@ -1576,7 +1576,7 @@
             }
           },
           "error": {
-            "description": "Why the inherited view cannot be built.",
+            "description": "Why the inherited view cannot be built: to a caller who may not read the parent at fault, only that a chamber it inherits from cannot be parsed.",
             "type": "string"
           }
         },
@@ -1823,6 +1823,10 @@
           "path": {
             "description": "The path a key's access is limited to.",
             "$ref": "#/components/schemas/ChamberPath"
+          },
+          "catalog": {
+            "description": "Whether a key may label values in the attribute catalog.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1911,6 +1915,10 @@
           "path": {
             "$ref": "#/components/schemas/ChamberPath"
           },
+          "catalog": {
+            "description": "Whether the key may label values in the attribute catalog (`PATCH /v1/catalog/{attribute}`), whatever its path. It still may not read the catalog unless it is scoped to `/`. Omitted when false.",
+            "type": "boolean"
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -1947,6 +1955,10 @@
           "path": {
             "description": "The path the key's access is limited to: `/` when empty.",
             "type": "string"
+          },
+          "catalog": {
+            "description": "Gives the key the catalog capability: it may label values in the attribute catalog, whatever its path, without reading it. Only `read` and `write` keys may have it, as `evaluate` keys are public.",
+            "type": "boolean"
           }
         },
         "required": [
