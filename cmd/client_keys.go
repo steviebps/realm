@@ -34,7 +34,8 @@ var clientKeysCreate = &cobra.Command{
 		name, _ := flags.GetString("name")
 		access, _ := flags.GetString("access")
 		path, _ := flags.GetString("path")
-		body, err := json.Marshal(auth.NewKeyRequest{Name: name, Access: auth.Access(access), Path: path})
+		catalog, _ := flags.GetBool("catalog")
+		body, err := json.Marshal(auth.NewKeyRequest{Name: name, Access: auth.Access(access), Path: path, Catalog: catalog})
 		if err != nil {
 			return err
 		}
@@ -49,7 +50,11 @@ var clientKeysCreate = &cobra.Command{
 					return err
 				}
 				k := created.Key
-				cmd.PrintErrf("created %s key %q (%s) for %s — the token is shown only once:\n", k.Access, k.Name, k.ID, k.Path)
+				capability := ""
+				if k.Catalog {
+					capability = ", which may label catalog values"
+				}
+				cmd.PrintErrf("created %s key %q (%s) for %s%s — the token is shown only once:\n", k.Access, k.Name, k.ID, k.Path, capability)
 				_, err := fmt.Fprintln(cmd.OutOrStdout(), created.Token)
 				return err
 			},
@@ -71,9 +76,14 @@ var clientKeysList = &cobra.Command{
 					return err
 				}
 				w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-				_, _ = fmt.Fprintln(w, "ID\tNAME\tACCESS\tPATH\tCREATED\tBY")
+				// CATALOG comes last, so the columns before it stay where they were
+				_, _ = fmt.Fprintln(w, "ID\tNAME\tACCESS\tPATH\tCREATED\tBY\tCATALOG")
 				for _, k := range list {
-					_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.Name, k.Access, k.Path, k.CreatedAt.Format("2006-01-02 15:04"), k.CreatedBy)
+					catalog := "no"
+					if k.Catalog {
+						catalog = "yes"
+					}
+					_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.Name, k.Access, k.Path, k.CreatedAt.Format("2006-01-02 15:04"), k.CreatedBy, catalog)
 				}
 				return w.Flush()
 			},
@@ -100,6 +110,7 @@ func init() {
 	clientKeysCreate.Flags().String("name", "", "a name describing who uses the key (required)")
 	clientKeysCreate.Flags().String("access", string(auth.AccessRead), `"evaluate" for browsers, "read" for server SDKs, "write" for automation`)
 	clientKeysCreate.Flags().String("path", "/", "chamber path the key is limited to, including its children")
+	clientKeysCreate.Flags().Bool("catalog", false, `let a "read" or "write" key label values in the attribute catalog, whatever its path`)
 	_ = clientKeysCreate.MarkFlagRequired("name")
 
 	clientKeys.AddCommand(clientKeysCreate, clientKeysList, clientKeysRevoke)

@@ -75,6 +75,13 @@ func (a Access) atLeast(min Access) bool {
 	return a.valid() && accessRank[a] >= accessRank[min]
 }
 
+// labelsCatalog reports whether keys with access a may have the catalog
+// capability (see Key.Catalog): read and write keys, which are secret, but
+// not evaluate keys, which are public.
+func (a Access) labelsCatalog() bool {
+	return a.atLeast(AccessRead)
+}
+
 // Kind identifies how a principal authenticated.
 type Kind string
 
@@ -118,6 +125,9 @@ type Principal struct {
 	// at or beneath Path.
 	Access Access `json:"access,omitempty"`
 	Path   string `json:"path,omitempty"`
+	// Catalog applies to API keys: the key may also label values in the
+	// attribute catalog, whatever its Path (see CanLabelCatalog).
+	Catalog bool `json:"catalog,omitempty"`
 }
 
 // Anonymous is the principal of every request when authentication is off.
@@ -152,6 +162,21 @@ func (p *Principal) CanReadCatalog() bool {
 	return p.allows(AccessRead, RoleViewer, "/")
 }
 
+// CanLabelCatalog reports whether p may add, change, and remove the labels of
+// values in the attribute catalog, one value at a time: administrators may,
+// and so may read and write keys created with the catalog capability (see
+// Key.Catalog), so that automation can label the tenants or locations it
+// creates without the admin key. Labeling does not let p read the catalog
+// (see CanReadCatalog), nor replace or remove a whole attribute, whose
+// labels p might not see: those are IsAdmin's. Evaluate keys are public, so
+// they never may.
+func (p *Principal) CanLabelCatalog() bool {
+	if p != nil && p.Kind == KindKey {
+		return p.Catalog && p.Access.labelsCatalog()
+	}
+	return p.IsAdmin()
+}
+
 // allows reports whether p has at least access (for keys) or role (for
 // users) on the chamber at path.
 func (p *Principal) allows(access Access, role Role, path string) bool {
@@ -182,11 +207,12 @@ func (p *Principal) RoleAt(path string) Role {
 	return role
 }
 
-// IsAdmin reports whether p may manage API keys and the catalog. Stored API
-// keys are never administrators; the admin key declared in the config is. A
-// user is one only with the admin role on every chamber: keys and the
-// catalog belong to the whole realm, so a role on some paths never makes a
-// user an administrator.
+// IsAdmin reports whether p may manage API keys and the catalog (keys may at
+// most label its values: see CanLabelCatalog). Stored API keys are never
+// administrators; the admin key declared in the config is. A user is one
+// only with the admin role on every chamber: keys and the catalog belong to
+// the whole realm, so a role on some paths never makes a user an
+// administrator.
 func (p *Principal) IsAdmin() bool {
 	return p != nil && p.Kind != KindKey && p.Role >= RoleAdmin
 }

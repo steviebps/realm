@@ -107,6 +107,41 @@ func TestPrincipalPermissions(t *testing.T) {
 	}
 }
 
+// TestCanLabelCatalog checks who may label values in the attribute catalog:
+// administrators, and read and write keys given the catalog capability,
+// whatever their path. Labeling never lets a key read the catalog.
+func TestCanLabelCatalog(t *testing.T) {
+	tests := []struct {
+		name        string
+		p           *Principal
+		label, read bool
+	}{
+		{"admin", &Principal{Kind: KindUser, Role: RoleAdmin}, true, true},
+		{"admin key", &adminKeyPrincipal, true, true},
+		{"anonymous", Anonymous, true, true},
+		{"editor", &Principal{Kind: KindUser, Role: RoleEditor}, false, true},
+		{"path editor", &Principal{Kind: KindUser, Paths: []PathRole{{Path: "/prod/", Role: RoleEditor}}}, false, false},
+		{"write key", &Principal{Kind: KindKey, Access: AccessWrite, Path: "/"}, false, true},
+		{"scoped write key that labels", &Principal{Kind: KindKey, Access: AccessWrite, Path: "/prod/tenants/", Catalog: true}, true, false},
+		{"scoped read key that labels", &Principal{Kind: KindKey, Access: AccessRead, Path: "/prod/", Catalog: true}, true, false},
+		{"root read key that labels", &Principal{Kind: KindKey, Access: AccessRead, Path: "/", Catalog: true}, true, true},
+		// evaluate keys are public, so they never change anything
+		{"evaluate key that labels", &Principal{Kind: KindKey, Access: AccessEvaluate, Path: "/", Catalog: true}, false, false},
+		{"user with the capability's field", &Principal{Kind: KindUser, Role: RoleViewer, Catalog: true}, false, true},
+		{"nil", nil, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.p.CanLabelCatalog(); got != tt.label {
+				t.Errorf("CanLabelCatalog = %v, want %v", got, tt.label)
+			}
+			if got := tt.p.CanReadCatalog(); got != tt.read {
+				t.Errorf("CanReadCatalog = %v, want %v", got, tt.read)
+			}
+		})
+	}
+}
+
 func TestRolesFor(t *testing.T) {
 	cfg := validConfig()
 	cfg.Providers = []ProviderConfig{
@@ -434,6 +469,37 @@ func TestKeyStore(t *testing.T) {
 	var nf *storage.NotFoundError
 	if err := keys.Revoke(ctx, key.ID); !errors.As(err, &nf) {
 		t.Errorf("revoking twice = %v, want NotFoundError", err)
+	}
+	if key.Catalog || got.Principal().Catalog {
+		t.Errorf("a key created without the catalog capability has it: %+v", key)
+	}
+}
+
+// TestKeyCatalogCapability checks that a key created with the catalog
+// capability keeps it, and acts with it, and that evaluate keys, which are
+// public, cannot have it.
+func TestKeyCatalogCapability(t *testing.T) {
+	ctx := context.Background()
+	keys := NewKeyStore(newStorage(t))
+
+	if _, _, err := keys.Create(ctx, NewKeyRequest{Name: "browser", Access: AccessEvaluate, Path: "/", Catalog: true}, "t"); !errors.Is(err, ErrInvalidKeyRequest) {
+		t.Errorf("created an evaluate key with the catalog capability: %v", err)
+	}
+	for _, access := range []Access{AccessRead, AccessWrite} {
+		key, token, err := keys.Create(ctx, NewKeyRequest{Name: "onboarding", Access: access, Path: "/prod/tenants/", Catalog: true}, "t")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !key.Catalog {
+			t.Errorf("%s key = %+v, want the catalog capability", access, key)
+		}
+		got, err := NewKeyStore(keys.strg).Verify(ctx, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := got.Principal(); !p.Catalog {
+			t.Errorf("%s key acts as %+v, without the catalog capability", access, p)
+		}
 	}
 }
 

@@ -177,7 +177,33 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
     const { key, token } = JSON.parse(created.body).data as { key: { id: string }; token: string };
     expect((await send(`${adminAddress}/v1/keys`, { token })).status).toBe(403);
     expect((await send(`${adminAddress}/v1/keys`, { method: 'POST', token: adminKey, ...json({ name: '', access: 'read' }) })).status).toBe(400);
-    expect((await send(`${adminAddress}/v1/keys/${key.id}`, { method: 'DELETE', token: adminKey })).status).toBe(204);
+
+    // a key with the catalog capability labels values without reading the catalog
+    const labeler = await send(`${adminAddress}/v1/keys`, {
+      method: 'POST',
+      token: adminKey,
+      ...json({ name: 'onboarding', access: 'write', path: '/contract/', catalog: true }),
+    });
+    expect(labeler.status).toBe(201);
+    const { key: labelKey, token: labelToken } = JSON.parse(labeler.body).data as { key: { id: string; catalog?: boolean }; token: string };
+    expect(labelKey.catalog).toBe(true);
+    expect((await send(`${adminAddress}/v1/auth/me`, { token: labelToken })).status).toBe(200);
+    const attribute = `${adminAddress}/v1/catalog/contract-location`;
+    const labeled = await send(attribute, { method: 'PATCH', token: labelToken, ...json({ values: { l1: 'Location 1' } }) });
+    expect(labeled.status).toBe(200);
+    expect(JSON.parse(labeled.body).data).toEqual({ values: { l1: 'Location 1' } });
+    expect((await send(attribute, { token: labelToken })).status).toBe(403);
+    expect((await send(attribute, { method: 'DELETE', token: adminKey })).status).toBe(204);
+
+    // a key scoped beneath the root reads the lineage of its chambers, parents included
+    const child = `${adminAddress}/v1/chambers/contract/child/`;
+    expect((await send(child, { method: 'POST', token: labelToken, ...json({ rules: {} }) })).status).toBe(201);
+    expect((await send(`${child}?inherit=layers`, { token })).status).toBe(200);
+    expect((await send(`${adminAddress}/v1/chambers/contract/?recursive=true`, { method: 'DELETE', token: labelToken })).status).toBe(200);
+
+    for (const id of [key.id, labelKey.id]) {
+      expect((await send(`${adminAddress}/v1/keys/${id}`, { method: 'DELETE', token: adminKey })).status).toBe(204);
+    }
     expect((await send(`${adminAddress}/v1/keys/${key.id}`, { method: 'DELETE', token: adminKey })).status).toBe(404);
   });
 

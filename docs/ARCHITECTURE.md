@@ -188,11 +188,12 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   every mode that does not stream, returning the data, ETag, and revision,
   or an error (see Errors below). Reading a chamber needs `CanRead`
   on its path only: its inherited view includes flags from parents the caller
-  may not read, as a key scoped to one chamber must receive what it inherits
-  (`?inherit=layers`, which shows the parents themselves, needs `CanRead` on
-  each). Why a chamber cannot be parsed (a 500, or a subtree entry's `error`)
-  is told only to callers who may read that chamber (`mayKnowWhy`); others
-  get the bare status, or "a chamber it inherits from cannot be parsed".
+  may not read, as a key scoped to one chamber must receive what it inherits,
+  and so does its lineage (`?inherit=layers`, each parent's own flags), what
+  the chamber is built from. Why a chamber cannot be parsed (a 500, a subtree
+  entry's `error`, or a layer's) is told only to callers who may read that
+  chamber (`mayKnowWhy`); others get the bare status, "a chamber it inherits
+  from cannot be parsed", or, of a layer, "the chamber cannot be parsed".
   Ordinary requests read storage directly; streams share reads
   (`sharedViews`).
 - **Writes** — every PUT, PATCH, and DELETE goes through one module,
@@ -245,7 +246,9 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
 - **Auth** (`auth/`, `http/auth.go`) — optional. `withPrincipal` identifies
   each request's caller (an API key bearer token, a UI session cookie, or
   `auth.Anonymous` when auth is off); handlers check `CanRead` / `CanWrite`
-  on the chamber path and `IsAdmin` for keys and the catalog. A signed-in
+  on the chamber path, `IsAdmin` for keys, and for the catalog
+  `CanReadCatalog`, `CanLabelCatalog` (labeling values, which keys created
+  with the catalog capability may do), or `IsAdmin`. A signed-in
   user's role can differ by path: grants with `paths` raise it on the
   chambers beneath them (`Principal.RoleAt`). See `docs/design/auth.md`.
 - **Metadata endpoints** (`http/meta_handlers.go`) — `GET /v1/history/<path>`

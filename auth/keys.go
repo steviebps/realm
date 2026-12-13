@@ -42,10 +42,14 @@ var (
 
 // Key is an API key. Its secret is shown once, when it is created.
 type Key struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Access    Access    `json:"access"`
-	Path      string    `json:"path"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Access Access `json:"access"`
+	Path   string `json:"path"`
+	// Catalog lets the key label values in the attribute catalog, whatever
+	// its path (see Principal.CanLabelCatalog). Only read and write keys may
+	// have it.
+	Catalog   bool      `json:"catalog,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	CreatedBy string    `json:"createdBy"`
 	// Hash is the SHA-256 of the key's secret. It is never returned by the API.
@@ -54,7 +58,7 @@ type Key struct {
 
 // Principal returns the principal a request authenticated by k acts as.
 func (k *Key) Principal() *Principal {
-	return &Principal{Kind: KindKey, ID: k.ID, Name: k.Name, Access: k.Access, Path: k.Path}
+	return &Principal{Kind: KindKey, ID: k.ID, Name: k.Name, Access: k.Access, Path: k.Path, Catalog: k.Catalog}
 }
 
 // KeyStore creates, lists, revokes, and verifies API keys kept in storage.
@@ -82,6 +86,8 @@ type NewKeyRequest struct {
 	Name   string `json:"name"`
 	Access Access `json:"access"`
 	Path   string `json:"path"`
+	// Catalog gives the key the catalog capability (see Key.Catalog).
+	Catalog bool `json:"catalog,omitempty"`
 }
 
 // validate checks the request and normalizes its path.
@@ -92,6 +98,9 @@ func (r *NewKeyRequest) validate() error {
 	}
 	if !r.Access.valid() {
 		return fmt.Errorf("access must be %q, %q, or %q", AccessEvaluate, AccessRead, AccessWrite)
+	}
+	if r.Catalog && !r.Access.labelsCatalog() {
+		return fmt.Errorf("%s keys are public, so they cannot label the catalog: give a %q or %q key the catalog capability", r.Access, AccessRead, AccessWrite)
 	}
 	var err error
 	if r.Path, err = scopePath(r.Path); err != nil {
@@ -120,6 +129,7 @@ func (s *KeyStore) Create(ctx context.Context, req NewKeyRequest, createdBy stri
 		Name:      req.Name,
 		Access:    req.Access,
 		Path:      req.Path,
+		Catalog:   req.Catalog,
 		CreatedAt: time.Now().UTC(),
 		CreatedBy: createdBy,
 		Hash:      hashSecret(secret),

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/steviebps/realm/auth"
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 )
@@ -105,7 +105,7 @@ func TestLayersView(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp := layersView(&tt.lin)
+			resp, _ := layersView(&tt.lin, auth.Anonymous)
 			if got := summarize(resp.Layers); !slices.Equal(got, tt.wantLayers) {
 				t.Errorf("layers = %v, want %v", got, tt.wantLayers)
 			}
@@ -286,13 +286,7 @@ func TestLayersRespectKeyScope(t *testing.T) {
 
 	mint := func(access, path string) string {
 		t.Helper()
-		body := fmt.Sprintf(`{"name":"k","access":%q,"path":%q}`, access, path)
-		status, out := call(t, admin, http.MethodPost, srv.URL+"/v1/keys", body, "")
-		var created createdKey
-		if status != http.StatusCreated || json.Unmarshal(out.Data, &created) != nil {
-			t.Fatalf("create key %s: %d %v", body, status, out.Errors)
-		}
-		return created.Token
+		return srv.mintKey(t, admin, fmt.Sprintf(`{"name":"k","access":%q,"path":%q}`, access, path)).Token
 	}
 	rootRead := mint("read", "/")
 	prodRead := mint("read", "/prod/")
@@ -308,10 +302,15 @@ func TestLayersRespectKeyScope(t *testing.T) {
 	}{
 		{"key at the root reads every parent", nil, rootRead, "/prod/us-east/canary/?inherit=layers", http.StatusOK},
 		{"key at the root chamber, which has no parents", nil, rootRead, "/?inherit=layers", http.StatusOK},
-		// every chamber below the root lists the root as a parent
-		{"key beneath the root", nil, prodRead, "/prod/?inherit=layers", http.StatusForbidden},
-		{"key beneath a parent", nil, canaryRead, "/prod/us-east/canary/?inherit=layers", http.StatusForbidden},
+		// a chamber's lineage is what it is built from, so whoever may read
+		// the chamber may read it, parents included
+		{"key beneath the root", nil, prodRead, "/prod/?inherit=layers", http.StatusOK},
+		{"key beneath a parent", nil, canaryRead, "/prod/us-east/canary/?inherit=layers", http.StatusOK},
 		{"key beneath a parent keeps the inherited view", nil, canaryRead, "/prod/us-east/canary/", http.StatusOK},
+		{"key beneath a parent cannot read the parent", nil, canaryRead, "/prod/us-east/", http.StatusForbidden},
+		{"key beneath a parent cannot read the parent's lineage", nil, canaryRead, "/prod/us-east/?inherit=layers", http.StatusForbidden},
+		{"key beneath a parent cannot list it", nil, canaryRead, "/prod/?list=true", http.StatusForbidden},
+		{"key outside the path", nil, prodRead, "/staging/eu/?inherit=layers", http.StatusForbidden},
 		{"evaluate key", nil, prodEvaluate, "/prod/us-east/canary/?inherit=layers", http.StatusForbidden},
 		{"viewer session", viewer, "", "/prod/us-east/canary/?inherit=layers", http.StatusOK},
 		{"no credentials", nil, "", "/prod/us-east/canary/?inherit=layers", http.StatusUnauthorized},
@@ -337,17 +336,23 @@ func TestLayersRespectKeyScope(t *testing.T) {
 		t.Errorf("inherited view: %d %s, want the root's ui.theme", status, out.Data)
 	}
 
-	// a refused layers request says nothing about what is stored
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/chambers/prod/us-east/canary/?inherit=layers", nil)
-	req.Header.Set("Authorization", "Bearer "+canaryRead)
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	// and its layers hold each parent's own flags, those overridden below
+	// them included: /prod/ limits the rate to 500, which /prod/us-east/
+	// overrides
+	status, resp, raw := getLayers(t, nil, srv.URL+"/v1/chambers/prod/us-east/canary/?inherit=layers", canaryRead)
+	if status != http.StatusOK {
+		t.Fatalf("layers: %d %s", status, raw)
 	}
-	b, _ := io.ReadAll(res.Body)
-	res.Body.Close()
-	if strings.Contains(string(b), "rate.limit") || strings.Contains(string(b), "prod.audit") || strings.Contains(string(b), "ui.theme") {
-		t.Errorf("refusal leaks flags: %s", b)
+	if got := summarize(resp.Layers); !slices.Equal(got, []string{
+		"/prod/us-east/canary/=ok[checkout.newFlow]",
+		"/prod/us-east/=ok[rate.limit region.failover]",
+		"/prod/=ok[checkout.newFlow prod.audit rate.limit]",
+		"/=ok[checkout.newFlow ui.theme]",
+	}) {
+		t.Errorf("layers = %v", got)
+	}
+	if limit := resp.Layers[2].Rules["rate.limit"]; limit == nil || limit.Value != float64(500) || resp.Sources["rate.limit"] != "/prod/us-east/" {
+		t.Errorf("/prod/'s rate.limit = %+v, served from %q; want 500, overridden by /prod/us-east/", limit, resp.Sources["rate.limit"])
 	}
 }
 

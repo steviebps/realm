@@ -100,6 +100,10 @@ func errorStatus(err error) int {
 // cannot be parsed are told instead of why.
 const hiddenChamberError = "a chamber it inherits from cannot be parsed"
 
+// hiddenLayerError is what a lineage says of a parent chamber that cannot be
+// parsed to principals that may not read it, instead of why.
+const hiddenLayerError = "the chamber cannot be parsed"
+
 // mayKnowWhy reports whether p may be told err, why a read failed or a view
 // cannot be built: unless it names a chamber that cannot be parsed, which p
 // may not read.

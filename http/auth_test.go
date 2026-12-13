@@ -75,6 +75,18 @@ func (s *authTestServer) signIn(t *testing.T, email string) *http.Client {
 	return browser
 }
 
+// mintKey creates the key body describes as admin, a signed-in
+// administrator.
+func (s *authTestServer) mintKey(t *testing.T, admin *http.Client, body string) createdKey {
+	t.Helper()
+	status, out := call(t, admin, http.MethodPost, s.URL+"/v1/keys", body, "")
+	var created createdKey
+	if status != http.StatusCreated || json.Unmarshal(out.Data, &created) != nil {
+		t.Fatalf("create key %s: %d %s %v", body, status, out.Data, out.Errors)
+	}
+	return created
+}
+
 // call performs a request as client (nil for http.DefaultClient) with an
 // optional bearer token.
 func call(t *testing.T, client *http.Client, method, url, body, token string) (int, api.HTTPErrorAndDataResponse) {
@@ -274,9 +286,10 @@ func TestPathRoles(t *testing.T) {
 		{"path only: subtree above it", compliance, http.MethodGet, "/v1/chambers/prod/?subtree=true", "", http.StatusForbidden},
 		{"path only: evaluate elsewhere", compliance, http.MethodPost, "/v1/evaluate/staging/", evaluation, http.StatusForbidden},
 		{"path only: write elsewhere", compliance, http.MethodPost, "/v1/chambers/prod/tenants/acme/", chamberBody, http.StatusForbidden},
-		// layers list each parent's own flags, so they need read access to
-		// every parent, as they do for a key scoped beneath the root
-		{"path only: layers", compliance, http.MethodGet, "/v1/chambers/prod/regions/eu/?inherit=layers", "", http.StatusForbidden},
+		// a chamber's lineage is what it is built from, as for a key scoped
+		// beneath the root
+		{"path only: layers beneath it", compliance, http.MethodGet, "/v1/chambers/prod/regions/eu/?inherit=layers", "", http.StatusOK},
+		{"path only: layers of a parent", compliance, http.MethodGet, "/v1/chambers/prod/?inherit=layers", "", http.StatusForbidden},
 		// the catalog's labels can name every tenant
 		{"path only: catalog", compliance, http.MethodGet, "/v1/catalog", "", http.StatusForbidden},
 	}
@@ -299,21 +312,14 @@ func TestAPIKeys(t *testing.T) {
 	srv := newAuthTestServer(t)
 	admin := srv.signIn(t, "admin@example.com")
 
-	create := func(body string) (auth.Key, string) {
-		t.Helper()
-		status, out := call(t, admin, http.MethodPost, srv.URL+"/v1/keys", body, "")
-		var created createdKey
-		if status != http.StatusCreated || json.Unmarshal(out.Data, &created) != nil {
-			t.Fatalf("create key %s: %d %s %v", body, status, out.Data, out.Errors)
-		}
-		return created.Key, created.Token
-	}
 	if status, _ := call(t, admin, http.MethodPost, srv.URL+"/v1/keys", `{"name":"x","access":"root"}`, ""); status != http.StatusBadRequest {
 		t.Errorf("invalid key = %d, want 400", status)
 	}
-	readKey, readToken := create(`{"name":"sdk","access":"read","path":"/prod/"}`)
-	writeKey, writeToken := create(`{"name":"ci","access":"write","path":"/prod/"}`)
-	_, rootReadToken := create(`{"name":"labels","access":"read","path":"/"}`)
+	read := srv.mintKey(t, admin, `{"name":"sdk","access":"read","path":"/prod/"}`)
+	write := srv.mintKey(t, admin, `{"name":"ci","access":"write","path":"/prod/"}`)
+	readKey, readToken := read.Key, read.Token
+	writeKey, writeToken := write.Key, write.Token
+	rootReadToken := srv.mintKey(t, admin, `{"name":"labels","access":"read","path":"/"}`).Token
 	if readKey.CreatedBy != "admin@example.com" {
 		t.Errorf("createdBy = %q", readKey.CreatedBy)
 	}
@@ -331,7 +337,7 @@ func TestAPIKeys(t *testing.T) {
 		{"read key outside scope", http.MethodGet, "/v1/chambers/", readToken, http.StatusForbidden},
 		{"read key history outside scope", http.MethodGet, "/v1/history/", readToken, http.StatusForbidden},
 		{"keys cannot manage keys", http.MethodGet, "/v1/keys", writeToken, http.StatusForbidden},
-		{"keys cannot change the catalog", http.MethodPost, "/v1/catalog/region", writeToken, http.StatusForbidden},
+		{"keys without the catalog capability cannot change the catalog", http.MethodPost, "/v1/catalog/region", writeToken, http.StatusForbidden},
 		{"scoped keys cannot read the catalog", http.MethodGet, "/v1/catalog", readToken, http.StatusForbidden},
 		{"scoped write keys cannot read the catalog", http.MethodGet, "/v1/catalog/region", writeToken, http.StatusForbidden},
 		{"root read key reads the catalog", http.MethodGet, "/v1/catalog", rootReadToken, http.StatusOK},
@@ -370,6 +376,70 @@ func TestAPIKeys(t *testing.T) {
 	status, out := call(t, admin, http.MethodGet, srv.URL+"/v1/keys", "", "")
 	if status != http.StatusOK || strings.Contains(string(out.Data), "hash") || strings.Count(string(out.Data), `"id"`) != 2 {
 		t.Errorf("key list = %d %s", status, out.Data)
+	}
+}
+
+// TestCatalogLabelingKeys checks the catalog capability: automation holding
+// a key scoped beneath the root labels the values it creates, without
+// reading the catalog, or replacing or removing a whole attribute, whose
+// other labels it may not see.
+func TestCatalogLabelingKeys(t *testing.T) {
+	srv := newAuthTestServer(t)
+	admin := srv.signIn(t, "admin@example.com")
+	labeler := srv.mintKey(t, admin, `{"name":"onboarding","access":"write","path":"/prod/tenants/","catalog":true}`)
+	writer := srv.mintKey(t, admin, `{"name":"ci","access":"write","path":"/prod/tenants/"}`)
+	if !labeler.Key.Catalog || writer.Key.Catalog {
+		t.Fatalf("keys created = %+v, %+v; want only the first with the catalog capability", labeler.Key, writer.Key)
+	}
+	if _, out := call(t, admin, http.MethodGet, srv.URL+"/v1/keys", "", ""); strings.Count(string(out.Data), `"catalog":true`) != 1 {
+		t.Errorf("key list = %s, want one key with the catalog capability", out.Data)
+	}
+
+	catalog := srv.URL + "/v1/catalog/locationId"
+	if status, _ := call(t, admin, http.MethodPost, catalog, `{"values":{"loc-1":"Downtown","loc-2":"Airport"}}`, ""); status != http.StatusNoContent {
+		t.Fatalf("seed the catalog = %d", status)
+	}
+
+	// the labeler's answer names only the values it sent: the others'
+	// labels may name tenants it may not see
+	status, out := call(t, nil, http.MethodPatch, catalog, `{"values":{"loc-3":"Harbor","loc-2":null}}`, labeler.Token)
+	if status != http.StatusOK || string(out.Data) != `{"values":{"loc-3":"Harbor"}}` {
+		t.Errorf("labeler PATCH = %d %s %v, want 200 with only loc-3", status, out.Data, out.Errors)
+	}
+	// a new attribute too
+	if status, out := call(t, nil, http.MethodPatch, srv.URL+"/v1/catalog/tenantId", `{"values":{"acme":"Acme"}}`, labeler.Token); status != http.StatusOK {
+		t.Errorf("labeler PATCH of a new attribute = %d %v", status, out.Errors)
+	}
+
+	tests := []struct {
+		name, method, url, body, token string
+		want                           int
+	}{
+		{"labeler cannot read an attribute", http.MethodGet, catalog, "", labeler.Token, http.StatusForbidden},
+		{"labeler cannot read the catalog", http.MethodGet, srv.URL + "/v1/catalog", "", labeler.Token, http.StatusForbidden},
+		{"labeler cannot replace an attribute", http.MethodPost, catalog, `{"values":{}}`, labeler.Token, http.StatusForbidden},
+		{"labeler cannot replace with PUT", http.MethodPut, catalog, `{"values":{}}`, labeler.Token, http.StatusForbidden},
+		{"labeler cannot remove an attribute", http.MethodDelete, catalog, "", labeler.Token, http.StatusForbidden},
+		{"labeler PATCHes only an attribute", http.MethodPatch, srv.URL + "/v1/catalog", `{"values":{}}`, labeler.Token, http.StatusMethodNotAllowed},
+		{"a write key without the capability cannot label", http.MethodPatch, catalog, `{"values":{"loc-4":"Pier"}}`, writer.Token, http.StatusForbidden},
+		{"the capability is not a write key's chamber scope", http.MethodPost, srv.URL + "/v1/chambers/prod/", chamberBody, labeler.Token, http.StatusForbidden},
+		{"the labeler still writes its chambers", http.MethodPost, srv.URL + "/v1/chambers/prod/tenants/acme/", chamberBody, labeler.Token, http.StatusCreated},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if status, out := call(t, nil, tt.method, tt.url, tt.body, tt.token); status != tt.want {
+				t.Errorf("%d %v, want %d", status, out.Errors, tt.want)
+			}
+		})
+	}
+
+	// what the labeler wrote landed, beside what it could not see
+	if status, out := call(t, admin, http.MethodGet, catalog, "", ""); status != http.StatusOK || string(out.Data) != `{"values":{"loc-1":"Downtown","loc-3":"Harbor"}}` {
+		t.Errorf("catalog after labeling = %d %s", status, out.Data)
+	}
+	// and the admin's answer to a PATCH is still the whole attribute
+	if status, out := call(t, admin, http.MethodPatch, catalog, `{"values":{"loc-4":"Pier"}}`, ""); status != http.StatusOK || string(out.Data) != `{"values":{"loc-1":"Downtown","loc-3":"Harbor","loc-4":"Pier"}}` {
+		t.Errorf("admin PATCH = %d %s", status, out.Data)
 	}
 }
 

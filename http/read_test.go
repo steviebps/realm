@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -80,6 +81,30 @@ func TestReadFailuresTellOnlyThoseWhoMayRead(t *testing.T) {
 			if got := visibleError(pr.p, readErr); (got != hiddenChamberError) != pr.told {
 				t.Errorf("visibleError = %q, told why: %v", got, pr.told)
 			}
+
+			// the lineage names the broken parent to whoever may read the
+			// chamber, and says why only to those who may read the parent
+			if !pr.p.CanRead("/prod/eu/") {
+				return
+			}
+			res, err := reader.Read(ctx, pr.p, readQuery{Path: "/prod/eu/", Mode: readLayers})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var lineage layersResponse
+			if err := json.Unmarshal(res.Data, &lineage); err != nil {
+				t.Fatal(err)
+			}
+			wantLayer, wantView := hiddenLayerError, hiddenChamberError
+			if pr.told {
+				wantLayer, wantView = readErr.Error(), readErr.Error()
+			}
+			if parent := lineage.Layers[1]; parent.Path != "/prod/" || parent.Status != layerInvalid || parent.Error != wantLayer {
+				t.Errorf("parent layer = %+v; want /prod/, invalid, saying %q", parent, wantLayer)
+			}
+			if lineage.Error != wantView {
+				t.Errorf("lineage error = %q, want %q", lineage.Error, wantView)
+			}
 		})
 	}
 }
@@ -138,7 +163,10 @@ func TestChamberReaderRead(t *testing.T) {
 		{"missing chamber", auth.Anonymous, readQuery{Path: "/nope/"}, nil, false, http.StatusNotFound},
 		{"missing chamber as stored", auth.Anonymous, readQuery{Path: "/nope/", Mode: readStored}, nil, false, http.StatusNotFound},
 		{"a key beneath the path", euKey, readQuery{Path: "/prod/"}, nil, false, http.StatusForbidden},
-		{"layers with a parent the key may not read", euKey, readQuery{Path: "/prod/eu/", Mode: readLayers}, nil, false, http.StatusForbidden},
+		// the chamber is built from its parents, so its lineage is the key's
+		// to read, though the parents themselves are not
+		{"layers with parents the key may not read", euKey, readQuery{Path: "/prod/eu/", Mode: readLayers}, []string{`"path":"/prod/","status":"ok","rules":{"p":`, `"path":"/","status":"ok","rules":{"root":`}, true, 0},
+		{"layers for an evaluate key", evaluateKey, readQuery{Path: "/prod/eu/", Mode: readLayers}, nil, false, http.StatusForbidden},
 		{"an evaluate key", evaluateKey, readQuery{Path: "/prod/eu/"}, nil, false, http.StatusForbidden},
 		{"subtrees are not Read's", auth.Anonymous, readQuery{Path: "/prod/", Mode: readSubtree}, nil, false, http.StatusInternalServerError},
 	}

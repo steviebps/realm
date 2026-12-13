@@ -70,6 +70,11 @@ type catalogValues struct {
 //	POST   /v1/catalog/<attribute>  → replace (PUT is accepted too)
 //	PATCH  /v1/catalog/<attribute>  → upsert labels; a null label removes a value
 //	DELETE /v1/catalog/<attribute>  → remove the attribute
+//
+// Reading needs CanReadCatalog; labeling values (PATCH), CanLabelCatalog;
+// replacing or removing a whole attribute, whose labels the caller might
+// not see, IsAdmin. A PATCH answers with the attribute's labels, or, to a
+// caller who may not read the catalog, with those of the values it sent.
 func handleCatalog(meta *metaStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
@@ -81,13 +86,22 @@ func handleCatalog(meta *metaStore) http.Handler {
 
 		fail := func(err error) { respondErr(ctx, w, err) }
 		p := auth.FromContext(ctx)
-		if !p.CanReadCatalog() {
-			fail(forbiddenf("not allowed to read the catalog"))
-			return
-		}
-		if r.Method != http.MethodGet && !p.IsAdmin() {
-			fail(forbiddenf("only administrators may change the catalog"))
-			return
+		switch r.Method {
+		case http.MethodGet:
+			if !p.CanReadCatalog() {
+				fail(forbiddenf("not allowed to read the catalog"))
+				return
+			}
+		case http.MethodPatch:
+			if !p.CanLabelCatalog() {
+				fail(forbiddenf("not allowed to label catalog values"))
+				return
+			}
+		default:
+			if !p.IsAdmin() {
+				fail(forbiddenf("only administrators may change the catalog"))
+				return
+			}
 		}
 		if attr == "" && r.Method != http.MethodGet {
 			fail(errMethodNotAllowed)
@@ -170,7 +184,17 @@ func handleCatalog(meta *metaStore) http.Handler {
 				fail(err)
 				return
 			}
-			handleOkJSON(ctx, w, map[string]any{"values": c[attr]})
+			values := c[attr]
+			if !p.CanReadCatalog() {
+				// the other values' labels can name tenants p may not see
+				values = make(map[string]string, len(body.Values))
+				for v := range body.Values {
+					if label, ok := c[attr][v]; ok {
+						values[v] = label
+					}
+				}
+			}
+			handleOkJSON(ctx, w, map[string]any{"values": values})
 
 		case http.MethodDelete:
 			if _, err := meta.updateCatalog(ctx, func(c Catalog) error {

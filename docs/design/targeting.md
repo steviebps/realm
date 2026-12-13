@@ -254,7 +254,9 @@ DELETE /v1/catalog/<attribute>          → remove the attribute
 ```
 
 The application keeps it current — for example by calling `PATCH` when a
-location is created or renamed. The UI uses it for search-as-you-type pickers
+location is created or renamed, with a key given the catalog capability,
+which may label values without reading the catalog or holding the admin key
+(see [auth.md](auth.md#api-keys)). The UI uses it for search-as-you-type pickers
 and shows labels in rules and diffs. Unknown IDs still work; they render raw.
 The catalog is stored as one object under the reserved storage prefix
 `_realm/`, which the chamber APIs reject as a path and hide from listings.

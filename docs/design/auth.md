@@ -4,7 +4,7 @@ realm has two kinds of callers, and each authenticates differently:
 
 | Caller | Credential | Can do |
 |---|---|---|
-| Applications (SDKs, browsers), automation, the CLI | **API key**, sent as `Authorization: Bearer realm_…` | `evaluate`, `read`, or `write` chambers at or beneath the key's **path** |
+| Applications (SDKs, browsers), automation, the CLI | **API key**, sent as `Authorization: Bearer realm_…` | `evaluate`, `read`, or `write` chambers at or beneath the key's **path**; with the **catalog** capability, also label catalog values |
 | Headless installs and provisioning | the **admin key** declared in the config, sent the same way | everything an admin may do, including managing API keys |
 | People using the UI | **Sign-in** with an OIDC provider or GitHub, kept in a session cookie | depends on their **role**: viewer, editor, or admin, on every chamber or on the chambers beneath some **paths** |
 
@@ -160,8 +160,9 @@ chamber, and the compliance owner also changes the chambers beneath
   every chamber.
 - **Users with roles only on paths** (no grant without paths) may sign in,
   and may read only the chambers beneath their paths, like a key scoped
-  beneath the root: not the chambers above, the attribute catalog (whose
-  labels can name every tenant), or `?inherit=layers` (see
+  beneath the root: not the chambers above, or the attribute catalog (whose
+  labels can name every tenant). They may read the lineage of their
+  chambers, parents included (`?inherit=layers`; see
   [API keys](#api-keys)). A `viewers` grant without paths lets them read
   everything.
 - **The UI follows the role on each chamber** (from `/v1/auth/me`), and a
@@ -214,15 +215,21 @@ front-end code by mistake.
 
 A key works only for chambers at its path or beneath it (`/prod/` covers
 `/prod/` and `/prod/checkout/`, but not `/production/`). Keys cannot manage
-keys or change the catalog.
+keys, and only keys with the catalog capability may label catalog values
+(see below).
 
-`GET /v1/chambers/<path>?inherit=layers` lists parent chambers' own flags, so
-it also needs read access to every parent chamber it lists. Every chamber
-below the root lists the root chamber `/`, so a key scoped beneath `/` gets
-`403` there, as does a signed-in user who may read only beneath some paths;
-keys scoped to `/`, the admin key, and signed-in users who may read every
-chamber are unaffected. The inherited view (`GET /v1/chambers/<path>`) is
-unchanged: it serves the root's flags like any parent's.
+A path limits what a key may read to the chambers at and beneath it, and
+what those chambers are built from. A chamber inherits from its parents, so
+a key that may read it receives their flags in its inherited view
+(`GET /v1/chambers/<path>`), and may read its lineage
+(`GET /v1/chambers/<path>?inherit=layers`), which lists each parent's own
+flags, those that chambers below override included. That lets a backend
+holding a key scoped to `/prod/tenants/` show where a tenant's value comes
+from and what resetting it would serve. The parents themselves stay out of
+reach: the key cannot read a parent's view, list the chambers beside its
+own, or read a parent's history, which would show other tenants. Nor is it
+told why a parent cannot be parsed, only that it cannot be. A signed-in user
+who may read only beneath some paths reads the same.
 
 A seal binds every writer below the chamber that seals the flag, admins
 included: to change a sealed flag, write the chamber that seals it. A write
@@ -235,6 +242,16 @@ labels can name every tenant or location. So only `read` and `write` keys
 scoped to `/` may read it. A key scoped to `/prod/` cannot, even though some
 of the catalog's values may appear in `/prod/` chambers.
 
+Changing the catalog is for administrators, except labeling values. An
+admin may give a `read` or `write` key the **catalog capability** when
+creating it (`"catalog": true`, or `--catalog` on the CLI), so that, for
+example, onboarding automation can label each location it creates without
+the admin key. Whatever its path, such a key may set and remove the labels
+of the values it names (`PATCH /v1/catalog/<attribute>`). It cannot read
+the catalog unless it is scoped to `/`, so it is answered with the labels of
+those values only, and it cannot replace or remove a whole attribute, whose
+other labels it may not see. `evaluate` keys are public, so they cannot have the capability.
+
 Tokens look like `realm_<id>_<secret>`. realm stores only a SHA-256 hash of
 the secret, under the reserved `/_realm/keys/` prefix, and shows the token
 once, when the key is created.
@@ -245,6 +262,7 @@ in the header) or with the API:
 ```text
 GET    /v1/keys           list keys (no secrets)
 POST   /v1/keys           {"name": "checkout", "access": "read", "path": "/prod/"}
+                          (add "catalog": true to let the key label catalog values)
 DELETE /v1/keys/<id>      revoke
 ```
 
@@ -254,6 +272,7 @@ the admin key can provision keys:
 ```bash
 export REALM_TOKEN=$REALM_ADMIN_KEY
 realm client keys create --name ci --access write --path /prod/
+realm client keys create --name onboarding --access write --path /prod/tenants/ --catalog
 realm client keys list
 realm client keys revoke <id>
 ```
@@ -305,9 +324,9 @@ config file.
 | `GET /v1/auth/login/<provider>?returnTo=/ui/…` | none | starts sign-in (`returnTo` must be a path under `/ui/`) |
 | `GET /v1/auth/callback/<provider>` | none | finishes sign-in, sets the session cookie |
 | `POST /v1/auth/logout` | none | clears the session cookie |
-| `/v1/chambers/…`, `/v1/history/…` | key or session | read: `CanRead(path)`, write: `CanWrite(path)`; for users, by their role on the path (`RoleAt`) |
+| `/v1/chambers/…`, `/v1/history/…` | key or session | read: `CanRead(path)` (`?inherit=layers` too: the lineage of a chamber is the reader's), write: `CanWrite(path)`; for users, by their role on the path (`RoleAt`) |
 | `POST /v1/evaluate/…` | key or session | `CanEvaluate(path)`: any key covering the path, any signed-in user who may read it; only evaluate keys when the request has an `Origin` header; CORS-enabled for bearer tokens |
-| `/v1/catalog…` | key or session | read: `CanReadCatalog()`, so a signed-in user who may read every chamber, or a `read`/`write` key scoped to `/`; write: admin |
+| `/v1/catalog…` | key or session | read: `CanReadCatalog()`, so a signed-in user who may read every chamber, or a `read`/`write` key scoped to `/`; `PATCH`: `CanLabelCatalog()`, an admin or a key with the catalog capability; replace and delete: admin |
 | `/v1/keys…` | admin session or the admin key | key management |
 | `/ui/` | none | static assets; the app shows the sign-in screen |
 

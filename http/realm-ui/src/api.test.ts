@@ -135,17 +135,17 @@ void test('getChamber loads a chamber and its lineage from one read', async () =
   assert.equal(got.lineageError, null);
 });
 
-void test('getChamber reads the chamber alone when its lineage is refused', async () => {
+void test('getChamber reads the chamber alone when its lineage fails to load', async () => {
   answer = (call) =>
     call.url.endsWith('?inherit=layers')
-      ? json(403, { errors: ['not allowed to read the parent chambers of /a/'] })
+      ? json(503, { errors: ['storage is unavailable'] })
       : json(200, { data: { rules: {} } }, { ETag: '"e2"' });
   const got = await getChamber('/a/');
   assert.deepEqual(
     calls.map((c) => c.url),
     ['/v1/chambers/a/?inherit=layers', '/v1/chambers/a/?inherit=false']
   );
-  assert.ok(got.lineageError instanceof ForbiddenError);
+  assert.equal(got.lineageError?.message, 'storage is unavailable');
   assert.equal(got.etag, '"e2"');
   assert.deepEqual(got.own, { rules: {} });
 });
