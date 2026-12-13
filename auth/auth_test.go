@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -185,7 +186,7 @@ func TestRolesFor(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.provider+"/"+tt.email+"/"+strings.Join(tt.orgs, ","), func(t *testing.T) {
 			// none of these grants has paths
-			if got, paths := cfg.RolesFor(tt.provider, tt.email, tt.orgs); got != tt.want || paths != nil {
+			if got, paths := cfg.RolesFor(tt.provider, Identity{Email: tt.email, GitHubOrgs: tt.orgs}); got != tt.want || paths != nil {
 				t.Errorf("RolesFor = %v %v, want %v and no paths", got, paths, tt.want)
 			}
 		})
@@ -257,7 +258,63 @@ func TestRolesForPaths(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			role, paths := cfg.RolesFor(tt.provider, tt.email, tt.orgs)
+			role, paths := cfg.RolesFor(tt.provider, Identity{Email: tt.email, GitHubOrgs: tt.orgs})
+			if role != tt.role || !slices.Equal(paths, tt.paths) {
+				t.Errorf("RolesFor = %v %v, want %v %v", role, paths, tt.role, tt.paths)
+			}
+		})
+	}
+}
+
+// TestRolesForGroups covers group grants: a group matches only the sign-ins
+// of the provider it names, by exact value, except that GitHub teams ignore
+// case, as GitHub names do.
+func TestRolesForGroups(t *testing.T) {
+	cfg := validConfig()
+	cfg.Providers = []ProviderConfig{
+		{Name: "okta", Type: ProviderOIDC, Issuer: "https://example.okta.com", ClientID: "id", ClientSecret: "s", GroupsClaim: "groups"},
+		{Name: "keycloak", Type: ProviderOIDC, Issuer: "https://sso.example.com", ClientID: "id", ClientSecret: "s", GroupsClaim: "groups"},
+		{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s"},
+	}
+	cfg.Access = AccessConfig{
+		Admins: Grants{{Groups: []string{"okta:realm-admins"}}},
+		Editors: Grants{
+			{Groups: []string{"okta:release-engineers", "gh:Example-Org/release"}, Paths: []string{"/prod/", "/staging/"}},
+			{Groups: []string{"keycloak:/eng/release"}},
+		},
+		Viewers: Grants{
+			{Groups: []string{"okta:developers", "keycloak:developers:all"}},
+			{Emails: []string{"lead@example.com"}},
+		},
+	}
+	if err := cfg.validate(); err != nil {
+		t.Fatal(err)
+	}
+	onPaths := []PathRole{{Path: "/prod/", Role: RoleEditor}, {Path: "/staging/", Role: RoleEditor}}
+
+	tests := []struct {
+		name, provider, email string
+		groups                []string
+		role                  Role
+		paths                 []PathRole
+	}{
+		{"admin by group", "okta", "", []string{"realm-admins"}, RoleAdmin, nil},
+		{"editor on paths by group", "okta", "", []string{"release-engineers"}, RoleNone, onPaths},
+		{"groups add up", "okta", "", []string{"developers", "release-engineers"}, RoleViewer, onPaths},
+		{"groups and email grants add up", "okta", "lead@example.com", []string{"release-engineers"}, RoleViewer, onPaths},
+		{"another provider's group of the same name", "keycloak", "", []string{"realm-admins", "release-engineers"}, RoleNone, nil},
+		{"case matters", "okta", "", []string{"Realm-Admins"}, RoleNone, nil},
+		{"no partial match", "okta", "", []string{"realm-admin", "realm-admins-old"}, RoleNone, nil},
+		{"a group is named without its provider", "okta", "", []string{"okta:realm-admins"}, RoleNone, nil},
+		{"full paths", "keycloak", "", []string{"/eng/release"}, RoleEditor, nil},
+		{"a group with a colon", "keycloak", "", []string{"developers:all"}, RoleViewer, nil},
+		{"a GitHub team, in any case", "gh", "", []string{"example-org/release"}, RoleNone, onPaths},
+		{"a team of the same name in another organization", "gh", "", []string{"other-org/release"}, RoleNone, nil},
+		{"no groups", "okta", "", nil, RoleNone, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			role, paths := cfg.RolesFor(tt.provider, Identity{Email: tt.email, Groups: tt.groups})
 			if role != tt.role || !slices.Equal(paths, tt.paths) {
 				t.Errorf("RolesFor = %v %v, want %v %v", role, paths, tt.role, tt.paths)
 			}
@@ -330,6 +387,59 @@ func TestConfigValidate(t *testing.T) {
 		{"access is checked without providers", func(c *Config) {
 			*c = Config{AdminKey: testSecret, Access: AccessConfig{Admins: Grants{{Paths: []string{"/x/"}}}}}
 		}, "cannot have paths"},
+		{"groups ttl", func(c *Config) { c.GroupsTTL = "30m" }, ""},
+		{"bad groups ttl", func(c *Config) { c.GroupsTTL = "soon" }, "groupsTTL"},
+		{"groups ttl under both names", func(c *Config) { c.GroupsTTL = "30m"; c.GitHubOrgsTTL = "30m" }, "githubOrgsTTL is the old name of auth.groupsTTL"},
+		{"groups claim", func(c *Config) { c.Providers[0].GroupsClaim = "groups" }, ""},
+		{"URL-shaped groups claim", func(c *Config) { c.Providers[0].GroupsClaim = "https://realm.example.com/groups" }, ""},
+		{"github has no groups claim", func(c *Config) {
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s", GroupsClaim: "groups"}
+		}, "groupsClaim applies only"},
+		{"group grants", func(c *Config) {
+			c.Providers[0].GroupsClaim = "groups"
+			c.Providers = append(c.Providers, ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s"})
+			c.Access.Admins = Grants{{Groups: []string{"google:realm-admins"}}}
+			c.Access.Editors = Grants{{Groups: []string{"google:/eng/release", "gh:Example-Org/release"}, Paths: []string{"/prod/"}}}
+		}, ""},
+		{"a group without its provider", func(c *Config) {
+			c.Providers[0].GroupsClaim = "groups"
+			c.Access.Editors = Grants{{Groups: []string{"release"}}}
+		}, `"release" is not "<provider name>:<group>"`},
+		{"a group without a name", func(c *Config) {
+			c.Providers[0].GroupsClaim = "groups"
+			c.Access.Editors = Grants{{Groups: []string{"google:"}}}
+		}, "is not"},
+		{"a group of no provider", func(c *Config) {
+			c.Providers[0].GroupsClaim = "groups"
+			c.Access.Viewers = Grants{{Domains: []string{"example.com"}}, {Groups: []string{"okta:release"}}}
+		}, `auth.access.viewers[1]: groups: "okta:release" names no provider in auth.providers`},
+		{"a group of a provider without a groups claim", func(c *Config) {
+			c.Access.Editors = Grants{{Groups: []string{"google:release"}}}
+		}, `provider "google" has no groupsClaim`},
+		{"a GitHub group that is not a team", func(c *Config) {
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s"}
+			c.Access.Editors = Grants{{Groups: []string{"gh:example-org"}}}
+		}, "<org>/<team-slug>"},
+		{"a GitHub team with too many parts", func(c *Config) {
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s"}
+			c.Access.Editors = Grants{{Groups: []string{"gh:example-org/eng/release"}}}
+		}, "<org>/<team-slug>"},
+		{"GitHub teams need read:org", func(c *Config) {
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s", Scopes: []string{"read:user", "user:email"}}
+			c.Access.Editors = Grants{{Groups: []string{"gh:example-org/release"}}}
+		}, "needs the read:org scope"},
+		{"GitHub teams with read:org among other scopes", func(c *Config) {
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s", Scopes: []string{"read:user", "user:email", "read:org"}}
+			c.Access.Editors = Grants{{Groups: []string{"gh:example-org/release"}}}
+		}, ""},
+		{"a provider whose name has a colon", func(c *Config) {
+			c.Providers[0].Name = "corp:sso"
+			c.Providers[0].GroupsClaim = "groups"
+			c.Access.Editors = Grants{{Groups: []string{"corp:sso:eng"}}}
+		}, `whose name has a ":"`},
+		{"groups are checked without providers", func(c *Config) {
+			*c = Config{AdminKey: testSecret, Access: AccessConfig{Admins: Grants{{Groups: []string{"okta:realm-admins"}}}}}
+		}, "names no provider"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -919,8 +1029,10 @@ func TestBearerTokens(t *testing.T) {
 	}
 }
 
-// fakeGitHub serves GitHub's OAuth and user API endpoints.
-func fakeGitHub(t *testing.T, emails, orgs string) *httptest.Server {
+// fakeGitHub serves GitHub's OAuth and user API endpoints. /user/teams
+// serves teamPages one page at a time, linking each to the next as GitHub
+// does; without teamPages it fails, so a sign-in that reads teams fails too.
+func fakeGitHub(t *testing.T, emails, orgs string, teamPages ...string) *httptest.Server {
 	t.Helper()
 	var challenge string
 	mux := http.NewServeMux()
@@ -951,6 +1063,24 @@ func fakeGitHub(t *testing.T, emails, orgs string) *httptest.Server {
 	mux.HandleFunc("/user", api(`{"login":"octo","name":""}`))
 	mux.HandleFunc("/user/emails", api(emails))
 	mux.HandleFunc("/user/orgs", api(orgs))
+	mux.HandleFunc("/user/teams", func(w http.ResponseWriter, r *http.Request) {
+		if len(teamPages) == 0 {
+			http.Error(w, "teams unavailable", http.StatusInternalServerError)
+			return
+		}
+		page := 1
+		if p := r.URL.Query().Get("page"); p != "" {
+			if _, err := fmt.Sscan(p, &page); err != nil || page < 1 || page > len(teamPages) {
+				http.Error(w, "no such page", http.StatusNotFound)
+				return
+			}
+		}
+		if page < len(teamPages) {
+			next := fmt.Sprintf("http://%s/user/teams?per_page=100&page=%d", r.Host, page+1)
+			w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="next", <http://%s/user/teams?per_page=100&page=%d>; rel="last"`, next, r.Host, len(teamPages)))
+		}
+		api(teamPages[page-1])(w, r)
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
@@ -1006,6 +1136,204 @@ func TestGitHubSignIn(t *testing.T) {
 		})
 	}
 }
+
+// sessionOf returns the session the browser holds for srv.
+func sessionOf(t *testing.T, a *Authenticator, browser *http.Client, srv *httptest.Server) session {
+	t.Helper()
+	u, _ := url.Parse(srv.URL)
+	for _, c := range browser.Jar.Cookies(u) {
+		if c.Name == a.cookieName(SessionCookie) {
+			var s session
+			if err := a.sealer.open(SessionCookie, c.Value, &s); err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+	}
+	t.Fatal("no session cookie")
+	return session{}
+}
+
+// TestOIDCGroups signs in through a provider whose ID tokens carry groups:
+// they grant roles, and the session keeps only those some grant names. When
+// the token cannot carry every group, the user has none.
+func TestOIDCGroups(t *testing.T) {
+	// Auth0, for one, needs a URL-shaped name for custom claims.
+	const claim = "https://realm.example.com/groups"
+	issuer := authtest.NewIssuer(t, "")
+	a, srv := realmServer(t, func(c *Config) {
+		c.Access = AccessConfig{
+			Admins:  Grants{{Groups: []string{"idp:realm-admins"}}},
+			Editors: Grants{{Groups: []string{"idp:release"}, Paths: []string{"/prod/"}}},
+			Viewers: Grants{{Emails: []string{"viewer@example.com"}}},
+		}
+		p := testOIDCProvider(c, "idp", issuer)
+		p.GroupsClaim = claim
+		c.Providers = []ProviderConfig{p}
+	})
+	many := []string{"realm-admins"}
+	for i := range 300 {
+		many = append(many, fmt.Sprintf("team-%03d", i))
+	}
+	// elsewhere returns claims that say where to find the named claim
+	// rather than carrying it (OpenID Connect's distributed claims), as
+	// Entra ID does past 200 groups, with the claims in extra.
+	elsewhere := func(name string, extra map[string]any) map[string]any {
+		claims := map[string]any{
+			"_claim_names":   map[string]any{name: "src1"},
+			"_claim_sources": map[string]any{"src1": map[string]any{"endpoint": "https://graph.example/v1.0/users/1/getMemberObjects"}},
+		}
+		maps.Copy(claims, extra)
+		return claims
+	}
+
+	tests := []struct {
+		name, email string
+		claims      map[string]any
+		wantStatus  int
+		// who /whoami says is signed in, and the groups their session keeps
+		want   string
+		groups []string
+	}{
+		{"an admin group", "member@other.io", map[string]any{claim: []string{"unrelated", "realm-admins"}}, http.StatusOK, "member@other.io admin idp", []string{"realm-admins"}},
+		{"a group on paths", "member@other.io", map[string]any{claim: []string{"release"}}, http.StatusOK, "member@other.io none idp [{/prod/ editor}]", []string{"release"}},
+		{"groups and an email grant", "viewer@example.com", map[string]any{claim: []string{"release"}}, http.StatusOK, "viewer@example.com viewer idp [{/prod/ editor}]", []string{"release"}},
+		{"one group as a string", "member@other.io", map[string]any{claim: "realm-admins"}, http.StatusOK, "member@other.io admin idp", []string{"realm-admins"}},
+		{"sessions keep only granted groups", "member@other.io", map[string]any{claim: many}, http.StatusOK, "member@other.io admin idp", []string{"realm-admins"}},
+		{"no granted groups", "viewer@example.com", map[string]any{claim: []string{"unrelated"}}, http.StatusOK, "viewer@example.com viewer idp", nil},
+		{"no groups claim", "viewer@example.com", nil, http.StatusOK, "viewer@example.com viewer idp", nil},
+		{"groups only in the claim it names", "member@other.io", map[string]any{"groups": []string{"realm-admins"}}, http.StatusForbidden, "", nil},
+		{"groups elsewhere (Entra's overage)", "member@other.io", elsewhere(claim, nil), http.StatusForbidden, "", nil},
+		{"groups elsewhere, and some in the token", "member@other.io", elsewhere(claim, map[string]any{claim: []string{"realm-admins"}}), http.StatusForbidden, "", nil},
+		{"overage still signs in by email", "viewer@example.com", elsewhere(claim, map[string]any{claim: []string{"release"}}), http.StatusOK, "viewer@example.com viewer idp", nil},
+		{"other claims elsewhere", "member@other.io", elsewhere("address", map[string]any{claim: []string{"realm-admins"}}), http.StatusOK, "member@other.io admin idp", []string{"realm-admins"}},
+		{"too many groups to list (Entra's hasgroups)", "member@other.io", map[string]any{"hasgroups": true}, http.StatusForbidden, "", nil},
+		{"not a list of strings", "member@other.io", map[string]any{claim: []any{"realm-admins", 7}}, http.StatusForbidden, "", nil},
+		{"an object", "member@other.io", map[string]any{claim: map[string]any{"realm-admins": true}}, http.StatusForbidden, "", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			issuer.SignInAs(tt.email, true)
+			for name, value := range tt.claims {
+				issuer.SetClaim(name, value)
+				defer issuer.SetClaim(name, nil)
+			}
+			browser := authtest.Browser(t)
+			if status, _ := get(t, browser, srv.URL+"/v1/auth/login/idp"); status != tt.wantStatus {
+				t.Fatalf("sign-in = %d, want %d", status, tt.wantStatus)
+			}
+			if tt.want == "" {
+				return
+			}
+			if status, body := get(t, browser, srv.URL+"/whoami"); status != http.StatusOK || body != tt.want {
+				t.Fatalf("whoami = %d %q, want %q", status, body, tt.want)
+			}
+			if s := sessionOf(t, a, browser, srv); !slices.Equal(s.Groups, tt.groups) {
+				t.Errorf("session groups = %q, want %q", s.Groups, tt.groups)
+			}
+		})
+	}
+}
+
+// TestGitHubTeams signs in through GitHub, whose groups are teams, named
+// <org>/<team-slug> in any case.
+func TestGitHubTeams(t *testing.T) {
+	const emails = `[{"email":"octo@other.io","primary":true,"verified":true}]`
+	team := func(org, slug string) string {
+		return fmt.Sprintf(`{"slug":%q,"name":"Display Name","organization":{"login":%q}}`, slug, org)
+	}
+	var tooMany []string
+	for range 11 {
+		tooMany = append(tooMany, "["+team("Example-Org", "release")+"]")
+	}
+	access := AccessConfig{
+		Editors: Grants{{Groups: []string{"gh:example-org/release"}}},
+		Viewers: Grants{{GitHubOrgs: []string{"example-org"}}},
+	}
+
+	tests := []struct {
+		name       string
+		access     AccessConfig
+		teamPages  []string
+		wantStatus int
+		want       string
+		groups     []string
+	}{
+		{"a team", access, []string{"[" + team("Example-Org", "release") + "," + team("example-org", "docs") + "]"}, http.StatusOK, "octo@other.io editor gh", []string{"example-org/release"}},
+		{"teams over several pages", access, []string{"[" + team("example-org", "docs") + "]", "[]", "[" + team("EXAMPLE-ORG", "release") + "]"}, http.StatusOK, "octo@other.io editor gh", []string{"example-org/release"}},
+		{"a team of another organization", access, []string{"[" + team("other-org", "release") + "]"}, http.StatusOK, "octo@other.io viewer gh", nil},
+		{"more teams than realm reads", access, tooMany, http.StatusOK, "octo@other.io viewer gh", nil},
+		{"teams cannot be read", access, nil, http.StatusUnauthorized, "", nil},
+		{"teams are not read when no grant names one", AccessConfig{Viewers: Grants{{GitHubOrgs: []string{"example-org"}}}}, nil, http.StatusOK, "octo@other.io viewer gh", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gh := fakeGitHub(t, emails, `[{"login":"Example-Org"}]`, tt.teamPages...)
+			a, srv := realmServer(t, func(c *Config) {
+				c.Access = tt.access
+				c.Providers = []ProviderConfig{{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "secret"}}
+			})
+			useFakeGitHub(a, "gh", gh)
+			browser := authtest.Browser(t)
+			if status, _ := get(t, browser, srv.URL+"/v1/auth/login/gh"); status != tt.wantStatus {
+				t.Fatalf("sign-in = %d, want %d", status, tt.wantStatus)
+			}
+			if tt.want == "" {
+				return
+			}
+			if status, body := get(t, browser, srv.URL+"/whoami"); status != http.StatusOK || body != tt.want {
+				t.Fatalf("whoami = %d %q, want %q", status, body, tt.want)
+			}
+			if s := sessionOf(t, a, browser, srv); !slices.Equal(s.Groups, tt.groups) {
+				t.Errorf("session groups = %q, want %q", s.Groups, tt.groups)
+			}
+		})
+	}
+}
+
+func TestNextLink(t *testing.T) {
+	tests := []struct{ name, header, want string }{
+		{"none", "", ""},
+		{"next and last", `<https://api.github.com/user/teams?per_page=100&page=2>; rel="next", <https://api.github.com/user/teams?per_page=100&page=5>; rel="last"`, "https://api.github.com/user/teams?per_page=100&page=2"},
+		{"next listed last", `<https://api.github.com/x?page=1>; rel="prev", <https://api.github.com/x?page=3>; rel="next"`, "https://api.github.com/x?page=3"},
+		{"the last page", `<https://api.github.com/x?page=1>; rel="first", <https://api.github.com/x?page=4>; rel="prev"`, ""},
+		{"several relations", `<https://api.github.com/x?page=2>; rel="last next"`, "https://api.github.com/x?page=2"},
+		{"other parameters", `<https://api.github.com/x?page=2>; type="text/html"; rel=next`, "https://api.github.com/x?page=2"},
+		{"not a link", `https://api.github.com/x?page=2; rel="next"`, ""},
+		{"a relation that only starts with next", `<https://api.github.com/x?page=2>; rel="nextish"`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := nextLink(tt.header); got != tt.want {
+				t.Errorf("nextLink = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestGitHubAPIStaysOnGitHub checks that the user's GitHub token is sent
+// only to the GitHub API, whatever a page links to next.
+func TestGitHubAPIStaysOnGitHub(t *testing.T) {
+	p := &githubProvider{apiURL: "https://api.github.com"}
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("requested %s", r.URL)
+		return nil, errors.New("no requests expected")
+	})}
+	for _, target := range []string{
+		"https://evil.example/user/teams?page=2",
+		"https://api.github.com.evil.example/user/teams?page=2",
+		"http://api.github.com/user/teams?page=2",
+	} {
+		var v any
+		if _, err := p.getURL(context.Background(), client, target, &v); err == nil || !strings.Contains(err.Error(), "outside") {
+			t.Errorf("%s: error = %v, want a refusal", target, err)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // useFakeGitHub points the GitHub provider named name at a fake GitHub.
 func useFakeGitHub(a *Authenticator, name string, gh *httptest.Server) {
@@ -1215,7 +1543,7 @@ func TestGitHubOrgsExpire(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sealed, err := a.sealer.seal(SessionCookie, session{Email: tt.email, Provider: "gh", GitHubOrgs: tt.orgs, OrgsAt: tt.orgsAt, Expires: now.Add(time.Hour).Unix()})
+			sealed, err := a.sealer.seal(SessionCookie, session{Email: tt.email, Provider: "gh", GitHubOrgs: tt.orgs, GroupsAt: tt.orgsAt, Expires: now.Add(time.Hour).Unix()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1233,6 +1561,85 @@ func TestGitHubOrgsExpire(t *testing.T) {
 				t.Errorf("principal = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestGroupsExpire covers groupsTTL: groups, GitHub teams, and GitHub
+// organizations read at sign-in are trusted for that long, after which a
+// user who owes a role to one must sign in again.
+func TestGroupsExpire(t *testing.T) {
+	issuer := authtest.NewIssuer(t, "")
+	a, _ := realmServer(t, func(c *Config) {
+		c.GroupsTTL = "30m"
+		c.Access = AccessConfig{
+			Admins: Grants{{Groups: []string{"idp:realm-admins"}}},
+			Editors: Grants{
+				{Groups: []string{"gh:example-org/release"}},
+				{Groups: []string{"idp:release"}, Paths: []string{"/prod/"}},
+				{GitHubOrgs: []string{"example-org"}},
+			},
+			Viewers: Grants{{Domains: []string{"example.com"}}},
+		}
+		p := testOIDCProvider(c, "idp", issuer)
+		p.GroupsClaim = "groups"
+		c.Providers = []ProviderConfig{p, {Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "secret"}}
+	})
+	now := time.Now()
+	fresh, stale := now.Add(-time.Minute).Unix(), now.Add(-45*time.Minute).Unix()
+
+	tests := []struct {
+		name, provider, email string
+		orgs, groups          []string
+		at                    int64
+		// the principal's role and paths; "" when there is none, so the
+		// user must sign in again
+		want string
+	}{
+		{"fresh group", "idp", "someone@other.io", nil, []string{"realm-admins"}, fresh, "admin []"},
+		{"stale group", "idp", "someone@other.io", nil, []string{"realm-admins"}, stale, ""},
+		{"stale group above the user's other grants", "idp", "someone@example.com", nil, []string{"realm-admins"}, stale, ""},
+		{"stale group on a path", "idp", "someone@example.com", nil, []string{"release"}, stale, ""},
+		{"stale group the user does not need", "idp", "someone@example.com", nil, []string{"unrelated"}, stale, "viewer []"},
+		{"groups in a session with no time", "idp", "someone@other.io", nil, []string{"realm-admins"}, 0, ""},
+		{"fresh team", "gh", "octo@other.io", nil, []string{"example-org/release"}, fresh, "editor []"},
+		{"stale team", "gh", "octo@other.io", nil, []string{"example-org/release"}, stale, ""},
+		// groupsTTL covers organizations too: 45 minutes is within
+		// githubOrgsTTL's default of an hour, but not within groupsTTL
+		{"stale organization", "gh", "octo@other.io", []string{"example-org"}, nil, stale, ""},
+		{"fresh organization", "gh", "octo@other.io", []string{"example-org"}, nil, fresh, "editor []"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sealed, err := a.sealer.seal(SessionCookie, session{Email: tt.email, Provider: tt.provider, GitHubOrgs: tt.orgs, Groups: tt.groups, GroupsAt: tt.at, Expires: now.Add(time.Hour).Unix()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodGet, "/whoami", nil)
+			r.AddCookie(&http.Cookie{Name: SessionCookie, Value: sealed})
+			p, err := a.Authenticate(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if p != nil {
+				got = fmt.Sprintf("%v %v", p.Role, p.Paths)
+			}
+			if got != tt.want {
+				t.Errorf("principal = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestSessionsBeforeGroups checks that sessions issued before groups
+// existed, which named the time of sign-in "orgsAt", are still checked.
+func TestSessionsBeforeGroups(t *testing.T) {
+	var s session
+	if err := json.Unmarshal([]byte(`{"email":"octo@other.io","provider":"gh","githubOrgs":["example-org"],"orgsAt":1700000000,"exp":1}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.GroupsAt != 1700000000 {
+		t.Errorf("GroupsAt = %d, want the session's orgsAt", s.GroupsAt)
 	}
 }
 

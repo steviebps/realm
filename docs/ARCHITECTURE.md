@@ -632,6 +632,8 @@ server errors (5xx) get a log line of their own.
 | Revisioned streams (resume with `Last-Event-ID`, SDKs reject stale data) | ⬜ Next | builds on the event ids above |
 | SDK API keys + OIDC/GitHub sign-in for the UI, roles | ✅ Done | `auth/`, `http/auth.go` |
 | Per-path roles for signed-in users | ✅ Done | `Grant.Paths`, `Config.RolesFor`, `Principal.RoleAt` in `auth/`; `http/realm-ui/src/utils/access.ts` |
+| Group grants from the identity provider (OIDC `groupsClaim`, GitHub teams) | ✅ Done | `Grant.Groups`, `ProviderConfig.GroupsClaim`, `groupsTTL` in `auth/` ([design](design/auth.md#groups)) |
+| Stored grants and a signed access log | ⬜ Next | [design](design/auth.md#groups-stored-grants-and-the-access-log) |
 | TypeScript SDK + server-side evaluation endpoint | ✅ Done | `sdk/typescript`, `http/evaluate.go`, shared cases in `sdk/conformance` |
 | Audit log of flag changes | ✅ Done | per-chamber history with the authenticated actor (`http/meta.go`) |
 | Multi-language SDKs | ⬜ Next | new clients against `/v1/chambers` |

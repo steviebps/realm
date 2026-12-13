@@ -43,7 +43,9 @@ write key may be a **delegate key**, which names the user it acts for in
 unverified claim), an
 optional **admin key** declared in the config (for headless installs; it
 manages keys over `/v1/keys`), and optional OIDC / GitHub **sign-in** with
-viewer / editor / admin roles for the UI, each granted on every chamber or
+viewer / editor / admin roles for the UI, granted by email, domain, GitHub
+organization, or **group** (an OIDC provider's `groupsClaim`, or GitHub
+teams, as `<provider>:<group>`), each on every chamber or
 only beneath a grant's `paths` (per-path roles; admins are realm-wide).
 Browsers use **server-side evaluation** (`POST /v1/evaluate/<path>`, with
 public `evaluate` keys) through the **TypeScript SDK** (`sdk/typescript`),
@@ -162,7 +164,10 @@ model.
   keys, or anyone with auth off, may; `auth.ParseNamedUser` checks the
   name), the config's admin key (`KindAdminKey`, `RoleAdmin`), a
   signed-in user (`Role` on every chamber, plus the higher roles of
-  `Paths`; `RoleAt(path)` combines them), or `auth.Anonymous`
+  `Paths`; `RoleAt(path)` combines them; matched by email, domain, GitHub
+  organization, or group, the last two read at sign-in, kept in the
+  session (only the groups some grant names), and trusted for
+  `groupsTTL`), or `auth.Anonymous`
   when the server has no `auth` config. Handlers read it with
   `auth.FromContext(ctx)` and check `CanEvaluate(path)` / `CanRead(path)` /
   `CanWrite(path)` / `CanReadCatalog()` / `CanLabelCatalog()` /
@@ -171,7 +176,8 @@ model.
   parents included. Keys are hashed under `/_realm/keys/`; sessions are encrypted
   cookies; roles are recomputed from config on every request
   (`Config.RolesFor`: each role in `AccessConfig` takes one `Grant` or a
-  list, and a grant's `Paths` limit it). The UI works out each chamber's
+  list, and a grant's `Paths` limit it; its `Groups`, checked at startup by
+  `grantGroups`, match only the sign-ins of the provider they name). The UI works out each chamber's
   controls from `/v1/auth/me` in `http/realm-ui/src/utils/access.ts`.
 
 ## Architecture map

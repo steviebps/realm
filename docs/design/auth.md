@@ -27,11 +27,12 @@ The code lives in `auth/` (keys, sessions, providers, roles) and
       "externalURL": "https://realm.example.com",
       "sessionSecret": "${REALM_SESSION_SECRET}",
       "sessionTTL": "12h",
-      "githubOrgsTTL": "1h",
+      "groupsTTL": "1h",
       "access": {
         "admins":  { "emails": ["owner@example.com"] },
         "editors": [
           { "githubOrgs": ["example-org"] },
+          { "groups": ["okta:release-engineers"], "paths": ["/prod/"] },
           { "domains": ["example.com"], "paths": ["/prod/tenants/"] }
         ],
         "viewers": { "domains": ["example.com"] }
@@ -46,6 +47,16 @@ The code lives in `auth/` (keys, sessions, providers, roles) and
           "clientSecret": "${GOOGLE_CLIENT_SECRET}",
           "hostedDomains": ["example.com"],
           "authoritativeDomains": ["example.com"]
+        },
+        {
+          "name": "okta",
+          "displayName": "Okta",
+          "type": "oidc",
+          "issuer": "https://example.okta.com",
+          "clientId": "0oa1example",
+          "clientSecret": "${OKTA_CLIENT_SECRET}",
+          "scopes": ["openid", "email", "profile", "groups"],
+          "groupsClaim": "groups"
         },
         {
           "name": "github",
@@ -98,12 +109,20 @@ and `access` are not needed:
     offers only that domain's accounts.
   - **`authoritativeDomains`** makes the provider the authority for email
     addresses in these domains; see [Roles](#roles).
+
+  **`groupsClaim`** names the claim of the ID token that lists the user's
+  groups, for [group grants](#groups). The claim can have any name; Auth0,
+  for one, needs a URL-shaped name for custom claims. Many providers send
+  groups only when asked, with a scope (Okta's `groups`, added to `scopes`
+  above) or a setting of the client. Without `groupsClaim`, the provider's
+  sign-ins have no groups.
 - **`github`**: GitHub OAuth apps. GitHub is not OIDC, so realm reads the
-  user's verified primary email and organization memberships from the GitHub
-  API. It requests the scopes `read:user user:email read:org`. GitHub accepts
-  any verified email and never re-checks it, so a GitHub primary email shows
-  only that the user once controlled the address. It cannot be
-  `authoritativeDomains` for a domain or have `hostedDomains`.
+  user's verified primary email, organization memberships, and teams from
+  the GitHub API. It requests the scopes `read:user user:email read:org`.
+  GitHub accepts any verified email and never re-checks it, so a GitHub
+  primary email shows only that the user once controlled the address. It
+  cannot be `authoritativeDomains` for a domain or have `hostedDomains`, and
+  it has no `groupsClaim`: its sign-ins' groups are their teams.
 
 Both use the authorization-code flow with PKCE, a `state` value bound to a
 short-lived encrypted cookie, and (for OIDC) a nonce.
@@ -116,9 +135,9 @@ short-lived encrypted cookie, and (for OIDC) a nonce.
 | `editor` | also create, change, delete, and restore chambers |
 | `admin` | also manage API keys and the attribute catalog (only on every chamber) |
 
-A grant matches a user by verified **email**, email **domain**, or **GitHub
-organization** (GitHub sign-ins only). Each role takes one grant or a list of
-them. A user's role on a chamber is the highest role among the grants that
+A grant matches a user by verified **email**, email **domain**, **GitHub
+organization** (GitHub sign-ins only), or **group** (see [Groups](#groups)).
+Each role takes one grant or a list of them. A user's role on a chamber is the highest role among the grants that
 match them and cover the chamber. A user matching no grant is refused at
 sign-in.
 
@@ -176,7 +195,7 @@ the domain under the company provider's `authoritativeDomains`. Once any
 provider claims a domain, email and domain grants for addresses in it match
 only users who signed in through a provider that claims it. Addresses in
 unclaimed domains still match through any provider, so existing configs keep
-working. Organization grants are unaffected.
+working. Organization and group grants are unaffected.
 
 The session stores who signed in and through which provider, not their
 roles. Roles are recomputed from the config on every request, so removing
@@ -184,21 +203,81 @@ someone's grant, or changing its paths, and restarting the server takes
 effect immediately. So does removing a provider (its sessions end) or adding
 `hostedDomains` to one (its sessions from other domains end).
 
-**GitHub organization memberships** are read once, at sign-in, and stored in
-the session. They are trusted for `githubOrgsTTL` (default `1h`). After that,
-a user who owes any of their roles, on any path, to an organization grant
-must sign in again, which reads their memberships afresh, so someone removed
-from an organization loses access within that time. A user whose email and
-domain grants give them the same roles keeps their session. After upgrading,
-sessions issued before this check existed count as stale.
+**Groups, GitHub teams, and GitHub organizations** are read once, at
+sign-in, and stored in the session. They are trusted for `groupsTTL`
+(default `1h`). After that, a user who owes any of their roles, on any path,
+to an organization or group grant must sign in again, which reads them
+afresh, so someone removed from an organization or a group loses access
+within that time. A user whose email and domain grants give them the same
+roles keeps their session. After upgrading, sessions issued before this
+check existed count as stale. `githubOrgsTTL` is the setting's old name and
+is still accepted; the server refuses to start with both set.
 
 The first administrator is whoever you list under `access.admins`. Installs
 without sign-in start from the admin key instead.
 
-Grants are written only in the config today.
-[Groups, stored grants, and the access log](#groups-stored-grants-and-the-access-log)
-describes how they are to come from the identity provider and from realm
-itself as well.
+### Groups
+
+A grant may name groups from the identity provider, so membership is
+managed where people already are:
+
+```json
+"editors": [
+  { "groups": ["okta:release-engineers"], "paths": ["/prod/", "/staging/"] },
+  { "groups": ["okta:developers"], "paths": ["/staging/"] }
+],
+"viewers": { "domains": ["example.com"] }
+```
+
+A group is written `<provider name>:<group>`. Where a sign-in's groups come
+from:
+
+- **OIDC:** the ID token's claim named by the provider's
+  [`groupsClaim`](#providers).
+- **GitHub:** the user's teams, `<org>/<team-slug>` (`github:example-org/release`),
+  read with the `read:org` scope realm already requests, and only when some
+  grant names a team. An organization that restricts OAuth apps, and hasn't
+  approved realm's, may hide its teams.
+- **Google:** its ID tokens carry no groups, so Google sign-ins rely on
+  email and domain grants (and, once they are built, stored grants).
+
+How group grants match:
+
+- **One provider only.** A group matches only that provider's sign-ins, so
+  nobody can sign in through another provider with a group of the same
+  name. Renaming a provider breaks its group grants.
+- **Exact values.** A group is written exactly as the provider sends it:
+  Entra ID sends group object IDs (`entra:9f1c…`), and Keycloak sends full
+  paths (`keycloak:/eng/release`). GitHub teams are the exception: GitHub
+  names ignore case, so team grants do too.
+- **No guessing.** When a provider can't send all of a user's groups, realm
+  treats the user as having none and logs why. Past 200 groups, Entra ID
+  sends a link to look them up instead (a distributed claim, named in
+  `_claim_names`, or `hasgroups`). Okta fails the sign-in itself when its filter matches
+  more than 100. realm reads at most 1,000 GitHub teams. A claim that is
+  neither a list of strings nor a single string gives no groups either.
+- **Admin grants** may name groups too.
+- **Checked at startup.** The server refuses a group that could never
+  match: one without a provider name, one naming a provider that isn't in
+  `providers` or has no `groupsClaim`, a GitHub group that isn't
+  `<org>/<team-slug>`, and a team of a GitHub provider whose `scopes` leave
+  out `read:org`. A provider whose name has a `:` can't be named in groups.
+
+**Sessions** keep only the groups that some grant names, so cookies stay
+small: a cookie holds about 4 KB, and 200 Entra IDs take about 7 KB. Roles
+are still recomputed on every request, so removing a grant takes effect at
+once. A group granted later reaches its members when they next sign in.
+Like organizations, groups are trusted for `groupsTTL` (see above).
+
+**Upgrading.** Servers older than groups refuse a config that uses
+`groups`, `groupsClaim`, or `groupsTTL`, as they refuse any unknown field,
+so upgrade every replica before using them. A session that holds groups
+loses them on an older replica, so its user gets fewer rights there, never
+more.
+
+Grants are otherwise written only in the config today.
+[Stored grants and the access log](#groups-stored-grants-and-the-access-log)
+describes how they are to come from realm itself as well.
 
 ## API keys
 
@@ -473,8 +552,9 @@ which history records beside it as the key's claim: see
   domain. A verified email is only as trustworthy as the provider behind it;
   use `authoritativeDomains` (and `hostedDomains` with Google) so domain
   grants depend on the company IdP alone.
-- **Organization removal** takes effect within `githubOrgsTTL`, not
-  immediately, because memberships are cached in the session.
+- **Removal from an organization or a group** takes effect within
+  `groupsTTL`, not immediately, because memberships are kept in the
+  session.
 - **Replicas.** Sessions work on any replica that shares `sessionSecret`. Key
   verification caches keys for up to 30 seconds per process. With the
   `postgres` or `etcd` backend, writes (concurrency checks, history, catalog, key
@@ -521,8 +601,9 @@ to realm, and limit and watch it:
 
 ## Groups, stored grants, and the access log
 
-Status: **designed, not built**. It changes one earlier decision: that
-roles are granted only in the config.
+Status: **groups are built** (described in [Groups](#groups)); the access
+log, the signing key, and stored grants are **designed, not built**. It
+changes one earlier decision: that roles are granted only in the config.
 
 Two problems with grants in the config:
 
@@ -560,56 +641,6 @@ The signing key is a secret, like `sessionSecret`, so whoever holds it can
 forge entries. Until phase 2 moves it into a KMS, the log protects against
 people who can write the storage, not against people who hold realm's
 secrets.
-
-### Groups
-
-An OIDC provider may name the claim of its ID token that lists the user's
-groups:
-
-```json
-{ "name": "okta", "type": "oidc", "issuer": "https://example.okta.com", "groupsClaim": "groups", … }
-```
-
-The claim can have any name; Auth0, for one, needs a URL-shaped name for
-custom claims.
-
-- **GitHub:** a sign-in's groups are its teams, `<org>/<team-slug>`, read
-  with the `read:org` scope realm already requests. An organization that
-  restricts OAuth apps, and hasn't approved realm's, may hide its teams.
-- **Google:** its ID tokens carry no groups, so Google sign-ins rely on
-  stored grants.
-
-A grant names groups as `<provider name>:<group>`:
-
-```json
-"editors": [
-  { "groups": ["okta:release-engineers"], "paths": ["/prod/", "/staging/"] },
-  { "groups": ["okta:developers"], "paths": ["/staging/"] }
-],
-"viewers": { "domains": ["example.com"] }
-```
-
-- **One provider only.** A group matches only that provider's sign-ins, so
-  nobody can sign in through another provider with a group of the same
-  name. Renaming a provider breaks its group grants.
-- **Exact values.** A group is written exactly as the provider sends it:
-  Entra ID sends group object IDs (`entra:9f1c…`), and Keycloak sends full
-  paths (`keycloak:/eng/release`).
-- **No guessing.** When a provider can't send all of a user's groups, realm
-  treats the user as having none and logs why. Past 200 groups, Entra ID
-  sends a link to look them up instead. Okta fails the sign-in itself when
-  its filter matches more than 100.
-- **Admin grants** may name groups too.
-
-**Sessions** keep only the groups that some grant names, so cookies stay
-small: a cookie holds about 4 KB, and 200 Entra IDs take about 7 KB. Roles
-are still recomputed on every request, so removing a grant takes effect at
-once. A group granted later reaches its members when they next sign in.
-
-**Freshness.** Groups, GitHub teams, and GitHub organizations are read at
-sign-in and trusted for `groupsTTL` (default `1h`). After that, a user who
-owes any role to one of them must sign in again, as with `githubOrgsTTL`
-today. `githubOrgsTTL` stays accepted as the setting's old name.
 
 ### The access log
 
@@ -767,7 +798,7 @@ Later, and not planned yet:
 
 ## Not yet built
 
-- Groups, stored grants, and the access log: see
+- Stored grants and the access log: see
   [Groups, stored grants, and the access log](#groups-stored-grants-and-the-access-log).
 - `realm login` for people using the CLI (OIDC device flow); the CLI uses keys.
 - Administrators of a path, who would manage the keys scoped beneath it.

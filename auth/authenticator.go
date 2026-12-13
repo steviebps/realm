@@ -60,7 +60,7 @@ func New(cfg Config, strg storage.Storage) (*Authenticator, error) {
 	client := &http.Client{Timeout: 15 * time.Second}
 	for i := range cfg.Providers {
 		p := &cfg.Providers[i]
-		a.providers[p.Name] = newProvider(p, client)
+		a.providers[p.Name] = newProvider(p, client, len(cfg.grantedGroups[p.Name]) > 0)
 	}
 	return a, nil
 }
@@ -95,9 +95,15 @@ type session struct {
 	// hostedDomains also apply to sessions begun before they were set.
 	HostedDomain string   `json:"hd,omitempty"`
 	GitHubOrgs   []string `json:"githubOrgs,omitempty"`
-	// OrgsAt is when GitHubOrgs was read from GitHub (Unix seconds).
-	OrgsAt  int64 `json:"orgsAt,omitempty"`
-	Expires int64 `json:"exp"`
+	// Groups holds the user's groups (as the provider sent them; GitHub
+	// teams as "<org>/<team-slug>") that some grant named at sign-in. The
+	// others give no role, and would only make the cookie larger.
+	Groups []string `json:"groups,omitempty"`
+	// GroupsAt is when GitHubOrgs and Groups were read (Unix seconds). It
+	// keeps the JSON name of sessions issued before groups, which read
+	// only organizations, so those are checked too.
+	GroupsAt int64 `json:"orgsAt,omitempty"`
+	Expires  int64 `json:"exp"`
 }
 
 // loginState is the content of the login cookie between redirect and callback.
@@ -156,16 +162,16 @@ func (a *Authenticator) Authenticate(r *http.Request) (*Principal, error) {
 	if !safeMethod(r.Method) && !a.sameOrigin(r) {
 		return nil, ErrCrossOrigin
 	}
-	role, paths := a.cfg.RolesFor(s.Provider, s.Email, s.GitHubOrgs)
-	// Memberships are a snapshot from sign-in. Once they are older than
-	// githubOrgsTTL, a user who owes any of their roles to one must sign in
-	// again, so someone removed from an organization loses access promptly.
-	// Organizations only add grants, and RolesFor returns equal results for
-	// equal roles, so the user owes a role to one exactly when the results
-	// without organizations differ.
-	if len(s.GitHubOrgs) > 0 && time.Since(time.Unix(s.OrgsAt, 0)) > a.cfg.githubOrgsTTL {
-		roleWithoutOrgs, pathsWithoutOrgs := a.cfg.RolesFor(s.Provider, s.Email, nil)
-		if roleWithoutOrgs != role || !slices.Equal(pathsWithoutOrgs, paths) {
+	role, paths := a.cfg.RolesFor(s.Provider, Identity{Email: s.Email, GitHubOrgs: s.GitHubOrgs, Groups: s.Groups})
+	// Organizations and groups are a snapshot from sign-in. Once they are
+	// older than groupsTTL, a user who owes any of their roles to one must
+	// sign in again, so someone removed from an organization or a group
+	// loses access promptly. They only add grants, and RolesFor returns
+	// equal results for equal roles, so the user owes a role to one exactly
+	// when the results without them differ.
+	if (len(s.GitHubOrgs) > 0 || len(s.Groups) > 0) && time.Since(time.Unix(s.GroupsAt, 0)) > a.cfg.groupsTTL {
+		roleWithout, pathsWithout := a.cfg.RolesFor(s.Provider, Identity{Email: s.Email})
+		if roleWithout != role || !slices.Equal(pathsWithout, paths) {
 			return nil, nil
 		}
 	}
@@ -318,14 +324,18 @@ func (a *Authenticator) handleCallback(w http.ResponseWriter, r *http.Request) {
 		a.signInFailed(w, http.StatusUnauthorized, "Sign-in failed: "+err.Error())
 		return
 	}
-	if role, paths := a.cfg.RolesFor(name, id.Email, id.GitHubOrgs); role == RoleNone && len(paths) == 0 {
+	if role, paths := a.cfg.RolesFor(name, *id); role == RoleNone && len(paths) == 0 {
 		logger.InfoCtx(ctx).Str("provider", name).Str("email", id.Email).Msg("sign-in refused: no role granted")
 		a.signInFailed(w, http.StatusForbidden, fmt.Sprintf("%s has not been given access to this realm. Ask an administrator to grant you a role.", id.Email))
 		return
 	}
 
 	now := time.Now()
-	s := session{Email: id.Email, Name: id.Name, Provider: name, HostedDomain: id.HostedDomain, GitHubOrgs: id.GitHubOrgs, OrgsAt: now.Unix(), Expires: now.Add(a.cfg.sessionTTL).Unix()}
+	s := session{
+		Email: id.Email, Name: id.Name, Provider: name, HostedDomain: id.HostedDomain,
+		GitHubOrgs: id.GitHubOrgs, Groups: a.cfg.keptGroups(name, id.Groups), GroupsAt: now.Unix(),
+		Expires: now.Add(a.cfg.sessionTTL).Unix(),
+	}
 	sealed, err := a.sealer.seal(SessionCookie, s)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
