@@ -477,6 +477,43 @@ which history records beside it as the key's claim: see
   with other backends they are serialized per process (and, with `file`, across
   processes on one machine through a lock file), so run one replica.
 
+### Hardening storage
+
+realm trusts its storage. Whoever can write to it can do what an
+administrator can, without signing in: add an API key under `/_realm/keys/`
+(realm accepts any key whose hash it finds there), change chambers directly,
+and rewrite their history. Treat write access to the storage as admin access
+to realm, and limit and watch it:
+
+- **Only realm writes.** Give write access to realm's own identity alone:
+  - `s3` and `gcs`: the IAM role or service account realm runs as.
+  - `postgres`: the database user in its `url`, the only one with write
+    privileges on the `realm_entries`, `realm_changes`, and `realm_revision`
+    tables.
+  - `etcd`: a user whose role covers only realm's `prefix`.
+  - `file` and `boltdb`: the operating-system user realm runs as. realm
+    creates their directories with mode `0700`, and boltdb's file with `0600`.
+
+  People and pipelines change realm through its API, with keys or by
+  signing in, not through the storage.
+- **Audit other writers.** Record writes, and raise an alert when the writer
+  is not realm. Cloud providers don't record object writes by default:
+  - S3: turn on CloudTrail data events for the bucket.
+  - GCS: turn on Data Access audit logs (`DATA_WRITE`) for the bucket.
+  - Postgres: use the database's audit logging (such as `pgaudit`, or the
+    managed service's).
+- **Keep a way back.** So that a change made outside realm can be found and
+  undone:
+  - buckets: turn on object versioning.
+  - Postgres: turn on point-in-time recovery.
+  - etcd, and the files of `file` and `boltdb`: back them up.
+- **Keep secrets out of reach.** `sessionSecret` forges any user's session,
+  and `adminKey` is an administrator. Keep them, and each provider's
+  `clientSecret`, in a secret manager, reference them as `${NAME}`, and let
+  only realm's identity read them.
+- **Review the config.** Whoever can change the config chooses the
+  administrators. Keep it in version control, and change it through review.
+
 ## Not yet built
 
 - `realm login` for people using the CLI (OIDC device flow); the CLI uses keys.
