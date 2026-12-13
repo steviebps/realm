@@ -195,6 +195,11 @@ sessions issued before this check existed count as stale.
 The first administrator is whoever you list under `access.admins`. Installs
 without sign-in start from the admin key instead.
 
+Grants are written only in the config today.
+[Groups, stored grants, and the access log](#groups-stored-grants-and-the-access-log)
+describes how they are to come from the identity provider and from realm
+itself as well.
+
 ## API keys
 
 A key has a **name**, an **access** level and a **path**. The access levels
@@ -514,8 +519,256 @@ to realm, and limit and watch it:
 - **Review the config.** Whoever can change the config chooses the
   administrators. Keep it in version control, and change it through review.
 
+## Groups, stored grants, and the access log
+
+Status: **designed, not built**. It changes one earlier decision: that
+roles are granted only in the config.
+
+Two problems with grants in the config:
+
+- **Size.** A large organization outgrows a config that lists people one by
+  one.
+- **Trust.** The config and the storage are each a way to take realm over.
+  Whoever changes the config chooses the administrators. Whoever writes the
+  storage can add an API key, since realm accepts any key whose hash it
+  finds there ([Hardening storage](#hardening-storage) limits who can).
+
+This design keeps grants out of a large config in two ways, and makes every
+access change traceable:
+
+- **Groups** from the identity provider, so membership is managed where
+  people already are.
+- **Stored grants**, managed by administrators in the UI and the API, for
+  what groups don't cover.
+- An **access log** of every key, grant, and config change. It is signed,
+  so someone who can only write the storage cannot add to it.
+
+It applies to every identity provider and every storage backend. It lands
+in this order: groups, then the access log and its signing key, then stored
+grants. Signing with a KMS comes later, in [phase 2](#phase-2).
+
+### What it defends against
+
+| Who | What realm does |
+|---|---|
+| Someone who can write realm's storage, but doesn't hold realm's secrets | **Stops them**, when a signing key is configured. Nothing they write grants access or adds a key, including an older copy of the log restored to bring back a revoked key. Running replicas catch such a rollback; after every replica has restarted, only phase 2 catches it. They can still delete records: realm notices, but can't prevent it. |
+| Someone who can change the config or the deployment | **Makes it visible.** The access log records the access settings of each config realm starts with. They choose the code and secrets realm runs with, so realm can't stop them. |
+| An administrator, or an attacker inside a running server | **Makes it visible.** Every access change is a signed entry naming who made it. In phase 2, each signature also leaves a record in the KMS's audit log, outside realm. |
+| Someone who writes chambers or their history in storage directly | **Not covered yet.** Chamber history may join the signed log later. |
+
+The signing key is a secret, like `sessionSecret`, so whoever holds it can
+forge entries. Until phase 2 moves it into a KMS, the log protects against
+people who can write the storage, not against people who hold realm's
+secrets.
+
+### Groups
+
+An OIDC provider may name the claim of its ID token that lists the user's
+groups:
+
+```json
+{ "name": "okta", "type": "oidc", "issuer": "https://example.okta.com", "groupsClaim": "groups", … }
+```
+
+The claim can have any name; Auth0, for one, needs a URL-shaped name for
+custom claims.
+
+- **GitHub:** a sign-in's groups are its teams, `<org>/<team-slug>`, read
+  with the `read:org` scope realm already requests. An organization that
+  restricts OAuth apps, and hasn't approved realm's, may hide its teams.
+- **Google:** its ID tokens carry no groups, so Google sign-ins rely on
+  stored grants.
+
+A grant names groups as `<provider name>:<group>`:
+
+```json
+"editors": [
+  { "groups": ["okta:release-engineers"], "paths": ["/prod/", "/staging/"] },
+  { "groups": ["okta:developers"], "paths": ["/staging/"] }
+],
+"viewers": { "domains": ["example.com"] }
+```
+
+- **One provider only.** A group matches only that provider's sign-ins, so
+  nobody can sign in through another provider with a group of the same
+  name. Renaming a provider breaks its group grants.
+- **Exact values.** A group is written exactly as the provider sends it:
+  Entra ID sends group object IDs (`entra:9f1c…`), and Keycloak sends full
+  paths (`keycloak:/eng/release`).
+- **No guessing.** When a provider can't send all of a user's groups, realm
+  treats the user as having none and logs why. Past 200 groups, Entra ID
+  sends a link to look them up instead. Okta fails the sign-in itself when
+  its filter matches more than 100.
+- **Admin grants** may name groups too.
+
+**Sessions** keep only the groups that some grant names, so cookies stay
+small: a cookie holds about 4 KB, and 200 Entra IDs take about 7 KB. Roles
+are still recomputed on every request, so removing a grant takes effect at
+once. A group granted later reaches its members when they next sign in.
+
+**Freshness.** Groups, GitHub teams, and GitHub organizations are read at
+sign-in and trusted for `groupsTTL` (default `1h`). After that, a user who
+owes any role to one of them must sign in again, as with `githubOrgsTTL`
+today. `githubOrgsTTL` stays accepted as the setting's old name.
+
+### The access log
+
+Every access change is an entry in one append-only log, stored under
+`/_realm/access/`:
+
+- an API key created or revoked
+- a stored grant added or removed
+- a config loaded: the auth settings that decide access (grants, and each
+  provider's issuer, domains, and groups claim), with fingerprints of the
+  admin key and the signing key. It never holds a secret. A replica records
+  one only when these settings differ from the last config recorded, so
+  restarts and scaling add nothing.
+- keys adopted, and repairs (both below)
+
+Each entry holds:
+
+- a sequence number and a time
+- the actor, as chamber history names it
+- what changed
+- the hash of the entry before it
+- a signature
+
+realm's API keys and stored grants are whatever the log says. Signed
+checkpoints of the whole state let a server start from the latest checkpoint
+rather than the first entry. The log is kept in full, and admins read it on
+the Access page. `/v1/keys` works as before; only where keys are stored
+changes.
+
+**Rollbacks.** Changing or deleting an entry breaks the chain. Restoring an
+older copy of the log (to bring back a revoked key, say) is caught by every
+running replica, which remembers the newest entry it has seen. Such a
+replica keeps that newer state, refuses access changes, and raises the alarm
+described below. After restoring a backup on purpose, restart every replica.
+
+realm logs the newest entry's number and hash at startup and on each change,
+and returns them with the log, so monitoring can compare. A rollback while
+every replica is down goes unnoticed until phase 2.
+
+**When an entry fails its signature or breaks the chain,** realm:
+
+- uses keys and grants as of the last good entry, and ignores the rest
+- logs an error, counts the failure in a metric, and shows admins a banner
+- refuses access changes until an admin repairs the log
+
+A repair (`POST /v1/access/repair`) writes a signed checkpoint of the good
+state and records what it discarded.
+
+realm does not refuse to start; otherwise anyone who can write the storage
+could stop realm by changing one byte. Administrators in the config and the
+admin key never depend on the log, so there is always a way in.
+
+### The signing key
+
+```json
+"auth": {
+  "signingKey": "${REALM_SIGNING_KEY}",
+  …
+}
+```
+
+`signingKey` is an ECDSA P-256 private key (PKCS#8 PEM), shared by every
+replica like `sessionSecret`:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256
+```
+
+realm checks signatures itself, with the public key, so no request waits on
+signing; it signs only when access changes. P-256 is the one algorithm every
+KMS supports, hardware keys included, so phase 2's KMS keys are checked the
+same way.
+
+- **Without a signing key,** the log is the same, but unsigned, and nothing
+  is checked: whoever can write the storage can add a key, as today. With
+  auth on, realm warns at startup and refuses stored grants. `--dev` needs
+  no key.
+- **With one,** realm ignores unsigned entries, and entries whose signature
+  fails.
+- **Rotating it:** set the new key, and list the old key's public key under
+  `previousSigningKeys`. realm checks the log with both, and writes a
+  checkpoint signed with the new key; then remove the old public key.
+  Entries name the key that signed them. If the old key leaked, entries
+  forged with it are in the log already, so review the log when rotating.
+
+### Stored grants
+
+A stored grant has a role and the fields of a grant in the config
+(`emails`, `domains`, `githubOrgs`, `groups`, `paths`), and is checked the
+same way. Its role is `editor` or `viewer`. The admin role comes only from
+the config, so an abused admin session, or a leaked signing key, can grant
+at most editor and can never take over keys and grants.
+
+```text
+GET    /v1/grants          stored and config grants (config grants read-only, "source": "config")
+POST   /v1/grants          {"role": "editor", "groups": ["okta:release-engineers"], "paths": ["/prod/"]}
+DELETE /v1/grants/<id>     remove
+```
+
+- **Who manages them:** only administrators, signed in or with the admin
+  key, and only when a signing key is configured.
+- **No editing:** remove a grant and add another, as with keys.
+- **They add to the config's grants:** a user's role on a chamber is the
+  highest that any matching grant gives. A user who matches only stored
+  grants may sign in.
+- **Propagation:** replicas pick up changes as they do keys: new grants
+  within 5 seconds, removals within 30.
+
+The **Access page** is for admins only. It lists:
+
+- stored grants, which admins can add and remove
+- the config's grants, read-only and marked "from the config"
+- the access log: who changed what, and when, config loads and their
+  settings included
+
+It never shows key hashes.
+
+### Upgrading
+
+- **API keys move into the log** on upgrade.
+- **Adding a signing key to an install with keys.** Its existing keys are
+  unsigned, so realm would refuse them all. Start once with
+  `"adoptUnsigned": true`: realm writes a signed checkpoint adopting the
+  current keys, listing each one, so SDKs keep working. Once a signed
+  checkpoint exists, realm refuses to start while the flag is set, so it
+  can't be left on. Left on, someone who deleted the signed entries could
+  get keys they had planted adopted at the next restart.
+- **Older replicas** read today's keys document, not the log. For one
+  release, realm keeps that document current on every key change (it never
+  reads it), so an older replica sees new keys and revocations during a
+  rolling upgrade or a rollback. The release after removes it.
+  - Keys created or revoked on an older replica never reach newer ones, so
+    manage keys only once every replica runs the new version.
+  - Older replicas ignore groups and stored grants, so users get fewer
+    rights there, never more.
+
+### Phase 2
+
+Issue #253.
+
+- **KMS signing keys:** Google Cloud KMS, AWS KMS, Azure Key Vault, and
+  Vault Transit. The key never leaves the KMS, and each signature leaves a
+  record in the KMS's audit log, as long as that log is on. Google Cloud KMS
+  records signing only in Data Access audit logs, which are off by default,
+  and Vault records nothing until an audit device is enabled.
+- **A write-once copy of the log's newest hash,** outside realm's storage (a
+  bucket with a locked retention policy, or S3 Object Lock in compliance
+  mode). It catches a rollback even after every replica has restarted.
+
+Later, and not planned yet:
+
+- chamber history in the signed log
+- Google groups, read through its directory API
+- administrators of a path
+
 ## Not yet built
 
+- Groups, stored grants, and the access log: see
+  [Groups, stored grants, and the access log](#groups-stored-grants-and-the-access-log).
 - `realm login` for people using the CLI (OIDC device flow); the CLI uses keys.
 - Administrators of a path, who would manage the keys scoped beneath it.
 - Key expiry and last-used timestamps.
