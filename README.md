@@ -1109,7 +1109,8 @@ export REALM_SIGNING_KEY=$(openssl genpkey -algorithm EC -pkeyopt ec_paramgen_cu
 }
 ```
 
-Admins read the log with `GET /v1/access`. To add a signing key to a server
+Admins read the log on the UI's Access page (Access, in the user menu), or
+with `GET /v1/access`. To add a signing key to a server
 that already has API keys, or to rotate it, refer to
 [The signing key](docs/design/auth.md#the-signing-key) and
 [Upgrading](docs/design/auth.md#upgrading).
@@ -1118,7 +1119,7 @@ that already has API keys, or to rotate it, refer to
 |---|---|
 | `viewer` | Read chambers and their history. |
 | `editor` | Also create, change, delete, and restore chambers. |
-| `admin` | Also manage API keys and the attribute catalog. Admin grants cannot be limited to `paths`. |
+| `admin` | Also manage API keys and the attribute catalog, and read the access log. Admin grants cannot be limited to `paths`. |
 
 Sign-in needs `providers` (OIDC issuers or GitHub, each with a client ID and
 secret), an `externalURL` whose `/v1/auth/callback/<provider name>` you

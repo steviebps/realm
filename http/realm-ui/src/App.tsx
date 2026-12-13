@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Alert, Badge, Button, Label, Spinner, TextInput, ThemeProvider } from 'flowbite-react';
-import { HiBookOpen, HiKey, HiLogout } from 'react-icons/hi';
+import { HiBookOpen, HiKey, HiLogout, HiShieldCheck } from 'react-icons/hi';
 import { type QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BrowserRouter as Router, Routes, Route, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeInit } from '../.flowbite-react/init';
@@ -22,11 +22,13 @@ import { decodePath, encodePath, ensureTrailingSlash } from './utils/path';
 import { SessionContext, useSession } from './session';
 import { SignIn } from './components/SignIn';
 import { KeysDrawer } from './components/KeysDrawer';
+import { AccessPage } from './components/AccessPage';
 import { RealmMark } from './components/RealmMark';
 import { PathLink } from './components/FlagTable';
 import { realmTheme } from './theme';
 import { newQueryClient } from './queryClient';
 import { canEditAt, describeRoles, editorPathsBeneath, roleAt } from './utils/access';
+import { ACCESS_PAGE } from './utils/accessLog';
 
 const appQueryClient = newQueryClient();
 
@@ -37,16 +39,19 @@ export const App = ({ queryClient = appQueryClient }: { queryClient?: QueryClien
       <ThemeInit />
       <QueryClientProvider client={queryClient}>
         <Router basename="/ui">
-          <Routes>
-            <Route
-              path="*"
-              element={
-                <AuthGate>
-                  <Content />
-                </AuthGate>
-              }
-            />
-          </Routes>
+          <AuthGate>
+            <Routes>
+              <Route
+                path={ACCESS_PAGE}
+                element={
+                  <Shell path="/">
+                    <AccessPage />
+                  </Shell>
+                }
+              />
+              <Route path="*" element={<Content />} />
+            </Routes>
+          </AuthGate>
         </Router>
       </QueryClientProvider>
     </ThemeProvider>
@@ -107,6 +112,9 @@ const UserMenu = ({ path }: { path: string }) => {
             <HiKey className="mr-1" /> API keys
           </Button>
           <KeysDrawer key={path} path={path} open={keysOpen} onClose={() => setKeysOpen(false)} />
+          <Button as={Link} to={ACCESS_PAGE} size="xs" color="light">
+            <HiShieldCheck className="mr-1" /> Access
+          </Button>
         </>
       )}
       <Button
@@ -141,6 +149,54 @@ const ActorField = () => {
         }}
       />
     </div>
+  );
+};
+
+/** Every page's frame: the header, with who is signed in (their role and menu at path), and the banner below it. */
+const Shell = ({ path, children }: { path: string; children: React.ReactNode }) => {
+  const me = useSession();
+  return (
+    <div className="min-h-screen">
+      <header className="border-b border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
+        <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <Link
+            to="/"
+            className="flex items-center gap-2 rounded-md text-lg font-semibold tracking-tight [font-stretch:92%] focus-visible:outline-2 focus-visible:outline-primary-500"
+          >
+            <RealmMark className="h-6 w-6 text-primary-700 dark:text-primary-400" />
+            realm
+          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            {/* the server's API reference, outside the app's routes (under
+                Vite's dev server too, which proxies /v1 to the server) */}
+            <Button size="xs" color="light" href="/v1/docs">
+              <HiBookOpen className="mr-1" /> API docs
+            </Button>
+            {me.authEnabled ? <UserMenu path={path} /> : <ActorField />}
+          </div>
+        </div>
+      </header>
+      <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-6 px-4 py-6">
+        <AccessLogBanner />
+        {children}
+      </div>
+    </div>
+  );
+};
+
+/** Tells administrators, on every page but the Access page, that the access log failed its checks. */
+const AccessLogBanner = () => {
+  const me = useSession();
+  const location = useLocation();
+  const problem = me.accessLogProblem;
+  if (!problem || !me.isAdmin || location.pathname === ACCESS_PAGE) return null;
+  return (
+    <Alert color="failure">
+      <strong>The access log failed its checks:</strong> {problem.message}.{' '}
+      <Link to={ACCESS_PAGE} className="font-medium underline">
+        Open the Access page
+      </Link>
+    </Alert>
   );
 };
 
@@ -185,88 +241,67 @@ const Content = () => {
   const up = trimmed !== '' ? trimmed.split('/') : [];
 
   return (
-    <div className="min-h-screen">
-      <header className="border-b border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
-        <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <Link
-            to="/"
-            className="flex items-center gap-2 rounded-md text-lg font-semibold tracking-tight [font-stretch:92%] focus-visible:outline-2 focus-visible:outline-primary-500"
-          >
-            <RealmMark className="h-6 w-6 text-primary-700 dark:text-primary-400" />
-            realm
-          </Link>
-          <div className="flex flex-wrap items-center gap-3">
-            {/* the server's API reference, outside the app's routes (under
-                Vite's dev server too, which proxies /v1 to the server) */}
-            <Button size="xs" color="light" href="/v1/docs">
-              <HiBookOpen className="mr-1" /> API docs
-            </Button>
-            {me.authEnabled ? <UserMenu path={path} /> : <ActorField />}
-          </div>
-        </div>
-      </header>
-      <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-6 px-4 py-6">
-        <ChamberPath segments={up} />
-        <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
-          <aside className="flex flex-col gap-6 md:col-span-3">
-            {listFailed && (
-              <Alert color="failure">
-                Could not list the chambers below {path}: {listError.message}
-              </Alert>
-            )}
-            {directories.length > 0 && <SideNav directories={directories} />}
-            {(canEdit || editableBeneath.length > 0) && (
-              <form
-                className="flex flex-col gap-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  create.mutate(chamberName);
-                }}
-              >
-                <Label htmlFor="chamber" className="text-gray-600 dark:text-gray-400">
-                  New child chamber
-                </Label>
-                <div className="flex gap-2">
-                  <TextInput
-                    id="chamber"
-                    sizing="sm"
-                    required
-                    className="min-w-0 flex-1 [&_input]:font-mono"
-                    placeholder={canEdit ? 'prod' : editableBeneath[0].path.slice(path.length, -1)}
-                    value={chamberName}
-                    color={cannotCreate ? 'failure' : undefined}
-                    aria-describedby={canEdit ? undefined : 'chamber-hint'}
-                    onChange={(e) => setChamberName(e.target.value)}
-                  />
-                  <Button type="submit" size="sm" color="light" disabled={create.isPending || cannotCreate}>
-                    Create
-                  </Button>
-                </div>
-                {!canEdit && (
-                  <p
-                    id="chamber-hint"
-                    className={`text-xs ${cannotCreate ? 'text-red-700 dark:text-red-400' : 'text-gray-600 dark:text-gray-400'}`}
-                  >
-                    You can create chambers only at or beneath{' '}
-                    {editableBeneath.map((entry, i) => (
-                      <span key={entry.path}>
-                        {i > 0 && ', '}
-                        <PathLink path={entry.path} />
-                      </span>
-                    ))}
-                    .
-                  </p>
-                )}
-                {create.error instanceof Error && <Alert color="failure">{create.error.message}</Alert>}
-              </form>
-            )}
-          </aside>
-          <main className="md:col-span-9">
-            <ChamberView key={path} path={path} />
-          </main>
-        </div>
+    <Shell path={path}>
+      <ChamberPath segments={up} />
+      <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
+        <aside className="flex flex-col gap-6 md:col-span-3">
+          {listFailed && (
+            <Alert color="failure">
+              Could not list the chambers below {path}: {listError.message}
+            </Alert>
+          )}
+          {directories.length > 0 && <SideNav directories={directories} />}
+          {(canEdit || editableBeneath.length > 0) && (
+            <form
+              className="flex flex-col gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                create.mutate(chamberName);
+              }}
+            >
+              <Label htmlFor="chamber" className="text-gray-600 dark:text-gray-400">
+                New child chamber
+              </Label>
+              <div className="flex gap-2">
+                <TextInput
+                  id="chamber"
+                  sizing="sm"
+                  required
+                  className="min-w-0 flex-1 [&_input]:font-mono"
+                  placeholder={canEdit ? 'prod' : editableBeneath[0].path.slice(path.length, -1)}
+                  value={chamberName}
+                  color={cannotCreate ? 'failure' : undefined}
+                  aria-describedby={canEdit ? undefined : 'chamber-hint'}
+                  onChange={(e) => setChamberName(e.target.value)}
+                />
+                <Button type="submit" size="sm" color="light" disabled={create.isPending || cannotCreate}>
+                  Create
+                </Button>
+              </div>
+              {!canEdit && (
+                <p
+                  id="chamber-hint"
+                  className={`text-xs ${cannotCreate ? 'text-red-700 dark:text-red-400' : 'text-gray-600 dark:text-gray-400'}`}
+                >
+                  You can create chambers only at or beneath{' '}
+                  {editableBeneath.map((entry, i) => (
+                    <span key={entry.path}>
+                      {i > 0 && ', '}
+                      <PathLink path={entry.path} />
+                    </span>
+                  ))}
+                  .
+                </p>
+              )}
+              {create.error instanceof Error && <Alert color="failure">{create.error.message}</Alert>}
+            </form>
+          )}
+        </aside>
+        <main className="md:col-span-9">
+          <ChamberView key={path} path={path} />
+        </main>
       </div>
-    </div>
+    </Shell>
   );
 };
 

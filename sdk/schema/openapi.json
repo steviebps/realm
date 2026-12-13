@@ -2009,6 +2009,10 @@
               ],
               "additionalProperties": false
             }
+          },
+          "accessLogProblem": {
+            "description": "Why the access log failed its checks, for administrators only, who the UI shows a banner. Absent when it passes them, when it is not signed, and for everyone else.",
+            "$ref": "#/components/schemas/AccessLogProblem"
           }
         },
         "required": [

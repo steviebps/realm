@@ -138,6 +138,8 @@ export type Me = {
   /** Whether the caller may manage API keys and the catalog. */
   isAdmin: boolean;
   providers: Provider[];
+  /** Why the access log failed its checks: for administrators only, and absent when it passes them. */
+  accessLogProblem?: AccessLogProblem;
 };
 
 export type KeyAccess = 'evaluate' | 'read' | 'write';
@@ -173,4 +175,106 @@ export type NewKey = {
 export type CreatedKey = {
   key: ApiKey;
   token: string;
+};
+
+/**
+ * Why a server ignores entries of the access log, and refuses access changes: `signature` (an entry is unsigned, or
+ * not signed by a key realm knows, or its signature fails), `chain` (an entry is missing, cannot be read, is out of
+ * place, or does not follow the one before), or `rollback` (storage holds an older log than the server read).
+ */
+export type AccessLogProblem = {
+  reason: 'signature' | 'chain' | 'rollback';
+  /** The entry that failed its checks; for a rollback, the newest entry the server had read. */
+  seq: number;
+  message: string;
+};
+
+/** What an entry of the access log records; `missing` and `unreadable` stand for an entry the server cannot read. */
+export type AccessLogEntryKind = 'keyCreated' | 'keyRevoked' | 'configLoaded' | 'checkpoint' | 'missing' | 'unreadable';
+
+/** Why a checkpoint was written. */
+export type CheckpointReason = 'periodic' | 'imported' | 'adopted' | 'rotated' | 'repaired';
+
+/** A grant of a role, as the config writes it. */
+export type AccessGrant = {
+  emails?: string[];
+  domains?: string[];
+  githubOrgs?: string[];
+  groups?: string[];
+  paths?: string[];
+};
+
+/** A config's grants, by role. */
+export type GrantSettings = {
+  admins?: AccessGrant[];
+  editors?: AccessGrant[];
+  viewers?: AccessGrant[];
+};
+
+/** A sign-in provider's settings that decide access. */
+export type ProviderSettings = {
+  name: string;
+  type: string;
+  issuer?: string;
+  hostedDomains?: string[];
+  authoritativeDomains?: string[];
+  groupsClaim?: string;
+};
+
+/** The settings of a config that decide access, as the access log records them; never a secret. */
+export type AccessSettings = {
+  access: GrantSettings;
+  providers?: ProviderSettings[];
+  /** A fingerprint of the admin key. */
+  adminKey?: string;
+  /** The fingerprint of the signing key. */
+  signingKey?: string;
+  previousSigningKeys?: string[];
+};
+
+/** What the log says as of a checkpoint. */
+export type AccessState = {
+  /** The API keys, by id. */
+  keys: Record<string, ApiKey>;
+  /** The hash of the access settings of the last config the log recorded. */
+  config?: string;
+};
+
+/** An entry of the access log; only the fields of its kind are present. */
+export type AccessLogEntry = {
+  seq: number;
+  time: string;
+  /** Who made the change, as chamber history names it: `config` for a config loaded, `realm` for realm itself. */
+  actor: string;
+  kind: AccessLogEntryKind;
+  /** The hash of the entry before. */
+  prev?: string;
+  /** The fingerprint of the key that signed the entry; absent when it is unsigned. */
+  signedBy?: string;
+  /** The key created or revoked. */
+  key?: ApiKey;
+  /** The access settings of the config loaded. */
+  config?: AccessSettings;
+  reason?: CheckpointReason;
+  state?: AccessState;
+  /** The entries a checkpoint leaves out, because they failed their checks. */
+  discarded?: number[];
+  /** Whether the server ignores the entry: it, or one before it, failed its checks. */
+  ignored?: boolean;
+};
+
+/** An entry of the log, by number and hash. */
+export type LogPosition = {
+  seq: number;
+  hash: string;
+};
+
+/** A page of the access log, newest first. */
+export type AccessLogPage = {
+  entries: AccessLogEntry[];
+  /** The newest entry the server has applied, which monitoring can compare across servers. */
+  newest: LogPosition;
+  /** Whether the server signs the log and checks it (`auth.signingKey`). */
+  signed: boolean;
+  problem?: AccessLogProblem;
 };

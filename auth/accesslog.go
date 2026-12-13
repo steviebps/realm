@@ -408,6 +408,24 @@ func (l *AccessLog) Problem() *LogProblem {
 	return l.view.Load().problem
 }
 
+// CurrentProblem is Problem as of a read of the log at most a few seconds
+// old: it reads the log again when this server last did longer ago, unless
+// a request is reading or writing it at that moment. A failed read is
+// logged, and the problem seen last returned. An unsigned log has none.
+func (l *AccessLog) CurrentProblem(ctx context.Context) *LogProblem {
+	if l.signer == nil {
+		return nil
+	}
+	if time.Since(l.view.Load().loadedAt) >= keyRefreshInterval && l.mu.TryLock() {
+		err := l.refreshLocked(ctx)
+		l.mu.Unlock()
+		if err != nil {
+			logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not read the access log")
+		}
+	}
+	return l.view.Load().problem
+}
+
 // refresh brings this server's view up to date with storage.
 func (l *AccessLog) refresh(ctx context.Context) error {
 	l.mu.Lock()

@@ -102,6 +102,9 @@ type meResponse struct {
 	CanEdit   bool                `json:"canEdit"`
 	IsAdmin   bool                `json:"isAdmin"`
 	Providers []auth.ProviderInfo `json:"providers"`
+	// AccessLogProblem is why the access log failed its checks, for
+	// administrators only, so the UI can show them a banner.
+	AccessLogProblem *auth.LogProblem `json:"accessLogProblem,omitempty"`
 }
 
 // handleMe serves GET /v1/auth/me. It never requires credentials.
@@ -117,6 +120,9 @@ func handleMe(authn *auth.Authenticator) http.Handler {
 			resp.AuthEnabled = true
 			resp.User = p
 			resp.Providers = authn.Providers()
+			if p.IsAdmin() {
+				resp.AccessLogProblem = authn.AccessLog().CurrentProblem(r.Context())
+			}
 		}
 		handleOkJSON(r.Context(), w, resp)
 	})

@@ -1,10 +1,13 @@
 // A fake realm server for component tests: it answers the requests the UI
-// sends (see api.ts) from chambers, history, keys, and a catalog held in
-// memory, as realm's API does (sdk/schema/openapi.json), and records each
+// sends (see api.ts) from chambers, history, keys, a catalog, and an access
+// log held in memory, as realm's API does (sdk/schema/openapi.json), and records each
 // request. A test seeds what it needs, and answers a request differently
 // with on().
 import { vi } from 'vitest';
 import type {
+  AccessLogEntry,
+  AccessLogPage,
+  AccessLogProblem,
   ApiKey,
   Catalog,
   CreatedKey,
@@ -76,6 +79,12 @@ export class FakeRealm {
   me: Me = anonymous;
   keys: ApiKey[] = [];
   catalog: Catalog = {};
+  /** The access log, oldest first, as a server with sign-in keeps it. */
+  accessLog: AccessLogEntry[] = [];
+  /** Whether the server signs the access log. */
+  signed = true;
+  /** Why the access log failed its checks, if it did: admins see it in /v1/auth/me. */
+  accessLogProblem?: AccessLogProblem;
   /** Every request, in the order sent. */
   readonly calls: Call[] = [];
 
@@ -153,7 +162,17 @@ export class FakeRealm {
     if (history !== null && method === 'GET') {
       return this.readHistory(history, call.query);
     }
-    if (path === '/v1/auth/me' && method === 'GET') return reply(200, this.me);
+    if (path === '/v1/auth/me' && method === 'GET') {
+      const problem = this.me.authEnabled && this.me.isAdmin ? this.accessLogProblem : undefined;
+      return reply(200, problem ? { ...this.me, accessLogProblem: problem } : this.me);
+    }
+    // the access log is kept only with sign-in, and only admins read it
+    if (path === '/v1/access' || path.startsWith('/v1/access/')) {
+      if (!this.me.authEnabled) return failure(404, 'not found');
+      if (!this.me.isAdmin) return failure(403, 'only administrators may do this');
+      if (path === '/v1/access' && method === 'GET') return this.readAccessLog(call.query);
+      if (path === '/v1/access/repair' && method === 'POST') return this.repairAccessLog();
+    }
     if (path === '/v1/auth/logout' && method === 'POST') {
       this.me = { ...this.me, user: null };
       return reply(204);
@@ -266,6 +285,57 @@ export class FakeRealm {
         return listed;
       })
     );
+  }
+
+  /** Whether the server ignores the entry seq, as GET /v1/access marks it. */
+  private ignored(entry: AccessLogEntry) {
+    const p = this.accessLogProblem;
+    return (
+      entry.kind === 'missing' ||
+      entry.kind === 'unreadable' ||
+      (p !== undefined && p.reason !== 'rollback' && entry.seq >= p.seq)
+    );
+  }
+
+  private newestSeq() {
+    return this.accessLog.length > 0 ? this.accessLog[this.accessLog.length - 1].seq : 0;
+  }
+
+  private readAccessLog(query: URLSearchParams): Response {
+    const limit = Math.min(Number(query.get('limit') || 50), 200);
+    const before = Number(query.get('before') || 0);
+    const newest = this.newestSeq();
+    const entries = [...this.accessLog]
+      .reverse()
+      .filter((e) => before === 0 || e.seq < before)
+      .slice(0, limit)
+      .map((e) => (this.ignored(e) ? { ...e, ignored: true } : e));
+    const page: AccessLogPage = {
+      entries,
+      newest: { seq: newest, hash: `hash-${newest}` },
+      signed: this.signed,
+      ...(this.accessLogProblem ? { problem: this.accessLogProblem } : {}),
+    };
+    return reply(200, page);
+  }
+
+  private repairAccessLog(): Response {
+    const problem = this.accessLogProblem;
+    if (!problem) return failure(409, 'the access log passes its checks: there is nothing to repair');
+    if (problem.reason === 'rollback') return failure(409, 'a rollback cannot be repaired: restart every server');
+    const repair: AccessLogEntry = {
+      seq: this.newestSeq() + 1,
+      time: '2026-01-02T00:00:00Z',
+      actor: this.me.user?.id ?? 'anonymous',
+      kind: 'checkpoint',
+      reason: 'repaired',
+      signedBy: '0123456789abcdef',
+      state: { keys: {} },
+      discarded: this.accessLog.filter((e) => e.seq >= problem.seq).map((e) => e.seq),
+    };
+    this.accessLog = [...this.accessLog, repair];
+    this.accessLogProblem = undefined;
+    return reply(200, repair);
   }
 
   private createKey(key: NewKey): Response {

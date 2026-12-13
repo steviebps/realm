@@ -100,6 +100,15 @@ const objects: [string, string, ...string[]][] = [
   ['ApiKey', 'Key'],
   ['NewKey', 'NewKey'],
   ['CreatedKey', 'CreatedKey'],
+  ['AccessLogPage', 'AccessLogPage'],
+  ['LogPosition', 'AccessLogPage', 'newest'],
+  ['AccessLogProblem', 'AccessLogProblem'],
+  ['AccessLogEntry', 'AccessLogEntry'],
+  ['AccessState', 'AccessLogEntry', 'state'],
+  ['AccessSettings', 'AccessSettings'],
+  ['GrantSettings', 'AccessSettings', 'access'],
+  ['ProviderSettings', 'AccessSettings', 'providers', 'items'],
+  ['AccessGrant', 'AccessGrant'],
 ];
 
 for (const [name, component, ...path] of objects) {
@@ -126,6 +135,8 @@ test('the string enums the UI names match', () => {
     ['LayerStatus', 'Layer', 'status'],
     ['Role', 'Principal', 'role'],
     ['KeyAccess', 'Key', 'access'],
+    ['AccessLogEntryKind', 'AccessLogEntry', 'kind'],
+    ['CheckpointReason', 'AccessLogEntry', 'reason'],
   ];
   for (const [name, component, ...path] of named) {
     assert.deepEqual(literals(aliases.get(name)!), [...schemaAt(component, ...path).enum!].sort(), name);

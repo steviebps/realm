@@ -774,3 +774,34 @@ func TestSigningKeyConfig(t *testing.T) {
 		})
 	}
 }
+
+// TestAccessLogCurrentProblem checks that CurrentProblem reads the log
+// again once this server's view is a few seconds old, and not before.
+func TestAccessLogCurrentProblem(t *testing.T) {
+	signing, _ := testSigningKey(t)
+	strg := newStorage(t)
+	a := startServer(t, strg, Config{SigningKey: signing})
+	l := a.AccessLog()
+	ctx := context.Background()
+
+	writeEntry(t, strg, Entry{Seq: 2, Time: time.Now().UTC(), Actor: "attacker", Kind: EntryKeyCreated, Key: &planted}, "")
+	if p := l.CurrentProblem(ctx); p != nil {
+		t.Errorf("CurrentProblem on a view just read = %+v, want it not read again", p)
+	}
+
+	aged := *l.view.Load()
+	aged.loadedAt = time.Now().Add(-keyRefreshInterval)
+	l.view.Store(&aged)
+	if p := l.CurrentProblem(ctx); p == nil || p.Reason != problemSignature || p.Seq != 2 {
+		t.Errorf("CurrentProblem on an aged view = %+v, want the unsigned entry 2", p)
+	}
+
+	// an unsigned log has no problem to find, so it is never read for one
+	u := startServer(t, newStorage(t), Config{})
+	aged = *u.AccessLog().view.Load()
+	aged.loadedAt = time.Time{}
+	u.AccessLog().view.Store(&aged)
+	if p := u.AccessLog().CurrentProblem(ctx); p != nil || !u.AccessLog().view.Load().loadedAt.IsZero() {
+		t.Errorf("CurrentProblem of an unsigned log = %+v, read again: %v", p, !u.AccessLog().view.Load().loadedAt.IsZero())
+	}
+}
