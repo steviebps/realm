@@ -37,9 +37,10 @@ var ErrCrossOrigin = errors.New("cross-origin request refused")
 
 // Authenticator identifies the caller of each request.
 type Authenticator struct {
-	cfg  *Config
-	keys *KeyStore
-	log  *AccessLog
+	cfg    *Config
+	keys   *KeyStore
+	grants *GrantStore
+	log    *AccessLog
 	// sealer protects session and login cookies; nil without providers,
 	// when nobody can sign in.
 	sealer    *sealer
@@ -61,7 +62,7 @@ func New(ctx context.Context, cfg Config, strg storage.Storage) (*Authenticator,
 	if err != nil {
 		return nil, err
 	}
-	a := &Authenticator{cfg: &cfg, keys: &KeyStore{log: log}, log: log, providers: map[string]provider{}}
+	a := &Authenticator{cfg: &cfg, keys: &KeyStore{log: log}, grants: &GrantStore{log: log, cfg: &cfg}, log: log, providers: map[string]provider{}}
 	if len(cfg.Providers) > 0 {
 		var err error
 		if a.sealer, err = newSealer(cfg.SessionSecret); err != nil {
@@ -71,13 +72,20 @@ func New(ctx context.Context, cfg Config, strg storage.Storage) (*Authenticator,
 	client := &http.Client{Timeout: 15 * time.Second}
 	for i := range cfg.Providers {
 		p := &cfg.Providers[i]
-		a.providers[p.Name] = newProvider(p, client, len(cfg.grantedGroups[p.Name]) > 0)
+		// read as a sign-in, which has just read the log, asks
+		readTeams := func() bool {
+			return len(cfg.grantedGroups[p.Name]) > 0 || namesGroup(log.storedGrants(log.view.Load()), p.Name, "")
+		}
+		a.providers[p.Name] = newProvider(p, client, readTeams)
 	}
 	return a, nil
 }
 
 // Keys returns the store of API keys.
 func (a *Authenticator) Keys() *KeyStore { return a.keys }
+
+// Grants returns the store of stored grants.
+func (a *Authenticator) Grants() *GrantStore { return a.grants }
 
 // AccessLog returns the access log.
 func (a *Authenticator) AccessLog() *AccessLog { return a.log }
@@ -176,7 +184,8 @@ func (a *Authenticator) Authenticate(r *http.Request) (*Principal, error) {
 	if !safeMethod(r.Method) && !a.sameOrigin(r) {
 		return nil, ErrCrossOrigin
 	}
-	role, paths := a.cfg.RolesFor(s.Provider, Identity{Email: s.Email, GitHubOrgs: s.GitHubOrgs, Groups: s.Groups})
+	stored := a.log.sessionGrants(r.Context())
+	role, paths := a.cfg.rolesFor(s.Provider, Identity{Email: s.Email, GitHubOrgs: s.GitHubOrgs, Groups: s.Groups}, stored)
 	// Organizations and groups are a snapshot from sign-in. Once they are
 	// older than groupsTTL, a user who owes any of their roles to one must
 	// sign in again, so someone removed from an organization or a group
@@ -184,7 +193,7 @@ func (a *Authenticator) Authenticate(r *http.Request) (*Principal, error) {
 	// equal results for equal roles, so the user owes a role to one exactly
 	// when the results without them differ.
 	if (len(s.GitHubOrgs) > 0 || len(s.Groups) > 0) && time.Since(time.Unix(s.GroupsAt, 0)) > a.cfg.groupsTTL {
-		roleWithout, pathsWithout := a.cfg.RolesFor(s.Provider, Identity{Email: s.Email})
+		roleWithout, pathsWithout := a.cfg.rolesFor(s.Provider, Identity{Email: s.Email}, stored)
 		if roleWithout != role || !slices.Equal(pathsWithout, paths) {
 			return nil, nil
 		}
@@ -332,13 +341,14 @@ func (a *Authenticator) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	stored := a.log.signInGrants(ctx)
 	id, err := p.identify(ctx, a.redirectURL(name), q.Get("code"), login.Verifier, login.Nonce)
 	if err != nil {
 		logger.ErrorCtx(ctx).Str("provider", name).Msg(err.Error())
 		a.signInFailed(w, http.StatusUnauthorized, "Sign-in failed: "+err.Error())
 		return
 	}
-	if role, paths := a.cfg.RolesFor(name, *id); role == RoleNone && len(paths) == 0 {
+	if role, paths := a.cfg.rolesFor(name, *id, stored); role == RoleNone && len(paths) == 0 {
 		logger.InfoCtx(ctx).Str("provider", name).Str("email", id.Email).Msg("sign-in refused: no role granted")
 		a.signInFailed(w, http.StatusForbidden, fmt.Sprintf("%s has not been given access to this realm. Ask an administrator to grant you a role.", id.Email))
 		return
@@ -347,7 +357,7 @@ func (a *Authenticator) handleCallback(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	s := session{
 		Email: id.Email, Name: id.Name, Provider: name, HostedDomain: id.HostedDomain,
-		GitHubOrgs: id.GitHubOrgs, Groups: a.cfg.keptGroups(name, id.Groups), GroupsAt: now.Unix(),
+		GitHubOrgs: id.GitHubOrgs, Groups: a.cfg.keptGroups(name, id.Groups, stored), GroupsAt: now.Unix(),
 		Expires: now.Add(a.cfg.sessionTTL).Unix(),
 	}
 	sealed, err := a.sealer.seal(SessionCookie, s)

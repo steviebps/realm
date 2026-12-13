@@ -54,9 +54,10 @@ func (p *oidcProvider) allowsHostedDomain(hd string) bool {
 // allowsHostedDomain allows everyone: GitHub has no hosted domains.
 func (p *githubProvider) allowsHostedDomain(string) bool { return true }
 
-// newProvider returns the provider c configures. readTeams says whether a
-// GitHub provider reads its users' teams: whether some grant names one.
-func newProvider(c *ProviderConfig, client *http.Client, readTeams bool) provider {
+// newProvider returns the provider c configures. readTeams says, at each
+// sign-in, whether a GitHub provider reads the user's teams: whether some
+// grant names one.
+func newProvider(c *ProviderConfig, client *http.Client, readTeams func() bool) provider {
 	if c.Type == ProviderGitHub {
 		return &githubProvider{cfg: c, client: client, endpoint: github.Endpoint, apiURL: "https://api.github.com", readTeams: readTeams}
 	}
@@ -216,7 +217,7 @@ type githubProvider struct {
 	apiURL   string
 	// readTeams says whether to read the user's teams, their groups: only
 	// when some grant names one, which saves an API call per page of teams.
-	readTeams bool
+	readTeams func() bool
 }
 
 // maxTeamPages bounds the pages of teams read at sign-in, of 100 teams each.
@@ -288,7 +289,7 @@ func (p *githubProvider) identify(ctx context.Context, redirectURL, code, verifi
 		id.GitHubOrgs = append(id.GitHubOrgs, o.Login)
 	}
 
-	if p.readTeams {
+	if p.readTeams() {
 		if id.Groups, err = p.teams(ctx, api, id.Email); err != nil {
 			return nil, err
 		}

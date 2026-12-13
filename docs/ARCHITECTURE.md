@@ -252,7 +252,9 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   `CanReadCatalog`, `CanLabelCatalog` (labeling values, which keys created
   with the catalog capability may do), or `IsAdmin`. A signed-in
   user's role can differ by path: grants with `paths` raise it on the
-  chambers beneath them (`Principal.RoleAt`). See `docs/design/auth.md`.
+  chambers beneath them (`Principal.RoleAt`). Grants come from the config
+  and, with a signing key, from the access log, where admins store them
+  (`/v1/grants`). See `docs/design/auth.md`.
 - **Metadata endpoints** (`http/meta_handlers.go`) — `GET /v1/history/<path>`
   (and `?revision=N`) and `/v1/catalog[/<attribute>]`, the application-supplied
   map of attribute values to human-readable labels used by the UI. Metadata is
@@ -633,9 +635,10 @@ server errors (5xx) get a log line of their own.
 | SDK API keys + OIDC/GitHub sign-in for the UI, roles | ✅ Done | `auth/`, `http/auth.go` |
 | Per-path roles for signed-in users | ✅ Done | `Grant.Paths`, `Config.RolesFor`, `Principal.RoleAt` in `auth/`; `http/realm-ui/src/utils/access.ts` |
 | Group grants from the identity provider (OIDC `groupsClaim`, GitHub teams) | ✅ Done | `Grant.Groups`, `ProviderConfig.GroupsClaim`, `groupsTTL` in `auth/` ([design](design/auth.md#groups)) |
-| A signed access log of every key and config change (`auth.signingKey`, `/v1/access`) | ✅ Done | `auth/accesslog.go`, `auth/signing.go`, `handleAccess` in `http/auth.go` ([design](design/auth.md#the-access-log)) |
+| A signed access log of every key, grant, and config change (`auth.signingKey`, `/v1/access`) | ✅ Done | `auth/accesslog.go`, `auth/signing.go`, `handleAccess` in `http/auth.go` ([design](design/auth.md#the-access-log)) |
 | The Access page: the access log, its repair, and a banner for admins | ✅ Done | `http/realm-ui/src/components/AccessPage.tsx`, `accessLogProblem` in `/v1/auth/me` |
-| Stored grants, and the Access page's grants | ⬜ Next | [design](design/auth.md#stored-grants) |
+| Stored grants (`/v1/grants`), which add to the config's | ✅ Done | `auth/grants.go`, `handleGrants` in `http/auth.go` ([design](design/auth.md#stored-grants)) |
+| The Access page's grants | ⬜ Next | [design](design/auth.md#stored-grants) |
 | TypeScript SDK + server-side evaluation endpoint | ✅ Done | `sdk/typescript`, `http/evaluate.go`, shared cases in `sdk/conformance` |
 | Audit log of flag changes | ✅ Done | per-chamber history with the authenticated actor (`http/meta.go`) |
 | Multi-language SDKs | ⬜ Next | new clients against `/v1/chambers` |

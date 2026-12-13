@@ -36,8 +36,9 @@ func newAuthTestServer(t *testing.T) *authTestServer {
 const testAdminKey = "admin-0123456789abcdef0123456789abcdef"
 
 // newAuthTestServerWith runs a realm server with authentication whose users
-// get the roles access grants, and whose admin key is testAdminKey.
-func newAuthTestServerWith(t *testing.T, access auth.AccessConfig) *authTestServer {
+// get the roles access grants, and whose admin key is testAdminKey; each of
+// configure changes its auth config further.
+func newAuthTestServerWith(t *testing.T, access auth.AccessConfig, configure ...func(*auth.Config)) *authTestServer {
 	t.Helper()
 	issuer := authtest.NewIssuer(t, "admin@example.com")
 	var handler http.Handler
@@ -49,13 +50,17 @@ func newAuthTestServerWith(t *testing.T, access auth.AccessConfig) *authTestServ
 		t.Fatal(err)
 	}
 	inh := storage.NewChambers(stg, true)
-	handler, err = NewHandler(context.Background(), HandlerConfig{Chambers: inh, Auth: &auth.Config{
+	cfg := &auth.Config{
 		ExternalURL:   srv.URL,
 		SessionSecret: "0123456789abcdef0123456789abcdef",
 		AdminKey:      testAdminKey,
 		Access:        access,
 		Providers:     []auth.ProviderConfig{{Name: "test", Type: auth.ProviderOIDC, Issuer: issuer.URL, ClientID: authtest.ClientID, ClientSecret: authtest.ClientSecret}},
-	}})
+	}
+	for _, c := range configure {
+		c(cfg)
+	}
+	handler, err = NewHandler(context.Background(), HandlerConfig{Chambers: inh, Auth: cfg})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,8 +172,10 @@ func TestAuthDisabledReportsOpen(t *testing.T) {
 	if status, _ := call(t, nil, http.MethodPost, srv.URL+"/v1/chambers/app/", chamberBody, ""); status != http.StatusCreated {
 		t.Fatalf("anonymous write = %d", status)
 	}
-	if status, _ := call(t, nil, http.MethodGet, srv.URL+"/v1/keys", "", ""); status != http.StatusNotFound {
-		t.Fatalf("keys API without auth = %d, want 404", status)
+	for _, path := range []string{"/v1/keys", "/v1/grants"} {
+		if status, _ := call(t, nil, http.MethodGet, srv.URL+path, "", ""); status != http.StatusNotFound {
+			t.Errorf("GET %s without auth = %d, want 404", path, status)
+		}
 	}
 }
 

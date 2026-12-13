@@ -84,9 +84,10 @@ func errorStatus(err error) int {
 	case errors.As(err, &sealed), errors.As(err, &ce),
 		errors.Is(err, errPatchMissing), errors.Is(err, errDeleteEverything),
 		errors.Is(err, storage.ErrInvalidPath), errors.Is(err, auth.ErrInvalidKeyRequest),
-		errors.Is(err, auth.ErrInvalidNamedUser):
+		errors.Is(err, auth.ErrInvalidNamedUser), errors.Is(err, auth.ErrInvalidGrant):
 		return http.StatusBadRequest
-	case errors.Is(err, storage.ErrConflict), errors.Is(err, auth.ErrAccessChangesRefused), errors.Is(err, auth.ErrNothingToRepair):
+	case errors.Is(err, storage.ErrConflict), errors.Is(err, auth.ErrAccessChangesRefused), errors.Is(err, auth.ErrNothingToRepair),
+		errors.Is(err, auth.ErrGrantsNeedSigningKey):
 		return http.StatusConflict
 	case errors.As(err, &nf), errors.Is(err, os.ErrNotExist):
 		return http.StatusNotFound

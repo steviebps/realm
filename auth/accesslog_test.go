@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -800,8 +801,8 @@ func TestAccessLogCurrentProblem(t *testing.T) {
 	age(l, keyRefreshInterval)
 	l.CurrentProblem(ctx)
 	l.CurrentProblem(ctx)
-	if failing.gets != 1 {
-		t.Errorf("CurrentProblem read a failing log %d times, want once", failing.gets)
+	if n := failing.gets.Load(); n != 1 {
+		t.Errorf("CurrentProblem read a failing log %d times, want once", n)
 	}
 	l.strg = strg
 
@@ -825,10 +826,10 @@ func age(l *AccessLog, d time.Duration) {
 // failingGets is storage whose reads fail, counting them.
 type failingGets struct {
 	storage.Storage
-	gets int
+	gets atomic.Int64
 }
 
 func (f *failingGets) Get(context.Context, string) (*storage.StorageEntry, error) {
-	f.gets++
+	f.gets.Add(1)
 	return nil, errors.New("storage is down")
 }

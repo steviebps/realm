@@ -50,6 +50,8 @@ const (
 	EntryKeyCreated   EntryKind = "keyCreated"
 	EntryKeyRevoked   EntryKind = "keyRevoked"
 	EntryConfigLoaded EntryKind = "configLoaded"
+	EntryGrantAdded   EntryKind = "grantAdded"
+	EntryGrantRemoved EntryKind = "grantRemoved"
 	EntryCheckpoint   EntryKind = "checkpoint"
 	// EntryMissing and EntryUnreadable stand, in a page of the log, for an
 	// entry that is not stored, or that cannot be read.
@@ -98,6 +100,8 @@ type Entry struct {
 
 	// Key is the key created or revoked (keyCreated, keyRevoked).
 	Key *Key `json:"key,omitempty"`
+	// Grant is the grant added or removed (grantAdded, grantRemoved).
+	Grant *StoredGrant `json:"grant,omitempty"`
 	// Config holds the access settings of a config loaded (configLoaded).
 	Config *AccessSettings `json:"config,omitempty"`
 	// Reason says why a checkpoint was written (Checkpoint…).
@@ -113,6 +117,8 @@ type Entry struct {
 type AccessState struct {
 	// Keys are the API keys, by ID, with their hashes.
 	Keys map[string]Key `json:"keys"`
+	// Grants are the stored grants, by ID.
+	Grants map[string]StoredGrant `json:"grants,omitempty"`
 	// Config is the hash of the access settings of the last config the
 	// log recorded (AccessSettings.hash).
 	Config string `json:"config,omitempty"`
@@ -211,9 +217,9 @@ type AccessLog struct {
 	mu sync.Mutex
 	// view is what this server knows; immutable once stored.
 	view atomic.Pointer[accessView]
-	// problemReadFailedAt is when a read of CurrentProblem last failed (Unix
-	// nanoseconds), so that it is not tried again at once.
-	problemReadFailedAt atomic.Int64
+	// readFailedAt is when a read of recent last failed (Unix nanoseconds),
+	// so that it is not tried again at once.
+	readFailedAt atomic.Int64
 }
 
 // accessView is what one server knows of the access log.
@@ -230,19 +236,20 @@ type accessView struct {
 	// problem is why the entries after seq are ignored, or nil.
 	problem  *LogProblem
 	loadedAt time.Time
+	// grants are the state's stored grants, highest role first, as roles
+	// are worked out from them; set when the view is stored.
+	grants []roleGrant
 }
 
 func emptyView() *accessView {
-	return &accessView{state: AccessState{Keys: map[string]Key{}}}
+	return &accessView{state: AccessState{Keys: map[string]Key{}, Grants: map[string]StoredGrant{}}}
 }
 
-// clone returns a copy of v that can be changed: its keys are its own.
+// clone returns a copy of v that can be changed: its keys and grants are
+// its own.
 func (v *accessView) clone() *accessView {
 	n := *v
-	n.state.Keys = maps.Clone(v.state.Keys)
-	if n.state.Keys == nil {
-		n.state.Keys = map[string]Key{}
-	}
+	n.state = v.state.clone()
 	return &n
 }
 
@@ -260,6 +267,14 @@ func (v *accessView) apply(e *Entry, hash, current string) {
 		if e.Key != nil {
 			delete(v.state.Keys, e.Key.ID)
 		}
+	case EntryGrantAdded:
+		if e.Grant != nil {
+			v.state.Grants[e.Grant.ID] = *e.Grant
+		}
+	case EntryGrantRemoved:
+		if e.Grant != nil {
+			delete(v.state.Grants, e.Grant.ID)
+		}
 	case EntryConfigLoaded:
 		if e.Config != nil {
 			v.state.Config = e.Config.hash()
@@ -273,13 +288,17 @@ func (v *accessView) apply(e *Entry, hash, current string) {
 	}
 }
 
-// clone returns a copy of st whose keys are its own.
+// clone returns a copy of st whose keys and grants are its own.
 func (st *AccessState) clone() AccessState {
 	keys := maps.Clone(st.Keys)
 	if keys == nil {
 		keys = map[string]Key{}
 	}
-	return AccessState{Keys: keys, Config: st.Config}
+	grants := maps.Clone(st.Grants)
+	if grants == nil {
+		grants = map[string]StoredGrant{}
+	}
+	return AccessState{Keys: keys, Grants: grants, Config: st.Config}
 }
 
 // hash identifies the settings, so a server records a config only when
@@ -420,13 +439,55 @@ func (l *AccessLog) CurrentProblem(ctx context.Context) *LogProblem {
 	if l.signer == nil {
 		return nil
 	}
-	if time.Since(time.Unix(0, l.problemReadFailedAt.Load())) >= keyRefreshInterval {
+	return l.recent(ctx).problem
+}
+
+// recent returns this server's view, read again first when it is older
+// than keyRefreshInterval, unless a request is reading or writing the log
+// at that moment, or a read failed less than keyRefreshInterval ago. A
+// failed read is logged, and the view returned as it is.
+func (l *AccessLog) recent(ctx context.Context) *accessView {
+	if time.Since(time.Unix(0, l.readFailedAt.Load())) >= keyRefreshInterval {
 		if _, err := l.refreshIfOlder(ctx, keyRefreshInterval, false); err != nil {
-			l.problemReadFailedAt.Store(time.Now().UnixNano())
+			l.readFailedAt.Store(time.Now().UnixNano())
 			logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not read the access log")
 		}
 	}
-	return l.view.Load().problem
+	return l.view.Load()
+}
+
+// storedGrants returns the stored grants of v that roles count: none
+// without a signing key, since anyone who can write the storage can then
+// write the log, and none once v is older than keyCacheTTL, when this
+// server could not read the log for that long.
+func (l *AccessLog) storedGrants(v *accessView) []roleGrant {
+	if l.signer == nil || time.Since(v.loadedAt) >= keyCacheTTL {
+		return nil
+	}
+	return v.grants
+}
+
+// sessionGrants returns the stored grants a signed-in user's request
+// counts, as of a recent view (see recent).
+func (l *AccessLog) sessionGrants(ctx context.Context) []roleGrant {
+	if l.signer == nil {
+		return nil
+	}
+	return l.storedGrants(l.recent(ctx))
+}
+
+// signInGrants returns the stored grants a sign-in counts. Like an API key
+// this server does not know, a sign-in waits for the log to be read again
+// when this server last read it more than keyRefreshInterval ago, so that
+// a grant just stored lets its user in.
+func (l *AccessLog) signInGrants(ctx context.Context) []roleGrant {
+	if l.signer == nil {
+		return nil
+	}
+	if _, err := l.refreshIfOlder(ctx, keyRefreshInterval, true); err != nil {
+		logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not read the access log")
+	}
+	return l.storedGrants(l.view.Load())
 }
 
 // refreshIfOlder returns this server's view, read again from storage first
@@ -700,6 +761,7 @@ func (l *AccessLog) signerID() string {
 func (l *AccessLog) store(ctx context.Context, v *accessView) {
 	n := *v
 	n.loadedAt = time.Now()
+	n.grants = roleGrantsOf(n.state.Grants)
 	old := l.view.Swap(&n)
 	if p := n.problem; p != nil && (old.problem == nil || *old.problem != *p) {
 		l.failures.Add(ctx, 1, metric.WithAttributes(attribute.String("reason", p.Reason)))

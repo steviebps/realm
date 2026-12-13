@@ -190,7 +190,15 @@ export type AccessLogProblem = {
 };
 
 /** What an entry of the access log records; `missing` and `unreadable` stand for an entry the server cannot read. */
-export type AccessLogEntryKind = 'keyCreated' | 'keyRevoked' | 'configLoaded' | 'checkpoint' | 'missing' | 'unreadable';
+export type AccessLogEntryKind =
+  | 'keyCreated'
+  | 'keyRevoked'
+  | 'grantAdded'
+  | 'grantRemoved'
+  | 'configLoaded'
+  | 'checkpoint'
+  | 'missing'
+  | 'unreadable';
 
 /** Why a checkpoint was written. */
 export type CheckpointReason = 'periodic' | 'imported' | 'adopted' | 'rotated' | 'repaired';
@@ -202,6 +210,19 @@ export type AccessGrant = {
   githubOrgs?: string[];
   groups?: string[];
   paths?: string[];
+};
+
+/** A grant stored in the access log, which administrators add and remove. Its paths are absent when it covers every chamber. */
+export type StoredGrant = {
+  id: string;
+  role: 'editor' | 'viewer';
+  emails?: string[];
+  domains?: string[];
+  githubOrgs?: string[];
+  groups?: string[];
+  paths?: string[];
+  createdAt: string;
+  createdBy: string;
 };
 
 /** A config's grants, by role. */
@@ -236,6 +257,8 @@ export type AccessSettings = {
 export type AccessState = {
   /** The API keys, by id. */
   keys: Record<string, ApiKey>;
+  /** The stored grants, by id; absent when there are none. */
+  grants?: Record<string, StoredGrant>;
   /** The hash of the access settings of the last config the log recorded. */
   config?: string;
 };
@@ -253,6 +276,8 @@ export type AccessLogEntry = {
   signedBy?: string;
   /** The key created or revoked. */
   key?: ApiKey;
+  /** The grant added or removed. */
+  grant?: StoredGrant;
   /** The access settings of the config loaded. */
   config?: AccessSettings;
   reason?: CheckpointReason;

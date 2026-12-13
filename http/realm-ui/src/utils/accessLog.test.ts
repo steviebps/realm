@@ -13,6 +13,7 @@ const entry = (fields: Partial<AccessLogEntry> & Pick<AccessLogEntry, 'kind'>): 
 });
 
 const key = { id: 'k1', name: 'web', access: 'read', path: '/', createdAt: '', createdBy: '' } as const;
+const grant = { id: 'g1', role: 'editor', createdAt: '', createdBy: '' } as const;
 
 test('describeEntry says what each kind of entry did', () => {
   const cases: [AccessLogEntry, string][] = [
@@ -33,8 +34,24 @@ test('describeEntry says what each kind of entry did', () => {
     [entry({ kind: 'checkpoint', reason: 'repaired', discarded: [3, 4] }), 'Repaired the log, discarding entries 3, 4'],
     [entry({ kind: 'missing' }), 'Missing from storage'],
     [entry({ kind: 'unreadable' }), 'Cannot be read'],
+    [
+      entry({ kind: 'grantAdded', grant: { ...grant, emails: ['dev@other.io'], paths: ['/prod/'] } }),
+      'Granted editor to dev@other.io, on /prod/',
+    ],
+    [
+      entry({ kind: 'grantRemoved', grant: { ...grant, role: 'viewer', domains: ['partner.io'] } }),
+      'Removed the viewer grant to domain partner.io, on every chamber',
+    ],
+    [
+      entry({
+        kind: 'checkpoint',
+        reason: 'periodic',
+        state: { keys: { k1: key }, grants: { g1: grant, g2: { ...grant, id: 'g2' } } },
+      }),
+      'Checkpoint of 1 API key and 2 grants',
+    ],
     // a kind a newer server writes is named as it is
-    [entry({ kind: 'grantAdded' as AccessLogEntry['kind'] }), 'grantAdded'],
+    [entry({ kind: 'roleCreated' as AccessLogEntry['kind'] }), 'roleCreated'],
   ];
   for (const [e, want] of cases) assert.equal(describeEntry(e), want);
 });
