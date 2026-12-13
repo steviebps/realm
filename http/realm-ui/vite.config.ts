@@ -71,13 +71,15 @@ function assetLicenses(): Plugin {
   };
 }
 
+/** The plugins that compile the app's React code: vitest.config.ts runs the tests with them, so components run as built. */
+export const reactPlugins = () => [react(), babel({ presets: [reactCompilerPreset()] })];
+
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }): UserConfig => {
   return {
     plugins: [
       basicSsl(),
-      react(),
-      babel({ presets: [reactCompilerPreset()] }),
+      ...reactPlugins(),
       tailwindcss(),
       flowbiteReact(),
       assetLicenses(),

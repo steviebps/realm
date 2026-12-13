@@ -1,4 +1,3 @@
-// Value imports name their .ts file, so node:test can run this file with Node's type stripping.
 import type { Flag, Lineage, FlagType, Schema } from '../models/response';
 import { get } from './provenance.ts';
 import { plural } from './strings.ts';

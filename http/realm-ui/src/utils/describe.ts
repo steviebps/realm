@@ -1,4 +1,3 @@
-// Type imports only from models, and .ts extensions, so node:test can run this file with Node's type stripping.
 import type { Catalog, Chamber, Clause, Flag, FlagValue, Operator, Schedule, TargetingRule } from '../models/response';
 import { jsonEqual, summarizeConstraints } from './constraints.ts';
 import { rulesOf, targetingPaused } from './flags.ts';

@@ -1,4 +1,3 @@
-// Type imports only, so node:test can run this file with Node's type stripping.
 import type { Me, PathRole, Principal, Role } from '../models/response';
 
 // What the caller may do on each chamber, worked out from /v1/auth/me as the server works it out (RoleAt in

@@ -1,6 +1,6 @@
 /// <reference types="node" />
-// The Node types are for node:test only; the app itself runs in the browser.
-import { test } from 'node:test';
+// The Node types are for the tests only; the app itself runs in the browser.
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
@@ -121,7 +121,7 @@ for (const [name, component, ...path] of objects) {
   });
 }
 
-void test('the string enums the UI names match', () => {
+test('the string enums the UI names match', () => {
   const named: [string, string, ...string[]][] = [
     ['LayerStatus', 'Layer', 'status'],
     ['Role', 'Principal', 'role'],
@@ -132,7 +132,7 @@ void test('the string enums the UI names match', () => {
   }
 });
 
-void test('every object type is held to a schema', () => {
+test('every object type is held to a schema', () => {
   const held = new Set(objects.map(([name]) => name));
   // a chamber as the UI holds it, which the SDK's Chamber describes on the wire
   const notWire = new Set(['Chamber']);
