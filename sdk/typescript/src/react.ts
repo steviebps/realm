@@ -35,14 +35,16 @@ export interface RealmStatus {
    * client's initialState), including in the server render itself. Until
    * then, and again after the context changes, hooks return bootstrap or
    * stored values for that context, if the client has any, or else their
-   * fallbacks; never another context's values.
+   * fallbacks; never another context's values. They do from the first
+   * render with a context; stored values, when the client's storage answers
+   * synchronously (see BrowserClient.startingValues).
    */
   ready: boolean;
   /**
-   * Where the values hooks return came from: `render` (the client's
-   * initialState), `bootstrap`, `cache` (stored from an earlier evaluation
-   * for this context), or `network`; undefined while hooks return their
-   * fallbacks.
+   * Where the values hooks return in the same render came from: `render`
+   * (the client's initialState), `bootstrap`, `cache` (stored from an
+   * earlier evaluation for this context), or `network`; undefined while
+   * hooks return their fallbacks.
    */
   source: FlagSource | undefined;
   /** Why the latest start failed, if it did and no evaluation has arrived since. */
@@ -51,8 +53,9 @@ export interface RealmStatus {
 
 interface RealmContextValue {
   client: BrowserClient;
-  // The provider's context as JSON, or undefined to follow the client's own.
-  contextKey: string | undefined;
+  // The client's values for the provider's context, or undefined while it
+  // has none (see flags in RealmProvider).
+  flags: () => EvaluatedFlags | undefined;
   // The values a server render reads (see BrowserClient.renderedValues).
   rendered: ReturnType<BrowserClient['renderedValues']>;
   status: RealmStatus;
@@ -95,7 +98,9 @@ interface Applied {
  * start fails, the client keeps retrying, and ready turns true once an
  * evaluation arrives. A context that differs only in the order of its
  * attributes, or numbers written for strings (see contextKeyOf), is the same
- * context, and is not evaluated again.
+ * context, and is not evaluated again. From the first render with a new
+ * context, hooks return the values the client will start from for it (see
+ * BrowserClient.startingValues) until its own evaluation arrives.
  *
  * In server rendering, which never starts the client, and while the page
  * hydrates, hooks return the values the client was constructed with for the
@@ -144,10 +149,24 @@ export function RealmProvider({ client, context, children }: RealmProviderProps)
     () => (typeof client.renderedValues === 'function' ? client.renderedValues(keyed) : undefined),
     [client, keyed],
   );
+  // Until the effect has handed the client this render's context, the
+  // values it will start from for it (see startingValues), so hooks never
+  // render fallbacks the client is about to replace. A client that lacks
+  // startingValues has none.
+  const starting = useCallback(
+    () => (keyed !== undefined && typeof client.startingValues === 'function' ? client.startingValues(keyed) : undefined),
+    [client, keyed],
+  );
+  // The client's values for this render's context: its own once they are
+  // for it, and the starting ones until then.
+  const flags = useCallback(
+    () => (forContext(client, contextKey) ? client.allFlags() : starting()?.flags),
+    [client, contextKey, starting],
+  );
   const subscribe = useCallback((onChange: () => void) => client.subscribe(onChange), [client]);
   const source = useSyncExternalStore(
     subscribe,
-    () => (forContext(client, contextKey) ? client.source() : undefined),
+    () => (forContext(client, contextKey) ? client.source() : starting()?.source),
     () => rendered?.source,
   );
   // Until the effect has handed the client this render's context, its
@@ -158,8 +177,8 @@ export function RealmProvider({ client, context, children }: RealmProviderProps)
   // Render values are ready, but a start that failed still says why.
   const error = current && source !== 'network' ? applied.error : undefined;
   const value = useMemo(
-    () => ({ client, contextKey, rendered, status: { ready, source, error } }),
-    [client, contextKey, rendered, ready, source, error],
+    () => ({ client, flags, rendered, status: { ready, source, error } }),
+    [client, flags, rendered, ready, source, error],
   );
   return createElement(RealmContext.Provider, { value }, children);
 }
@@ -170,17 +189,22 @@ function useRealm(hook: string): RealmContextValue {
   return value;
 }
 
-// useClientValue reads from the provider's client's values and renders again
-// whenever it reports a change. It reads fallback while the client's values
-// are for another context than the provider's. In server rendering and
-// hydration, it reads the values the client was constructed with for the
-// provider's context (see renderedValues), or else fallback.
+// useClientValue reads from the provider's client's values for the
+// provider's context and renders again whenever the client reports a change.
+// Before the client has switched to that context, it reads the values the
+// client will start from for it (see startingValues), and else fallback. In
+// server rendering and hydration, it reads the values the client was
+// constructed with for the provider's context (see renderedValues), or else
+// fallback.
 function useClientValue<T>(hook: string, read: (flags: EvaluatedFlags) => T, fallback: T): T {
-  const { client, contextKey, rendered } = useRealm(hook);
+  const { client, flags, rendered } = useRealm(hook);
   const subscribe = useCallback((onChange: () => void) => client.subscribe(onChange), [client]);
   return useSyncExternalStore(
     subscribe,
-    () => (forContext(client, contextKey) ? read(client.allFlags()) : fallback),
+    () => {
+      const current = flags();
+      return current ? read(current) : fallback;
+    },
     () => (rendered ? read(rendered.flags) : fallback),
   );
 }

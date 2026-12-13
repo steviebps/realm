@@ -75,6 +75,16 @@ interface Construction {
   bootstrap: Given | undefined;
 }
 
+// The values a client serves for a context before the server answers (see
+// BrowserClient.startingValues): with the server render's revision, and the
+// text storage holds them as, when they come from there.
+interface Starting {
+  flags: EvaluatedFlags;
+  source: FlagSource;
+  revision?: number;
+  raw?: string;
+}
+
 /**
  * The value of flag in flags when it has type want (a copy, with copy), and
  * otherwise fallback. It never throws: a flag of a shape this SDK does not
@@ -141,6 +151,14 @@ export class BrowserClient {
   #stored: string | undefined;
   // The storage key last marked as recently used.
   #touched: string | undefined;
+  // Whether storage has answered a read with a promise: startingValues then
+  // never reads it.
+  #asyncStorage = false;
+  // The context startingValues last read storage for, and its key there.
+  #peeked: { match: string; key: string } | undefined;
+  // The flags last decoded from stored text, so the same text gives the same
+  // object to startingValues and to the values restore serves.
+  #decoded: { raw: string; flags: EvaluatedFlags } | undefined;
   // The background refresh, while started.
   #running: { controller: AbortController; following: Following } | undefined;
 
@@ -275,6 +293,27 @@ export class BrowserClient {
   }
 
   /**
+   * The values identify(context) serves until the server's evaluation for
+   * context arrives, and their source: the initialState values when they are
+   * for context and no evaluation for it has arrived since, else the values
+   * storage holds for it, else the initialState or bootstrap values for it
+   * (source `bootstrap`), else undefined. It reads them without switching to
+   * context: it changes nothing, tells no listener, and reports no storage
+   * failure (identify does). It reads storage only while storage answers
+   * synchronously, as localStorage does: once a read has answered with a
+   * promise, as IndexedDB's do, it serves none of its values. The flags are
+   * the same object until the text stored for context, or the client's own
+   * values, change, and the one identify then serves. The React provider reads it until it has handed
+   * the client a new context, so hooks return that context's values from
+   * its first render.
+   */
+  startingValues(context: EvaluationContext): { flags: EvaluatedFlags; source: FlagSource } | undefined {
+    const match = contextKeyOf(context);
+    const values = this.#choose(match, () => this.#peek(match, context));
+    return values && { flags: values.flags, source: values.source };
+  }
+
+  /**
    * Calls listener whenever any flag's value changes, or isReady or source
    * does. Returns a function that unsubscribes.
    */
@@ -336,44 +375,85 @@ export class BrowserClient {
     if (!changed && before !== source) this.#evaluation.notify();
   }
 
-  // restore replaces the values with the best ones available for the current
-  // context before the server answers: a server render's values not yet
-  // superseded, else stored values, else the server render's or bootstrap
-  // values, else none. Storage that answers asynchronously applies its
-  // values later, if the context is unchanged and neither the server nor a
-  // server render has answered by then.
+  // choose returns the values identify serves for the context match until
+  // the server answers: a server render's values not yet superseded, else
+  // the stored text read returns, if it holds an evaluation, else the
+  // server render's or bootstrap values, else undefined. It calls read only
+  // when a server render's values do not win. restore and startingValues
+  // both choose with it, so the two never disagree.
+  #choose(match: string, read: () => string | null | undefined): Starting | undefined {
+    const forMatch = (values: Given | undefined) => (values?.match === match ? values : undefined);
+    const initial = forMatch(this.#given.initial);
+    if (initial && this.#initialFresh) return { flags: initial.flags, source: 'render', revision: initial.revision };
+    const raw = read();
+    const flags = this.#decode(raw);
+    if (flags) return { flags, source: 'cache', raw: raw! };
+    const bootstrap = initial ?? forMatch(this.#given.bootstrap);
+    return bootstrap && { flags: bootstrap.flags, source: 'bootstrap' };
+  }
+
+  // decode returns the flags the stored text raw holds (see decodeFlags),
+  // the same object for the same text as the last time, and the client's
+  // own when its values have that text (another context evaluated alike):
+  // serving raw keeps that object, as Snapshot.setRaw keeps unchanged text.
+  #decode(raw: string | null | undefined): EvaluatedFlags | undefined {
+    if (raw == null) return undefined;
+    if (this.#decoded?.raw !== raw) {
+      const flags = decodeFlags(raw);
+      if (!flags) return undefined;
+      this.#decoded = { raw, flags };
+    }
+    return raw === this.#evaluation.raw ? this.allFlags() : this.#decoded.flags;
+  }
+
+  // peek returns the text storage holds for the context match (context),
+  // or undefined when it fails or answers asynchronously. It reports no
+  // failure: identify reads the same entry again, and reports it.
+  #peek(match: string, context: EvaluationContext): string | null | undefined {
+    const storage = this.#options.storage;
+    if (!storage || this.#asyncStorage) return undefined;
+    if (this.#peeked?.match !== match) this.#peeked = { match, key: this.#keyFor(context) };
+    try {
+      const stored = storage.getItem(this.#peeked.key);
+      if (!isPromise(stored)) return stored;
+      this.#asyncStorage = true;
+      Promise.resolve(stored).catch(() => {});
+    } catch {
+      // identify reports it
+    }
+    return undefined;
+  }
+
+  // restore replaces the values with those identify serves for the current
+  // context before the server answers (see choose). Storage that answers
+  // asynchronously applies its values later, if the context is unchanged
+  // and neither the server nor a server render has answered by then.
   #restore(): void {
     const match = this.#match;
     const storage = this.#options.storage;
-    const forContext = (values: Given | undefined) => (values?.match === this.#match ? values : undefined);
-    const initial = forContext(this.#given.initial);
-    this.#stored = undefined;
-    if (initial && this.#initialFresh) {
-      this.#show('render', () => this.#evaluation.set({ flags: initial.flags }, initial.revision));
-      return;
-    }
-    if (storage) {
+    const values = this.#choose(match, () => {
+      if (!storage) return undefined;
       let stored: ReturnType<StorageAdapter['getItem']>;
       try {
         stored = storage.getItem(this.#storageKey);
       } catch (e) {
         this.#reportStorage(e);
+        return undefined;
       }
-      if (isPromise(stored)) {
-        stored
-          // by now the server's values, or other stored ones, may be shown
-          .then((raw) => (this.#source === 'bootstrap' || this.#source === undefined) && this.#applyStored(match, raw))
-          .catch((e: unknown) => this.#reportStorage(e));
-      } else if (this.#applyStored(match, stored)) {
-        return;
-      }
-    }
-    const bootstrap = initial ?? forContext(this.#given.bootstrap);
-    if (bootstrap) {
-      this.#show('bootstrap', () => this.#evaluation.set({ flags: bootstrap.flags }));
-    } else {
-      this.#show(undefined, () => this.#evaluation.set({ flags: {} }));
-    }
+      if (!isPromise(stored)) return stored;
+      this.#asyncStorage = true;
+      stored
+        // by now the server's values, or other stored ones, may be shown
+        .then((raw) => (this.#source === 'bootstrap' || this.#source === undefined) && this.#applyStored(match, raw))
+        .catch((e: unknown) => this.#reportStorage(e));
+      return undefined;
+    });
+    this.#stored = values?.raw;
+    this.#show(values?.source, () =>
+      values?.raw !== undefined
+        ? this.#evaluation.setRaw(values.raw, undefined, () => ({ flags: values.flags }))
+        : this.#evaluation.set({ flags: values?.flags ?? {} }, values?.revision),
+    );
   }
 
   // applyStored serves the values raw holds for the context match, unless
@@ -381,7 +461,7 @@ export class BrowserClient {
   // evaluation. It reports whether it served them.
   #applyStored(match: string, raw: string | null | undefined): boolean {
     if (match !== this.#match) return false;
-    const flags = decodeFlags(raw);
+    const flags = this.#decode(raw);
     if (!flags) return false;
     this.#stored = raw!;
     this.#show('cache', () => this.#evaluation.setRaw(raw!, undefined, () => ({ flags })));
