@@ -97,10 +97,11 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
     expect((await send(`${base}none/`)).status).toBe(404);
     expect((await send(`${base}?subtree=maybe`)).status).toBe(400);
 
+    // without auth, any caller may name the user it acts for
     const patched = await send(`${base}child/`, {
       method: 'PATCH',
       ...json({ rules: { more: { type: 'number', value: 1 } } }),
-      headers: { 'If-Match': own.headers.get('etag')!, 'Content-Type': 'application/json' },
+      headers: { 'If-Match': own.headers.get('etag')!, 'Content-Type': 'application/json', 'X-Realm-On-Behalf-Of': 'manager@tenant.example' },
     });
     expect(patched.status).toBe(204);
     expect((await send(`${base}none/`, { method: 'PATCH', ...json({ rules: {} }) })).status).toBe(400);
@@ -132,7 +133,8 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
     const history = `${address}/v1/history/contract/child/`;
     const list = await send(history);
     expect(list.status).toBe(200);
-    const [latest] = JSON.parse(list.body).data as { revision: number }[];
+    const [latest] = JSON.parse(list.body).data as { revision: number; onBehalfOf?: string }[];
+    expect(latest!.onBehalfOf).toBe('manager@tenant.example');
     expect((await send(`${history}?revision=${latest!.revision}`)).status).toBe(200);
     expect((await send(`${history}?revision=0`)).status).toBe(400);
     expect((await send(`${history}?revision=999999`)).status).toBe(404);
@@ -205,6 +207,35 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
       expect((await send(`${adminAddress}/v1/keys/${id}`, { method: 'DELETE', token: adminKey })).status).toBe(204);
     }
     expect((await send(`${adminAddress}/v1/keys/${key.id}`, { method: 'DELETE', token: adminKey })).status).toBe(404);
+  });
+
+  it('records the user a delegate key names', async () => {
+    const created = await send(`${adminAddress}/v1/keys`, {
+      method: 'POST',
+      token: adminKey,
+      ...json({ name: 'contract-delegate', access: 'write', path: '/contract-delegate/', delegate: true }),
+    });
+    expect(created.status).toBe(201);
+    const { key, token } = JSON.parse(created.body).data as { key: { id: string; delegate?: boolean }; token: string };
+    expect(key.delegate).toBe(true);
+    expect((await send(`${adminAddress}/v1/keys`, { token: adminKey })).status).toBe(200);
+    expect(JSON.parse((await send(`${adminAddress}/v1/auth/me`, { token })).body).data.user.delegate).toBe(true);
+
+    const chamber = `${adminAddress}/v1/chambers/contract-delegate/`;
+    const body = JSON.stringify({ rules: { beta: { type: 'boolean', value: true } } });
+    const naming = (user: string) => ({ 'Content-Type': 'application/json', 'X-Realm-On-Behalf-Of': user });
+    expect((await send(chamber, { method: 'POST', token, body, headers: naming('manager@tenant.example') })).status).toBe(201);
+    expect((await send(chamber, { method: 'PATCH', token, body, headers: naming(' ') })).status).toBe(400);
+    expect((await send(chamber, { method: 'PATCH', token: adminKey, body, headers: naming('manager@tenant.example') })).status).toBe(403);
+
+    const history = `${adminAddress}/v1/history/contract-delegate/`;
+    const [latest] = JSON.parse((await send(history, { token })).body).data as { revision: number; actor: string; onBehalfOf?: string }[];
+    expect(latest).toMatchObject({ actor: `key:contract-delegate (${key.id})`, onBehalfOf: 'manager@tenant.example' });
+    const one = JSON.parse((await send(`${history}?revision=${latest!.revision}`, { token })).body).data as { onBehalfOf?: string };
+    expect(one.onBehalfOf).toBe('manager@tenant.example');
+
+    expect((await send(chamber, { method: 'DELETE', token, headers: naming('manager@tenant.example') })).status).toBe(204);
+    expect((await send(`${adminAddress}/v1/keys/${key.id}`, { method: 'DELETE', token: adminKey })).status).toBe(204);
   });
 
   it('serves the sign-in routes', async () => {

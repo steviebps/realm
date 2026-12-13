@@ -242,7 +242,9 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   loads a chamber, its lineage, and the ETag it saves against at once; writes honor `If-Match` / `If-None-Match: *` and return `412` on
   mismatch, checked under a per-path lock (`http/meta.go`). Every write is
   appended to history with the authenticated caller as the actor (or, when
-  auth is off, the self-reported `X-Realm-Actor` header).
+  auth is off, the self-reported `X-Realm-Actor` header), and, when a
+  delegate key names one (`X-Realm-On-Behalf-Of`), the user it acted for as
+  `onBehalfOf`.
 - **Auth** (`auth/`, `http/auth.go`) — optional. `withPrincipal` identifies
   each request's caller (an API key bearer token, a UI session cookie, or
   `auth.Anonymous` when auth is off); handlers check `CanRead` / `CanWrite`

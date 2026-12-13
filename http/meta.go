@@ -20,6 +20,12 @@ const maxHistory = 200
 // ActorHeader identifies who made a change, recorded in chamber history.
 const ActorHeader = "X-Realm-Actor"
 
+// OnBehalfOfHeader names, on a chamber write, the user a delegate key makes
+// it for (see auth.Principal.CanNameUser). History records it beside the key
+// as the key's claim: realm verifies nothing. With authentication off, any
+// caller may send it.
+const OnBehalfOfHeader = "X-Realm-On-Behalf-Of"
+
 // reservedName is the root-level storage name of realm's metadata.
 var reservedName = strings.Trim(storage.ReservedPrefix, "/")
 
@@ -58,6 +64,10 @@ type Revision struct {
 	Time      time.Time `json:"time"`
 	Actor     string    `json:"actor"`
 	Operation Operation `json:"operation"`
+	// OnBehalfOf is the user a delegate key (or, with auth off, any caller)
+	// said it made the change for (OnBehalfOfHeader), as the key claims
+	// it: realm does not verify it. Empty when none was named.
+	OnBehalfOf string `json:"onBehalfOf,omitempty"`
 	// ETag is the chamber's ETag after the change (empty for deletes).
 	ETag string `json:"etag,omitempty"`
 	// Chamber is the stored chamber after the change. It is omitted from

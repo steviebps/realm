@@ -263,6 +263,7 @@ in the header) or with the API:
 GET    /v1/keys           list keys (no secrets)
 POST   /v1/keys           {"name": "checkout", "access": "read", "path": "/prod/"}
                           (add "catalog": true to let the key label catalog values)
+                          (a write key may add "delegate": true: see Delegate keys)
 DELETE /v1/keys/<id>      revoke
 ```
 
@@ -316,6 +317,101 @@ rlm, _ := realm.NewRealm(realm.WithHttpClient(c), realm.WithPath("/prod/checkout
 The CLI reads `--token`, then `$REALM_TOKEN`, then `client.token` in the
 config file.
 
+### Delegate keys
+
+A platform's backend often changes chambers for its own users: a location
+manager changes a setting in the platform's UI, and the backend saves it
+with a write key. History would name only the key, and the person who made
+the change would be lost. A **delegate key** may also name the user it acts
+for, and history records both.
+
+An admin creates one with `"delegate": true` (in the UI, "May name the user
+it acts for"; in the CLI, `--delegate`):
+
+```bash
+realm client keys create --name settings-api --access write --path /prod/tenants/ --delegate
+```
+
+Only write keys may be delegate keys (anything else is refused with `400`),
+since only writes record history. The capability is fixed for the key's
+life, and keys cannot be edited: to give an integration the capability,
+create a delegate key and revoke its old key. Listings show it
+(`"delegate": true` in `GET /v1/keys`, a `delegate` badge in the UI, the
+`DELEGATE` column of `realm client keys list`), so admins can review which
+keys hold it; a key can check its own in `GET /v1/auth/me`.
+
+A delegate key names the user with a header on a chamber write (`POST`,
+`PATCH`, or `DELETE` of `/v1/chambers/…`):
+
+```text
+X-Realm-On-Behalf-Of: manager@tenant.example
+```
+
+and history records it beside the key that authenticated:
+
+```json
+{ "revision": 12, "time": "…", "actor": "key:settings-api (3f9a1c2e7b4d8a60)",
+  "onBehalfOf": "manager@tenant.example", "operation": "patch", "etag": "…" }
+```
+
+- The value is free-form (an email, a user ID, anything the platform uses).
+  It is trimmed of surrounding whitespace, and must then be 1 to 256
+  characters of UTF-8 without control characters (C0 and C1 controls, line
+  and paragraph separators, bidirectional embeddings, overrides, and
+  isolates), sent once. Otherwise
+  the write is refused with `400` and nothing is written. A header that is
+  present but blank is refused too: it signals a bug, not "no user".
+- A delegate key's write without the header records the key alone, as
+  writes a service makes for itself (scheduled jobs, migrations) should.
+- With auth on, a write that sends the header from any other caller (a key
+  without the capability, the admin key, a signed-in user) is refused with
+  `403` before anything is written, so a misissued key fails on its first
+  write rather than filling history with changes that name nobody. The UI
+  never sends it. A write the caller may not make is refused as before,
+  whatever the header says.
+- A recursive delete records the user in the history of every chamber it
+  deletes.
+- With auth off, any caller may send it, and it is recorded as
+  `X-Realm-Actor` is, so integrations can be built against
+  `realm server --dev`.
+- On every other route (reads, evaluations, `/v1/keys`, the catalog) the
+  header has no effect.
+- Restoring a revision in the UI is a new write by whoever restores it: it
+  does not carry the old revision's `onBehalfOf`.
+
+**Trust.** realm records the claim and verifies nothing. The key's holder has
+already authenticated its user, and verifying the name would mean knowing
+every platform's identity provider. The named user gains no rights and loses
+none: the key's access and path still decide what a write may do. So history
+names the key first, as the party realm authenticated, and the user as the
+key's claim, which the UI marks "named by the key, not verified by realm".
+Grant the capability only to services trusted to name their users
+truthfully: whoever holds a delegate key can record changes under any name.
+
+**Who can read it.** The named user is visible to everyone who may read the
+chamber's history, `read` keys included. History keeps the last 200
+revisions of each chamber, outlives the chamber's deletion, and cannot be
+edited, so a name stays readable until 200 newer revisions push it out.
+Where that matters, as with personal data, name users by a stable opaque ID
+rather than an email address.
+
+**Upgrading replicas.** Replicas older than delegate keys undo them, so
+release notes must say:
+
+- An older replica decodes stored keys leniently. If it creates or revokes
+  *any* key, it rewrites the stored keys without `delegate`, silently
+  turning delegate keys back into ordinary ones; their writes that name a
+  user then fail with `403`.
+- An older replica ignores the header: a delegate key's write it serves
+  records the key alone.
+- An older replica that records a revision rewrites the history listing
+  without the newer revisions' `onBehalfOf`. Each full revision
+  (`?revision=<n>`) keeps it.
+- So finish upgrading every replica before creating delegate keys, and don't
+  manage keys while an older replica runs, including after a rollback.
+  Creating a delegate key on an older server is safe: it refuses `delegate`
+  as an unknown field (`400`) rather than creating an ordinary key.
+
 ## Endpoints
 
 | Route | Auth | Purpose |
@@ -324,7 +420,7 @@ config file.
 | `GET /v1/auth/login/<provider>?returnTo=/ui/…` | none | starts sign-in (`returnTo` must be a path under `/ui/`) |
 | `GET /v1/auth/callback/<provider>` | none | finishes sign-in, sets the session cookie |
 | `POST /v1/auth/logout` | none | clears the session cookie |
-| `/v1/chambers/…`, `/v1/history/…` | key or session | read: `CanRead(path)` (`?inherit=layers` too: the lineage of a chamber is the reader's), write: `CanWrite(path)`; for users, by their role on the path (`RoleAt`) |
+| `/v1/chambers/…`, `/v1/history/…` | key or session | read: `CanRead(path)` (`?inherit=layers` too: the lineage of a chamber is the reader's), write: `CanWrite(path)`; for users, by their role on the path (`RoleAt`). A write may send `X-Realm-On-Behalf-Of` only from a delegate key (`CanNameUser`; the name is checked by `ParseNamedUser`) |
 | `POST /v1/evaluate/…` | key or session | `CanEvaluate(path)`: any key covering the path, any signed-in user who may read it; only evaluate keys when the request has an `Origin` header; CORS-enabled for bearer tokens |
 | `/v1/catalog…` | key or session | read: `CanReadCatalog()`, so a signed-in user who may read every chamber, or a `read`/`write` key scoped to `/`; `PATCH`: `CanLabelCatalog()`, an admin or a key with the catalog capability; replace and delete: admin |
 | `/v1/keys…` | admin session or the admin key | key management |
@@ -335,7 +431,9 @@ reachable without credentials (`publicPaths` in `http/auth.go`), so a new
 route needs no opt-in to be protected. Requests with no credentials get `401`. Requests with credentials that lack
 permission get `403`. When auth is on, history records the authenticated
 identity (an email, `key:<name> (<key id>)`, or `key:admin`) and ignores the self-reported
-`X-Realm-Actor` header.
+`X-Realm-Actor` header. A delegate key may also name the user it acts for,
+which history records beside it as the key's claim: see
+[Delegate keys](#delegate-keys).
 
 ## Security notes
 
@@ -365,3 +463,8 @@ identity (an email, `key:<name> (<key id>)`, or `key:admin`) and ignores the sel
 - `realm login` for people using the CLI (OIDC device flow); the CLI uses keys.
 - Administrators of a path, who would manage the keys scoped beneath it.
 - Key expiry and last-used timestamps.
+- For delegate keys: limiting whom a key may name (say, `*@tenant.example`),
+  requiring the header on every write of a key, verified assertions (a
+  signed token from the platform's identity provider, recorded beside
+  `onBehalfOf` rather than changing what it means), and filtering history by
+  the user named.

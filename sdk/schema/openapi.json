@@ -210,6 +210,9 @@
           },
           {
             "$ref": "#/components/parameters/IfNoneMatch"
+          },
+          {
+            "$ref": "#/components/parameters/OnBehalfOf"
           }
         ],
         "requestBody": {
@@ -280,6 +283,9 @@
           },
           {
             "$ref": "#/components/parameters/IfNoneMatch"
+          },
+          {
+            "$ref": "#/components/parameters/OnBehalfOf"
           }
         ],
         "requestBody": {
@@ -346,6 +352,9 @@
           },
           {
             "$ref": "#/components/parameters/IfNoneMatch"
+          },
+          {
+            "$ref": "#/components/parameters/OnBehalfOf"
           }
         ],
         "responses": {
@@ -1679,6 +1688,12 @@
             "description": "Who made the change: a user's email, `key:<name> (<id>)`, `key:admin`, or without auth the X-Realm-Actor the request sent (`anonymous` by default).",
             "type": "string"
           },
+          "onBehalfOf": {
+            "description": "The user the change was made for, as the key that made it claims (`X-Realm-On-Behalf-Of`). realm records the claim and verifies nothing. Absent when the change named no one.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
           "operation": {
             "enum": [
               "put",
@@ -1827,6 +1842,10 @@
           "catalog": {
             "description": "Whether a key may label values in the attribute catalog.",
             "type": "boolean"
+          },
+          "delegate": {
+            "description": "Whether a key may name the user it acts for (a delegate key). Present, and true, only when it may.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1919,6 +1938,10 @@
             "description": "Whether the key may label values in the attribute catalog (`PATCH /v1/catalog/{attribute}`), whatever its path. It still may not read the catalog unless it is scoped to `/`. Omitted when false.",
             "type": "boolean"
           },
+          "delegate": {
+            "description": "Whether the key may name the user it acts for in the chamber writes it makes (`X-Realm-On-Behalf-Of`): a delegate key. Present, and true, only on delegate keys.",
+            "type": "boolean"
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -1958,6 +1981,10 @@
           },
           "catalog": {
             "description": "Gives the key the catalog capability: it may label values in the attribute catalog, whatever its path, without reading it. Only `read` and `write` keys may have it, as `evaluate` keys are public.",
+            "type": "boolean"
+          },
+          "delegate": {
+            "description": "Creates a delegate key, which may name the user it acts for in the chamber writes it makes (`X-Realm-On-Behalf-Of`). Only `write` keys may be delegate keys (otherwise 400). Fixed for the key's life: to change it, create a key and revoke the old one.",
             "type": "boolean"
           }
         },
@@ -2175,6 +2202,16 @@
         "description": "Write only if the stored chamber has none of these ETags (`*`: only if there is no chamber).",
         "schema": {
           "type": "string"
+        }
+      },
+      "OnBehalfOf": {
+        "name": "X-Realm-On-Behalf-Of",
+        "in": "header",
+        "description": "The user a delegate key makes this change for, which history records beside the key as the key's claim (`onBehalfOf`): an email, a user ID, anything the caller uses. It is trimmed of surrounding whitespace, and must then be 1 to 256 characters of UTF-8 without control characters, sent once: otherwise 400, and nothing is written. Only a delegate key may send it when auth is on: from any other key, the admin key, or a signed-in user, the write is refused with 403. Without auth, any caller may send it. It grants nothing: the key's access and path decide what it may write.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
         }
       }
     },
