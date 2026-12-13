@@ -193,12 +193,12 @@ func handleAccess(log *auth.AccessLog) http.Handler {
 				fail(err)
 				return
 			}
-			limit, err := uintQuery(q, "limit")
+			limit, err := countQuery(q, "limit")
 			if err != nil {
 				fail(err)
 				return
 			}
-			page, err := log.Entries(ctx, before, int(min(limit, auth.MaxLogPage)))
+			page, err := log.Entries(ctx, before, limit)
 			if err != nil {
 				fail(err)
 				return
@@ -231,7 +231,26 @@ func uintQuery(q url.Values, name string) (uint64, error) {
 	}
 	n, err := strconv.ParseUint(v, 10, 64)
 	if err != nil {
-		return 0, withStatus(http.StatusBadRequest, fmt.Errorf("query parameter %q must be a whole number", name))
+		return 0, notWhole(name)
 	}
 	return n, nil
+}
+
+// countQuery returns the whole number query parameter name holds, as an
+// int, or 0 when it is absent: for a count, which the caller bounds.
+func countQuery(q url.Values, name string) (int, error) {
+	v := q.Get(name)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, notWhole(name)
+	}
+	return n, nil
+}
+
+// notWhole refuses a query parameter that is not a whole number.
+func notWhole(name string) error {
+	return withStatus(http.StatusBadRequest, fmt.Errorf("query parameter %q must be a whole number", name))
 }

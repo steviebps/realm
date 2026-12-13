@@ -79,12 +79,19 @@ func TestAccessLogAPI(t *testing.T) {
 	if p := page(t, "?before=2"); len(p.Entries) != 1 || p.Entries[0].Seq != 1 {
 		t.Errorf("?before=2 = %+v", p.Entries)
 	}
+	// a limit past the most a page holds is the most, however large
+	for _, limit := range []string{"201", "9223372036854775807"} {
+		if p := page(t, "?limit="+limit); len(p.Entries) != 2 {
+			t.Errorf("?limit=%s = %+v", limit, p.Entries)
+		}
+	}
 
 	for _, tt := range []struct {
 		name, method, path, token string
 		want                      int
 	}{
 		{"a bad limit", http.MethodGet, "/v1/access?limit=some", testAdminKey, http.StatusBadRequest},
+		{"a negative limit", http.MethodGet, "/v1/access?limit=-1", testAdminKey, http.StatusBadRequest},
 		{"a bad before", http.MethodGet, "/v1/access?before=-1", testAdminKey, http.StatusBadRequest},
 		{"no credentials", http.MethodGet, "/v1/access", "", http.StatusUnauthorized},
 		{"a key", http.MethodGet, "/v1/access", created.Token, http.StatusForbidden},

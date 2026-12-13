@@ -885,7 +885,9 @@ func (l *AccessLog) Entries(ctx context.Context, before uint64, limit int) (Acce
 	page := AccessLogPage{Entries: []LoggedEntry{}, Newest: LogPosition{Seq: v.seq, Hash: v.hash}, Signed: l.signer != nil, Problem: v.problem}
 	broken := v.problem != nil && v.problem.Reason != problemRollback
 	n := min(uint64(limit), before-1)
-	records := make([]*record, n)
+	// sized by MaxLogPage rather than by n, which comes from the request
+	var read [MaxLogPage]*record
+	records := read[:n]
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(pageReads)
 	for i := range n {
