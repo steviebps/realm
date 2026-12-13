@@ -25,14 +25,16 @@ export const renderApp = (url = '/') => {
  */
 export const renderWithApp = (ui: ReactNode, { me = anonymous, url = '/' }: { me?: Me; url?: string } = {}) => {
   const user = userEvent.setup();
-  const view = render(
+  const queryClient = newQueryClient();
+  // a wrapper, so that rerender keeps the providers
+  const wrapper = ({ children }: { children: ReactNode }) => (
     <ThemeProvider theme={realmTheme}>
-      <QueryClientProvider client={newQueryClient()}>
+      <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={[url]}>
-          <SessionContext.Provider value={me}>{ui}</SessionContext.Provider>
+          <SessionContext.Provider value={me}>{children}</SessionContext.Provider>
         </MemoryRouter>
       </QueryClientProvider>
     </ThemeProvider>
   );
-  return { user, ...view };
+  return { user, ...render(ui, { wrapper }) };
 };

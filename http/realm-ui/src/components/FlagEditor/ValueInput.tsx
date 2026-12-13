@@ -33,7 +33,8 @@ export const ValueInput = ({ id, type, value, onChange, onValidityChange, bounds
 
   const schemas = bounds.map((b) => b.schema);
   // a custom value that doesn't parse is explained by its JSON error instead
-  const refused = jsonError ? undefined : refusal(bounds, value);
+  // an emptied number field is explained as empty instead
+  const refused = jsonError || numberText !== null ? undefined : refusal(bounds, value);
   const errorId = `${id}-refused`;
   // what marks an input whose value is refused
   const invalid = refused

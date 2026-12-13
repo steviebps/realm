@@ -114,7 +114,16 @@ export class FakeRealm {
     return this;
   }
 
+  // a request it cannot read rejects, as a browser's fetch does, rather than throwing
   readonly fetch = (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+    try {
+      return Promise.resolve(this.respond(input, init));
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+
+  private respond(input: string | URL | Request, init: RequestInit): Response {
     const href = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const url = new URL(href, 'http://realm.test');
     const call: Call = {
@@ -128,10 +137,10 @@ export class FakeRealm {
     this.calls.push(call);
     for (const handler of this.handlers) {
       const answer = handler(call);
-      if (answer) return Promise.resolve(answer);
+      if (answer) return answer;
     }
-    return Promise.resolve(this.answer(call));
-  };
+    return this.answer(call);
+  }
 
   private answer(call: Call): Response {
     const { method, path } = call;

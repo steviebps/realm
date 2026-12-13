@@ -510,3 +510,12 @@ test("a condition's values can be picked by their catalog label", async () => {
     { attribute: 'tenantId', op: 'in', values: ['t1'] },
   ]);
 });
+
+test('an emptied number field is explained as empty, not by the constraints of the number it held', async () => {
+  await renderEditor({ type: 'number', value: 20, constraints: { maximum: 10 } });
+  const input = screen.getByLabelText<HTMLInputElement>('Default (when no rule applies)');
+  assert.ok(screen.getByText(/^Not allowed:/));
+  fireEvent.change(input, { target: { value: '' } });
+  assert.ok(screen.getByText('Enter a number.'));
+  assert.ok(!screen.queryByText(/^Not allowed:/));
+});
