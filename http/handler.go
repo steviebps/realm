@@ -95,7 +95,7 @@ func NewHandler(ctx context.Context, config HandlerConfig) (http.Handler, error)
 	var authn *auth.Authenticator
 	if config.Auth != nil {
 		var err error
-		if authn, err = auth.New(*config.Auth, config.Chambers.Store()); err != nil {
+		if authn, err = auth.New(ctx, *config.Auth, config.Chambers.Store()); err != nil {
 			return nil, err
 		}
 	}
@@ -177,6 +177,9 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 		keys := requireAdmin(handleKeys(authn.Keys()))
 		mux.Handle("/v1/keys", keys)
 		mux.Handle("/v1/keys/", keys)
+		access := requireAdmin(handleAccess(authn.AccessLog()))
+		mux.Handle("/v1/access", access)
+		mux.Handle("/v1/access/", access)
 	}
 	// Liveness for orchestrators (e.g. Kubernetes probes); deliberately not
 	// traced (see traced) so frequent probes do not flood trace exports. It is
@@ -195,7 +198,7 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 
 // routes are the registered route prefixes, used to name spans with low
 // cardinality.
-var routes = []string{"/v1/chambers/", "/v1/evaluate/", "/v1/history/", "/v1/catalog", "/v1/auth/", "/v1/keys", openAPIPath, wireSchemaPath, docsPath, "/ui/"}
+var routes = []string{"/v1/chambers/", "/v1/evaluate/", "/v1/history/", "/v1/catalog", "/v1/auth/", "/v1/keys", "/v1/access", openAPIPath, wireSchemaPath, docsPath, "/ui/"}
 
 // routeOf returns the route prefix serving path, or "other".
 func routeOf(path string) string {

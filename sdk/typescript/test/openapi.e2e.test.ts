@@ -6,14 +6,14 @@ import { checkExchange, type Exchange, operations, seen } from './contract.js';
 // document, sdk/schema/openapi.json, through every operation it describes.
 // scripts/e2e.sh runs it twice: against a server without auth
 // (REALM_E2E_ADDRESS), and against one with an admin key
-// (REALM_E2E_ADMIN_ADDRESS, REALM_E2E_ADMIN_KEY), which serves the sign-in
-// and key routes.
+// (REALM_E2E_ADMIN_ADDRESS, REALM_E2E_ADMIN_KEY) and a signing key, which
+// serves the sign-in, key, and access log routes.
 const address = process.env.REALM_E2E_ADDRESS;
 const adminAddress = process.env.REALM_E2E_ADMIN_ADDRESS;
 const adminKey = process.env.REALM_E2E_ADMIN_KEY;
 
 /** The operations only a server with an auth config serves. */
-const needAuth = ['listKeys', 'createKey', 'revokeKey', 'signIn', 'signInCallback', 'signOut'];
+const needAuth = ['listKeys', 'createKey', 'revokeKey', 'readAccessLog', 'repairAccessLog', 'signIn', 'signInCallback', 'signOut'];
 
 const problems: string[] = [];
 
@@ -236,6 +236,26 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
 
     expect((await send(chamber, { method: 'DELETE', token, headers: naming('manager@tenant.example') })).status).toBe(204);
     expect((await send(`${adminAddress}/v1/keys/${key.id}`, { method: 'DELETE', token: adminKey })).status).toBe(204);
+  });
+
+  it('serves the access log', async () => {
+    const created = await send(`${adminAddress}/v1/keys`, { method: 'POST', token: adminKey, ...json({ name: 'contract-log', access: 'read' }) });
+    expect(created.status).toBe(201);
+    const { key, token } = JSON.parse(created.body).data as { key: { id: string }; token: string };
+    expect((await send(`${adminAddress}/v1/keys/${key.id}`, { method: 'DELETE', token: adminKey })).status).toBe(204);
+
+    const log = await send(`${adminAddress}/v1/access?limit=2`, { token: adminKey });
+    expect(log.status).toBe(200);
+    const page = JSON.parse(log.body).data as { entries: { seq: number; kind: string; signedBy?: string }[]; signed: boolean };
+    expect(page.signed).toBe(true);
+    expect(page.entries.map((e) => e.kind)).toEqual(['keyRevoked', 'keyCreated']);
+    expect(page.entries.every((e) => e.signedBy)).toBe(true);
+    expect((await send(`${adminAddress}/v1/access?before=${page.entries[1]!.seq}`, { token: adminKey })).status).toBe(200);
+    expect((await send(`${adminAddress}/v1/access?limit=some`, { token: adminKey })).status).toBe(400);
+    expect((await send(`${adminAddress}/v1/access`, { token })).status).toBe(401);
+
+    // a log that passes its checks has nothing to repair
+    expect((await send(`${adminAddress}/v1/access/repair`, { method: 'POST', token: adminKey })).status).toBe(409);
   });
 
   it('serves the sign-in routes', async () => {

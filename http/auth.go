@@ -2,8 +2,11 @@ package http
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/steviebps/realm/auth"
@@ -160,7 +163,7 @@ func handleKeys(keys *auth.KeyStore) http.Handler {
 			handleJSON(ctx, w, http.StatusCreated, createdKey{Key: key, Token: token})
 
 		case r.Method == http.MethodDelete && id != "":
-			if err := keys.Revoke(ctx, id); err != nil {
+			if err := keys.Revoke(ctx, id, auth.FromContext(ctx).Actor()); err != nil {
 				fail(err)
 				return
 			}
@@ -170,4 +173,84 @@ func handleKeys(keys *auth.KeyStore) http.Handler {
 			fail(errMethodNotAllowed)
 		}
 	})
+}
+
+// handleAccess serves the access log. Register it behind requireAdmin:
+//
+//	GET  /v1/access?before=<seq>&limit=<n>  → a page of the log, newest first
+//	POST /v1/access/repair                  → repairs a log that failed its checks
+func handleAccess(log *auth.AccessLog) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		ctx := r.Context()
+		fail := func(err error) { respondErr(ctx, w, err) }
+
+		switch sub := routeParam(r, "/v1/access"); {
+		case sub == "" && r.Method == http.MethodGet:
+			q := r.URL.Query()
+			before, err := uintQuery(q, "before")
+			if err != nil {
+				fail(err)
+				return
+			}
+			limit, err := countQuery(q, "limit")
+			if err != nil {
+				fail(err)
+				return
+			}
+			page, err := log.Entries(ctx, before, limit)
+			if err != nil {
+				fail(err)
+				return
+			}
+			handleOkJSON(ctx, w, page)
+
+		case sub == "repair" && r.Method == http.MethodPost:
+			entry, err := log.Repair(ctx, auth.FromContext(ctx).Actor())
+			if err != nil {
+				fail(err)
+				return
+			}
+			handleOkJSON(ctx, w, entry)
+
+		case sub == "" || sub == "repair":
+			fail(errMethodNotAllowed)
+
+		default:
+			fail(withStatus(http.StatusNotFound, errors.New(http.StatusText(http.StatusNotFound))))
+		}
+	})
+}
+
+// uintQuery returns the query parameter name as a whole number; 0 when it
+// is absent.
+func uintQuery(q url.Values, name string) (uint64, error) {
+	v := q.Get(name)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		return 0, notWhole(name)
+	}
+	return n, nil
+}
+
+// countQuery returns the whole number query parameter name holds, as an
+// int, or 0 when it is absent: for a count, which the caller bounds.
+func countQuery(q url.Values, name string) (int, error) {
+	v := q.Get(name)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, notWhole(name)
+	}
+	return n, nil
+}
+
+// notWhole refuses a query parameter that is not a whole number.
+func notWhole(name string) error {
+	return withStatus(http.StatusBadRequest, fmt.Errorf("query parameter %q must be a whole number", name))
 }

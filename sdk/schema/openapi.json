@@ -1269,6 +1269,112 @@
         }
       }
     },
+    "/v1/access": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "readAccessLog",
+        "summary": "Read the access log",
+        "description": "Admins only. The log of every access change (an API key created or revoked, a config loaded, a checkpoint), newest first, a page at a time. Its entries never show keys' hashes. With `auth.signingKey`, it says whether the log failed its checks, which refuses access changes until an admin repairs it.",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Returns the entries before this one, for the next page: the `seq` of the last entry of a page. From the newest entry when absent.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many entries to return: 50 when absent or 0, at most 200.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the access log.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AccessLogPage"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/v1/access/repair": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "repairAccessLog",
+        "summary": "Repair the access log",
+        "description": "Admins only. When an entry of the access log failed its checks, writes a signed checkpoint of the state as of the last good entry, listing the entries after it as discarded, after which access changes are accepted again.",
+        "responses": {
+          "200": {
+            "description": "The checkpoint written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AccessLogEntry"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/AccessLogConflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -2012,6 +2118,292 @@
         ],
         "additionalProperties": false
       },
+      "AccessLogPage": {
+        "description": "A page of the access log, newest first.",
+        "type": "object",
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessLogEntry"
+            }
+          },
+          "newest": {
+            "description": "The newest entry this server has applied, which monitoring can compare across servers.",
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "seq",
+              "hash"
+            ],
+            "additionalProperties": false
+          },
+          "signed": {
+            "description": "Whether this server signs the log and checks it (`auth.signingKey`).",
+            "type": "boolean"
+          },
+          "problem": {
+            "$ref": "#/components/schemas/AccessLogProblem"
+          }
+        },
+        "required": [
+          "entries",
+          "newest",
+          "signed"
+        ],
+        "additionalProperties": false
+      },
+      "AccessLogProblem": {
+        "description": "Why this server ignores entries of the access log, and refuses access changes. Only with `auth.signingKey`.",
+        "type": "object",
+        "properties": {
+          "reason": {
+            "description": "`signature`: an entry is unsigned, or not signed by a key realm knows, or its signature fails. `chain`: an entry is missing, cannot be read, is out of place, or does not follow the one before it. `rollback`: storage holds an older log than this server read; restart every server once it is as it should be.",
+            "enum": [
+              "signature",
+              "chain",
+              "rollback"
+            ]
+          },
+          "seq": {
+            "description": "The entry that failed its checks; for a rollback, the newest entry this server had read.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "seq",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "AccessLogEntry": {
+        "description": "An entry of the access log. Only the fields of its `kind` are present.",
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "actor": {
+            "description": "Who made the change, as chamber history names it: `config` for a config loaded, or what it set off, and `realm` for what realm does by itself.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "What the entry records. `missing` and `unreadable` stand for an entry that is not stored, or cannot be read.",
+            "enum": [
+              "keyCreated",
+              "keyRevoked",
+              "configLoaded",
+              "checkpoint",
+              "missing",
+              "unreadable"
+            ]
+          },
+          "prev": {
+            "description": "The hash of the entry before.",
+            "type": "string"
+          },
+          "signedBy": {
+            "description": "The fingerprint of the key that signed the entry; absent when it is unsigned.",
+            "type": "string"
+          },
+          "key": {
+            "$ref": "#/components/schemas/Key"
+          },
+          "config": {
+            "$ref": "#/components/schemas/AccessSettings"
+          },
+          "reason": {
+            "description": "Why a checkpoint was written.",
+            "enum": [
+              "periodic",
+              "imported",
+              "adopted",
+              "rotated",
+              "repaired"
+            ]
+          },
+          "state": {
+            "description": "What the log says as of a checkpoint.",
+            "type": "object",
+            "properties": {
+              "keys": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Key"
+                }
+              },
+              "config": {
+                "description": "The hash of the access settings of the last config the log recorded.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "keys"
+            ],
+            "additionalProperties": false
+          },
+          "discarded": {
+            "description": "The entries a checkpoint leaves out, because they failed their checks.",
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "ignored": {
+            "description": "Whether this server ignores the entry: it, or one before it, failed its checks. Present, and true, only then.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "seq",
+          "time",
+          "actor",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "AccessSettings": {
+        "description": "The settings of a config that decide access, as the access log records them. They never hold a secret.",
+        "type": "object",
+        "properties": {
+          "access": {
+            "type": "object",
+            "properties": {
+              "admins": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AccessGrant"
+                }
+              },
+              "editors": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AccessGrant"
+                }
+              },
+              "viewers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AccessGrant"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "issuer": {
+                  "type": "string"
+                },
+                "hostedDomains": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "authoritativeDomains": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "groupsClaim": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "type"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "adminKey": {
+            "description": "A fingerprint of the admin key.",
+            "type": "string"
+          },
+          "signingKey": {
+            "description": "The fingerprint of the signing key.",
+            "type": "string"
+          },
+          "previousSigningKeys": {
+            "description": "The fingerprints of the previous signing keys.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "access"
+        ],
+        "additionalProperties": false
+      },
+      "AccessGrant": {
+        "description": "A grant of a role, as the config writes it.",
+        "type": "object",
+        "properties": {
+          "emails": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "githubOrgs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "ChamberEvent": {
         "description": "A view: of a chamber stream, the inherited chamber; of a subtree stream, a path's view (without id when it cannot be built).",
         "type": "object",
@@ -2385,7 +2777,17 @@
         }
       },
       "KeysConflict": {
-        "description": "The keys kept changing under the write; try again.",
+        "description": "The keys kept changing under the write, so try again; or the access log failed its checks, which refuses access changes until an admin repairs it (`POST /v1/access/repair`).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "AccessLogConflict": {
+        "description": "The access log passes its checks, so there is nothing to repair; or it was rolled back, which only restarting every server clears.",
         "content": {
           "application/json": {
             "schema": {

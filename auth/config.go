@@ -3,6 +3,7 @@ package auth
 import (
 	"bytes"
 	"cmp"
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"net/url"
@@ -82,6 +83,22 @@ type Config struct {
 	GitHubOrgsTTL string           `json:"githubOrgsTTL,omitempty"`
 	Access        AccessConfig     `json:"access"`
 	Providers     []ProviderConfig `json:"providers"`
+	// SigningKey signs the access log: an ECDSA P-256 private key in
+	// PKCS#8 PEM (`openssl genpkey -algorithm EC -pkeyopt
+	// ec_paramgen_curve:P-256`), usually an environment reference, shared
+	// by every replica like SessionSecret. With one, realm ignores entries
+	// that are unsigned or whose signature fails; without one, the log is
+	// unsigned and nothing in it is checked.
+	SigningKey string `json:"signingKey,omitempty"`
+	// PreviousSigningKeys are the public keys (PEM) of signing keys being
+	// rotated out. realm accepts the entries they signed, and signs a
+	// checkpoint with SigningKey, after which they can be removed.
+	PreviousSigningKeys []string `json:"previousSigningKeys,omitempty"`
+	// AdoptUnsigned, for one start, adopts what the access log's unsigned
+	// entries say (those written before SigningKey was set) in a signed
+	// checkpoint. realm refuses to start with it once a signed checkpoint
+	// exists, so it cannot be left on.
+	AdoptUnsigned bool `json:"adoptUnsigned,omitempty"`
 
 	// adminKeyHash is the SHA-256 of AdminKey, or "" without one.
 	adminKeyHash string
@@ -97,6 +114,12 @@ type Config struct {
 	// grantedGroups maps a provider's name to the groups of its sign-ins
 	// that some grant names.
 	grantedGroups map[string]map[string]bool
+	// signer signs the access log; nil without SigningKey.
+	signer *logSigner
+	// verifiers are the public keys of SigningKey and PreviousSigningKeys,
+	// by keyID; previousKeyIDs are those of PreviousSigningKeys, in order.
+	verifiers      map[string]*ecdsa.PublicKey
+	previousKeyIDs []string
 }
 
 // AccessConfig grants roles to signed-in users. Each role takes one grant or
@@ -225,6 +248,9 @@ func (c *Config) validate() error {
 		}
 		c.adminKeyHash = hashSecret(key)
 		c.AdminKey = ""
+	}
+	if err := c.parseSigningKeys(); err != nil {
+		return err
 	}
 	if len(c.Providers) == 0 {
 		// Nobody signs in and access is unused, but a broken grant is still
@@ -544,4 +570,61 @@ func (c *Config) keptGroups(provider string, groups []string) []string {
 		}
 	}
 	return out
+}
+
+// parseSigningKeys reads SigningKey and PreviousSigningKeys, expanding
+// environment references. Its errors never show a key.
+func (c *Config) parseSigningKeys() error {
+	if c.SigningKey == "" {
+		switch {
+		case len(c.PreviousSigningKeys) > 0:
+			return errors.New("auth.previousSigningKeys needs auth.signingKey, the key that replaces them")
+		case c.AdoptUnsigned:
+			return errors.New("auth.adoptUnsigned needs auth.signingKey, which signs what it adopts")
+		}
+		return nil
+	}
+	key := utils.ExpandEnvRef(c.SigningKey)
+	if key == "" {
+		// only a reference expands to "", so this shows no key
+		return fmt.Errorf("auth.signingKey: %s is empty", c.SigningKey)
+	}
+	s, err := parseSigningKey(key)
+	if err != nil {
+		return fmt.Errorf("auth.signingKey %w", err)
+	}
+	c.signer = s
+	c.verifiers = map[string]*ecdsa.PublicKey{s.id: s.public}
+	for i, p := range c.PreviousSigningKeys {
+		pub, err := parsePublicKey(utils.ExpandEnvRef(p))
+		if err != nil {
+			return fmt.Errorf("auth.previousSigningKeys[%d] %w", i, err)
+		}
+		id := keyID(pub)
+		c.verifiers[id] = pub
+		c.previousKeyIDs = append(c.previousKeyIDs, id)
+	}
+	c.SigningKey = ""
+	return nil
+}
+
+// accessSettings returns the settings of c that decide access, as the
+// access log records them: no secret, only fingerprints of its keys.
+func (c *Config) accessSettings() *AccessSettings {
+	s := &AccessSettings{Access: GrantSettings{Admins: c.Access.Admins, Editors: c.Access.Editors, Viewers: c.Access.Viewers}}
+	for _, p := range c.Providers {
+		s.Providers = append(s.Providers, ProviderSettings{
+			Name: p.Name, Type: p.Type, Issuer: p.Issuer,
+			HostedDomains: p.HostedDomains, AuthoritativeDomains: p.AuthoritativeDomains, GroupsClaim: p.GroupsClaim,
+		})
+	}
+	if c.adminKeyHash != "" {
+		// not adminKeyHash itself, which checks the key
+		s.AdminKey = hashBody([]byte("realm admin key fingerprint:" + c.adminKeyHash))[:16]
+	}
+	if c.signer != nil {
+		s.SigningKey = c.signer.id
+		s.PreviousSigningKeys = c.previousKeyIDs
+	}
+	return s
 }

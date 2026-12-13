@@ -111,7 +111,7 @@ const contractAdminKey = "contract-test-admin-key-0123456789abcdef"
 func newContractServer(t *testing.T) (*router, http.Handler) {
 	t.Helper()
 	inh := storage.NewChambers(newBigCache(t), true)
-	authn, err := auth.New(auth.Config{AdminKey: contractAdminKey}, inh.Store())
+	authn, err := auth.New(context.Background(), auth.Config{AdminKey: contractAdminKey}, inh.Store())
 	if err != nil {
 		t.Fatal(err)
 	}
