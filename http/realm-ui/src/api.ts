@@ -6,9 +6,12 @@ import type {
   Chamber,
   CreatedKey,
   Lineage,
+  ListedGrant,
   Me,
+  NewGrant,
   NewKey,
   Revision,
+  StoredGrant,
   WireChamber,
 } from './models/response.ts';
 import { withoutNullFlags } from './utils/flags.ts';
@@ -264,6 +267,17 @@ export const createKey = async (key: NewKey) =>
 
 export const revokeKey = async (id: string) => {
   await request(`/v1/keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
+};
+
+/** The grants that give roles: the stored ones, oldest first, then the config's. */
+export const listGrants = async () => (await request<ListedGrant[] | undefined>('/v1/grants')).data ?? [];
+
+/** Stores a grant, returning it as the server keeps it. */
+export const addGrant = async (grant: NewGrant) =>
+  (await request<StoredGrant>('/v1/grants', { method: 'POST', body: grant })).data;
+
+export const removeGrant = async (id: string) => {
+  await request(`/v1/grants/${encodeURIComponent(id)}`, { method: 'DELETE' });
 };
 
 /** A page of the access log, newest first: from the newest entry, or the entries before the entry numbered before. */

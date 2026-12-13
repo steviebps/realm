@@ -604,12 +604,10 @@ to realm, and limit and watch it:
 
 ## Groups, stored grants, and the access log
 
-Status: **groups, the access log, its signing key, stored grants, and the
-Access page's log are built** (described in [Groups](#groups),
+Status: **built**: groups, the access log, its signing key, stored grants,
+and the Access page (described in [Groups](#groups),
 [The access log](#the-access-log), [The signing key](#the-signing-key), and
-[Stored grants](#stored-grants)); the Access page's grants are **designed,
-not built**. It
-changes one earlier decision: that roles are granted only in the config.
+[Stored grants](#stored-grants)). It changes one earlier decision: that roles are granted only in the config.
 
 Two problems with grants in the config:
 
@@ -807,15 +805,16 @@ not have, an empty value, and a grant that names nobody. `DELETE` answers
 The **Access page** (`/ui/_realm/access`: under `/_realm/`, which no
 chamber's path can be) is for admins only. It lists:
 
-- stored grants, which admins can add and remove
-- the config's grants, read-only and marked "from the config"
+- stored grants, which admins can add and remove (without a signing key,
+  a note says why there are none)
+- the config's grants, read-only and marked as from the config
 - the access log: who changed what, and when, config loads and their
   settings included, a page at a time. When the log fails its checks, the
   page says why, marks the entries ignored, and offers a repair (not for a
   rollback); every other page shows admins a banner, from
   `accessLogProblem` in `/v1/auth/me`.
 
-It never shows key hashes. The log is built; the grants come next.
+It never shows key hashes.
 
 ### Upgrading
 
@@ -866,8 +865,6 @@ Later, and not planned yet:
 
 ## Not yet built
 
-- The Access page's grants: see
-  [Groups, stored grants, and the access log](#groups-stored-grants-and-the-access-log).
 - `realm login` for people using the CLI (OIDC device flow); the CLI uses keys.
 - Administrators of a path, who would manage the keys scoped beneath it.
 - Key expiry and last-used timestamps.

@@ -14,6 +14,7 @@ import {
 } from 'flowbite-react';
 import { HiKey, HiTrash } from 'react-icons/hi';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { accessKeys, invalidateAccess } from '../accessQueries';
 import { createKey, listKeys, revokeKey } from '../api';
 import { KeyBadges } from './KeyBadges';
 import { CreatedKey, KeyAccess } from '../models/response';
@@ -28,7 +29,7 @@ type Props = {
 /** Lets administrators create and revoke API keys. */
 export const KeysDrawer = ({ path, open, onClose }: Props) => {
   const queryClient = useQueryClient();
-  const { data: keys, isLoading, error } = useQuery({ queryKey: ['keys'], queryFn: listKeys, enabled: open });
+  const { data: keys, isLoading, error } = useQuery({ queryKey: accessKeys.keys, queryFn: listKeys, enabled: open });
   const [name, setName] = useState('');
   const [access, setAccess] = useState<KeyAccess>('read');
   const [scope, setScope] = useState(path);
@@ -40,11 +41,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
   const mayDelegate = access === 'write';
   const [created, setCreated] = useState<CreatedKey | null>(null);
 
-  // a key change is an entry of the access log, and one refused may be refused because of it
-  const settled = () => {
-    void queryClient.invalidateQueries({ queryKey: ['keys'] });
-    void queryClient.invalidateQueries({ queryKey: ['access'] });
-  };
+  const settled = () => invalidateAccess(queryClient);
   const create = useMutation({
     mutationFn: createKey,
     onSuccess: (result) => {
