@@ -5,9 +5,10 @@ import { getAccessLog, repairAccessLog } from '../api';
 import type { AccessLogEntry, AccessLogProblem, AccessSettings } from '../models/response';
 import { useSession } from '../session';
 import { describeEntry, describeGrant, describeProvider } from '../utils/accessLog';
+import { GrantsSection } from './GrantsSection';
 import { KeyBadges } from './KeyBadges';
 
-/** The Access page: the access log, for administrators of a server with sign-in. */
+/** The Access page: the grants and the access log, for administrators of a server with sign-in. */
 export const AccessPage = () => {
   const me = useSession();
   const notice = !me.authEnabled
@@ -18,14 +19,14 @@ export const AccessPage = () => {
   return (
     <div className="flex flex-col gap-4">
       <h1 className="text-2xl font-medium tracking-tight sm:text-3xl">Access</h1>
-      {notice ? <p className="text-gray-600 dark:text-gray-400">{notice}</p> : <AccessLog />}
+      {notice ? <p className="text-gray-600 dark:text-gray-400">{notice}</p> : <AdminAccess />}
     </div>
   );
 };
 
-/** The access log, newest first, a page at a time, with why it failed its checks and a way to repair it. */
-const AccessLog = () => {
-  const log = useInfiniteQuery({
+/** The access log, newest first, a page at a time; every caller shares one query. */
+const useAccessLog = () =>
+  useInfiniteQuery({
     queryKey: ['access'],
     queryFn: ({ pageParam }) => getAccessLog(pageParam),
     initialPageParam: 0,
@@ -35,6 +36,26 @@ const AccessLog = () => {
       return oldest > 1 ? oldest : undefined;
     },
   });
+
+/** What an admin sees: the grants, which stored ones need a log that is signed, then the log. */
+const AdminAccess = () => {
+  const signed = useAccessLog().data?.pages[0].signed;
+  return (
+    <>
+      <GrantsSection signed={signed} />
+      <section aria-labelledby="access-log-heading" className="flex flex-col gap-4">
+        <h2 id="access-log-heading" className="text-xl font-medium">
+          Access log
+        </h2>
+        <AccessLog />
+      </section>
+    </>
+  );
+};
+
+/** The access log, newest first, a page at a time, with why it failed its checks and a way to repair it. */
+const AccessLog = () => {
+  const log = useAccessLog();
 
   if (log.error instanceof Error) {
     return <Alert color="failure">Could not read the access log: {log.error.message}</Alert>;
@@ -48,14 +69,14 @@ const AccessLog = () => {
   return (
     <>
       <p className="max-w-3xl text-sm text-gray-600 dark:text-gray-400">
-        Every change to who can use realm, newest first: API keys created and revoked, and the access settings of each
-        config loaded. API keys are whatever this log says. A server ignores an entry that fails its signature or its
-        place in the log, and every entry after it.
+        Every change to who can use realm, newest first: API keys created and revoked, grants added and removed, and the
+        access settings of each config loaded. API keys and stored grants are whatever this log says. A server ignores
+        an entry that fails its signature or its place in the log, and every entry after it.
       </p>
       {!first.signed && (
         <p className="max-w-3xl rounded-lg border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-800 dark:border-yellow-800 dark:bg-gray-800 dark:text-yellow-300">
-          This server does not sign the access log, so anyone who can write realm&apos;s storage can add an API key. Set{' '}
-          <code>auth.signingKey</code> in its config.
+          This server does not sign the access log, so anyone who can write realm&apos;s storage can add an API key, and
+          it keeps no stored grants. Set <code>auth.signingKey</code> in its config.
         </p>
       )}
       {first.problem && <ProblemAlert problem={first.problem} />}
@@ -106,14 +127,14 @@ const ProblemAlert = ({ problem }: { problem: AccessLogProblem }) => (
       <p>{problem.message}.</p>
       {problem.reason === 'rollback' ? (
         <p>
-          This server keeps the newer log it read, and refuses changes to API keys, until it restarts. Once storage
-          holds the log as it should be, restart every server.
+          This server keeps the newer log it read, and refuses changes to API keys and grants, until it restarts. Once
+          storage holds the log as it should be, restart every server.
         </p>
       ) : (
         <>
           <p>
             Until an admin repairs it, this server ignores entry {problem.seq} and every entry after it, and refuses
-            changes to API keys.
+            changes to API keys and grants.
           </p>
           <RepairButton problem={problem} />
         </>
@@ -150,8 +171,9 @@ const RepairButton = ({ problem }: { problem: AccessLogProblem }) => {
           <div className="flex flex-col gap-3 text-sm">
             <p>
               Repairing writes a signed checkpoint of what the entries before entry {problem.seq} say, and discards
-              entry {problem.seq} and every entry after it, which this server already ignores: keys they created stay
-              unusable, and keys they revoked can be used again. Revoke those again after the repair.
+              entry {problem.seq} and every entry after it, which this server already ignores: keys they created and
+              grants they added stay unusable, and keys they revoked can be used again, as can grants they removed.
+              Revoke and remove those again after the repair.
             </p>
             {problem.reason === 'signature' && (
               <p>

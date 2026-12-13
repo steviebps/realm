@@ -48,8 +48,8 @@ organization, or **group** (an OIDC provider's `groupsClaim`, or GitHub
 teams, as `<provider>:<group>`), each on every chamber or
 only beneath a grant's `paths` (per-path roles; admins are realm-wide),
 in the config or, with a signing key, as **stored grants** that admins add
-and remove at `/v1/grants` (editor or viewer only; they add to the
-config's).
+and remove at `/v1/grants` and on the UI's Access page (editor or viewer
+only; they add to the config's).
 Every access change (a key created or revoked, a grant stored or removed,
 a config's access settings loaded) is an entry of the **signed access log**
 (`/_realm/access/`), hash-chained and, with `auth.signingKey` (ECDSA

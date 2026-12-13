@@ -110,6 +110,8 @@ const objects: [string, string, ...string[]][] = [
   ['ProviderSettings', 'AccessSettings', 'providers', 'items'],
   ['AccessGrant', 'AccessGrant'],
   ['StoredGrant', 'StoredGrant'],
+  ['ListedGrant', 'ListedGrant'],
+  ['NewGrant', 'NewGrant'],
 ];
 
 for (const [name, component, ...path] of objects) {

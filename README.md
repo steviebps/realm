@@ -1128,8 +1128,8 @@ register with each provider, a `sessionSecret` that every replica shares, and
 organization, or group (an OIDC provider's groups claim, or GitHub teams).
 With a signing key, admins may also store grants of the `editor` and
 `viewer` roles, which add to the config's, with `POST /v1/grants` (and
-remove them with `DELETE /v1/grants/<id>`); `GET /v1/grants` lists them
-with the config's. A user who matches no grant cannot sign in. Refer to
+remove them with `DELETE /v1/grants/<id>`), or on the UI's Access page;
+`GET /v1/grants` lists them with the config's. A user who matches no grant cannot sign in. Refer to
 [docs/design/auth.md](docs/design/auth.md#configuration),
 [Groups](docs/design/auth.md#groups), and
 [Stored grants](docs/design/auth.md#stored-grants).

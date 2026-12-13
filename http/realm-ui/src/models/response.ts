@@ -225,6 +225,33 @@ export type StoredGrant = {
   createdBy: string;
 };
 
+/** A grant an administrator asks realm to store: the role, and whom and where it gives it. */
+export type NewGrant = {
+  role: 'editor' | 'viewer';
+  emails?: string[];
+  domains?: string[];
+  githubOrgs?: string[];
+  groups?: string[];
+  paths?: string[];
+};
+
+/**
+ * A grant that gives roles to signed-in users, as GET /v1/grants lists it: a stored grant, with its id and creation,
+ * or one of the config's, which only the config changes.
+ */
+export type ListedGrant = {
+  source: 'stored' | 'config';
+  id?: string;
+  role: 'admin' | 'editor' | 'viewer';
+  emails?: string[];
+  domains?: string[];
+  githubOrgs?: string[];
+  groups?: string[];
+  paths?: string[];
+  createdAt?: string;
+  createdBy?: string;
+};
+
 /** A config's grants, by role. */
 export type GrantSettings = {
   admins?: AccessGrant[];
