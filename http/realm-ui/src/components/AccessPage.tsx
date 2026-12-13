@@ -152,6 +152,8 @@ const RepairButton = ({ problem }: { problem: AccessLogProblem }) => {
     onSuccess: () => {
       setConfirming(false);
       void queryClient.invalidateQueries({ queryKey: ['access'] });
+      // grants the discarded entries added no longer count
+      void queryClient.invalidateQueries({ queryKey: ['grants'] });
       // the banner reads the problem from who is signed in
       void queryClient.invalidateQueries({ queryKey: ['me'] });
     },

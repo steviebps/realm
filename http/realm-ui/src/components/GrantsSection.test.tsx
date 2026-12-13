@@ -168,3 +168,17 @@ test('a server with no grants to list says so', async () => {
   renderApp('/_realm/access');
   assert.ok(await screen.findByText('No grants yet.'));
 });
+
+test('a repair reads the grants again, since it may discard some', async () => {
+  const server = realm();
+  server.accessLogProblem = { reason: 'signature', seq: 1, message: 'entry 1 is not signed' };
+  server.accessLog = [
+    { seq: 1, time: '2026-01-01T00:00:00Z', actor: 'sam@example.com', kind: 'grantAdded', grant: stored },
+  ];
+  const { user } = renderApp('/_realm/access');
+  await screen.findByRole('table', { name: 'Grants' });
+  const reads = server.sent('GET', '/v1/grants').length;
+  await user.click(await screen.findByRole('button', { name: 'Repair…' }));
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Repair' }));
+  await waitFor(() => assert.ok(server.sent('GET', '/v1/grants').length > reads));
+});

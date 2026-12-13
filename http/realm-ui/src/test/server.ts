@@ -189,12 +189,13 @@ export class FakeRealm {
         return reply(200, [...stored, ...this.configGrants]);
       }
       if (method === 'POST' || method === 'DELETE') {
+        const id = path.slice('/v1/grants/'.length);
+        if ((method === 'POST') !== (path === '/v1/grants')) return failure(405, 'method not allowed');
         const refused =
-          this.refusesChanges() ??
-          (this.signed ? undefined : failure(409, 'stored grants need a signing key (auth.signingKey)'));
+          (this.signed ? undefined : failure(409, 'stored grants need a signing key (auth.signingKey)')) ??
+          this.refusesChanges();
         if (refused) return refused;
-        if (path === '/v1/grants' && method === 'POST') return this.addGrant(call.body as NewGrant);
-        if (method === 'DELETE') return this.removeGrant(path.slice('/v1/grants/'.length));
+        return method === 'POST' ? this.addGrant(call.body as NewGrant) : this.removeGrant(id);
       }
     }
     if (path === '/v1/auth/logout' && method === 'POST') {
