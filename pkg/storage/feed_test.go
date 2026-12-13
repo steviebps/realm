@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -118,30 +119,42 @@ func TestChangeFeedBackoffStartsOverAfterAHeldSession(t *testing.T) {
 }
 
 // TestChangeFeedHealth checks that Health fails while a Watch has not caught
-// up within staleAfter, and recovers once it does.
+// up within staleAfter, and recovers once it does. It runs on synctest's
+// clock: on the host's, a slow machine can delay a check past staleAfter, so
+// that it sees a feed that has just caught up as stale again.
 func TestChangeFeedHealth(t *testing.T) {
-	f := testFeed(t, 10*time.Millisecond, 10*time.Millisecond, 50*time.Millisecond)
-	if err := f.health(); err != nil {
-		t.Fatalf("Health without a Watch = %v", err)
-	}
-	catchUp := make(chan struct{})
-	sess := &fakeSession{step: func(ctx context.Context, _ int, w *feedWatch) error {
-		for {
+	synctest.Test(t, func(t *testing.T) {
+		const stale = 50 * time.Millisecond
+		f := testFeed(t, 10*time.Millisecond, 10*time.Millisecond, stale)
+		if err := f.health(); err != nil {
+			t.Fatalf("Health without a Watch = %v", err)
+		}
+		catchUp := make(chan struct{})
+		sess := &fakeSession{step: func(ctx context.Context, _ int, w *feedWatch) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-catchUp:
-				w.caughtUp()
 			}
+			w.caughtUp()
+			<-ctx.Done()
+			return ctx.Err()
+		}}
+		_ = f.watch(context.Background(), sess.start)
+		time.Sleep(stale - time.Millisecond)
+		if err := f.health(); err != nil {
+			t.Fatalf("Health of a Watch started %v ago = %v", stale-time.Millisecond, err)
 		}
-	}}
-	_ = f.watch(context.Background(), sess.start)
-	if err := f.health(); err != nil {
-		t.Fatalf("Health of a new Watch = %v", err)
-	}
-	eventually(t, 2*time.Second, "Health failing for a feed that does not catch up", func() bool { return f.health() != nil })
-	catchUp <- struct{}{}
-	eventually(t, 2*time.Second, "Health recovering once the feed catches up", func() bool { return f.health() == nil })
+		time.Sleep(2 * time.Millisecond)
+		if f.health() == nil {
+			t.Fatalf("Health passes for a Watch that has not caught up in %v", stale+time.Millisecond)
+		}
+		close(catchUp)
+		synctest.Wait() // until the session has caught up
+		if err := f.health(); err != nil {
+			t.Fatalf("Health of a Watch that has just caught up = %v", err)
+		}
+	})
 }
 
 // TestChangeFeedClose checks that close stops every Watch, waits for them,
