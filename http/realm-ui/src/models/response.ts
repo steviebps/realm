@@ -2,7 +2,7 @@
 // (sdk/typescript/src/types.ts), so the two cannot drift; only the shapes the
 // UI alone reads are declared here, and response.test.ts holds each to its
 // schema in sdk/schema/openapi.json. Type-only, so nothing of the SDK reaches the
-// bundle, and node:test can still strip these imports.
+// bundle.
 export type {
   Clause,
   Flag,

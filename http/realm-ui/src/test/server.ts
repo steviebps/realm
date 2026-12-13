@@ -1,0 +1,285 @@
+// A fake realm server for component tests: it answers the requests the UI
+// sends (see api.ts) from chambers, history, keys, and a catalog held in
+// memory, as realm's API does (sdk/schema/openapi.json), and records each
+// request. A test seeds what it needs, and answers a request differently
+// with on().
+import { vi } from 'vitest';
+import type {
+  ApiKey,
+  Catalog,
+  CreatedKey,
+  Flag,
+  Layer,
+  Lineage,
+  Me,
+  NewKey,
+  Principal,
+  Revision,
+  WireChamber,
+} from '../models/response.ts';
+
+/** A request the UI sent. */
+export type Call = {
+  method: string;
+  /** The URL as sent. */
+  url: string;
+  /** The URL's path, decoded segment by segment, as realm reads it. */
+  path: string;
+  query: URLSearchParams;
+  headers: Record<string, string>;
+  /** The JSON body, parsed. */
+  body?: unknown;
+};
+
+/** Answers a request in place of the fake, or returns undefined to leave it to the fake. */
+export type Handler = (call: Call) => Response | undefined;
+
+/** A response in realm's envelope. */
+export const reply = (status: number, data?: unknown, headers: Record<string, string> = {}) =>
+  data === undefined
+    ? new Response(null, { status, headers })
+    : new Response(JSON.stringify({ data }), { status, headers: { 'Content-Type': 'application/json', ...headers } });
+
+/** A failure, with the message realm sends. */
+export const failure = (status: number, message: string) =>
+  new Response(JSON.stringify({ errors: [message] }), { status, headers: { 'Content-Type': 'application/json' } });
+
+/** Who calls a server without sign-in: anyone may do anything. */
+export const anonymous: Me = { authEnabled: false, user: null, canEdit: true, isAdmin: true, providers: [] };
+
+/** A signed-in user, with role on every chamber and the higher roles of paths. */
+export const signedIn = (user: Partial<Principal> & Pick<Principal, 'role'>): Me => ({
+  authEnabled: true,
+  user: { kind: 'user', id: 'sam@example.com', name: 'Sam', provider: 'example', ...user },
+  canEdit: user.role === 'editor' || user.role === 'admin',
+  isAdmin: user.role === 'admin',
+  providers: [{ name: 'example', displayName: 'Example', type: 'oidc' }],
+});
+
+const ensureSlash = (p: string) => (p.endsWith('/') ? p : p + '/');
+
+/** The chambers a path's lineage consults: the path, then each ancestor up to the root, nearest first. */
+const lineagePaths = (path: string) => {
+  const paths = [path];
+  for (let p = path; p !== '/';) {
+    p = p.slice(0, p.lastIndexOf('/', p.length - 2) + 1);
+    paths.push(p);
+  }
+  return paths;
+};
+
+export class FakeRealm {
+  /** The chambers stored, by canonical path (with a trailing slash). */
+  readonly chambers = new Map<string, WireChamber>();
+  /** Each path's revisions, oldest first. */
+  readonly history = new Map<string, Revision[]>();
+  me: Me = anonymous;
+  keys: ApiKey[] = [];
+  catalog: Catalog = {};
+  /** Every request, in the order sent. */
+  readonly calls: Call[] = [];
+
+  private readonly versions = new Map<string, number>();
+  private readonly handlers: Handler[] = [];
+  private revision = 0;
+
+  /** Stores chambers by path, as if someone saved them; each gets a revision. */
+  seed(chambers: Record<string, WireChamber>) {
+    for (const [path, chamber] of Object.entries(chambers)) {
+      this.store(ensureSlash(path), chamber, 'seed@example.com');
+    }
+    return this;
+  }
+
+  /** The ETag the chamber at path is served with now. */
+  etagOf(path: string) {
+    const version = this.versions.get(ensureSlash(path));
+    return version === undefined ? null : `"${version}"`;
+  }
+
+  /** Answers requests with handler before the fake does; the latest handler is asked first. */
+  on(handler: Handler) {
+    this.handlers.unshift(handler);
+    return this;
+  }
+
+  /** The requests sent with method to the route of path (such as /v1/chambers/prod/). */
+  sent(method: string, path: string) {
+    return this.calls.filter((c) => c.method === method && c.path === path);
+  }
+
+  /** Serves this fake as the page's fetch until the test ends. */
+  install() {
+    vi.stubGlobal('fetch', this.fetch);
+    return this;
+  }
+
+  // a request it cannot read rejects, as a browser's fetch does, rather than throwing
+  readonly fetch = (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+    try {
+      return Promise.resolve(this.respond(input, init));
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
+
+  private respond(input: string | URL | Request, init: RequestInit): Response {
+    const href = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const url = new URL(href, 'http://realm.test');
+    const call: Call = {
+      method: init.method ?? 'GET',
+      url: href,
+      path: url.pathname.split('/').map(decodeURIComponent).join('/'),
+      query: url.searchParams,
+      headers: Object.fromEntries(new Headers(init.headers).entries()),
+      body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
+    };
+    this.calls.push(call);
+    for (const handler of this.handlers) {
+      const answer = handler(call);
+      if (answer) return answer;
+    }
+    return this.answer(call);
+  }
+
+  private answer(call: Call): Response {
+    const { method, path } = call;
+    const route = (prefix: string) => (path.startsWith(prefix) ? ensureSlash(path.slice(prefix.length - 1)) : null);
+    const chamber = route('/v1/chambers/');
+    if (chamber !== null) {
+      return method === 'POST' ? this.write(chamber, call) : this.read(chamber, call.query);
+    }
+    const history = route('/v1/history/');
+    if (history !== null && method === 'GET') {
+      return this.readHistory(history, call.query);
+    }
+    if (path === '/v1/auth/me' && method === 'GET') return reply(200, this.me);
+    if (path === '/v1/auth/logout' && method === 'POST') {
+      this.me = { ...this.me, user: null };
+      return reply(204);
+    }
+    if (path === '/v1/catalog' && method === 'GET') return reply(200, this.catalog);
+    if (path === '/v1/keys' && method === 'GET') return reply(200, this.keys);
+    if (path === '/v1/keys' && method === 'POST') return this.createKey(call.body as NewKey);
+    if (path.startsWith('/v1/keys/') && method === 'DELETE') {
+      const id = path.slice('/v1/keys/'.length);
+      if (!this.keys.some((k) => k.id === id)) return failure(404, `no key ${id}`);
+      this.keys = this.keys.filter((k) => k.id !== id);
+      return reply(204);
+    }
+    return failure(404, `the fake realm does not serve ${method} ${path}`);
+  }
+
+  private read(path: string, query: URLSearchParams): Response {
+    if (query.get('list') === 'true') {
+      const names = new Set<string>();
+      for (const stored of this.chambers.keys()) {
+        if (stored === path) names.add('.');
+        else if (stored.startsWith(path)) names.add(stored.slice(path.length).split('/')[0] + '/');
+      }
+      return names.size === 0 ? failure(404, 'not found') : reply(200, [...names].sort());
+    }
+    const own = this.chambers.get(path);
+    if (own === undefined) return failure(404, 'not found');
+    const etag = { ETag: this.etagOf(path)! };
+    if (query.get('inherit') === 'false') return reply(200, own, etag);
+    if (query.get('inherit') === 'layers') return reply(200, this.lineage(path), etag);
+    return failure(400, 'the fake realm serves chambers with inherit=false or inherit=layers only');
+  }
+
+  /** The lineage of path, resolved as Lineage.Resolve does (pkg/storage/lineage.go). */
+  private lineage(path: string): Lineage {
+    const layers: Layer[] = lineagePaths(path).map((p) => {
+      const chamber = this.chambers.get(p);
+      if (!chamber) return { path: p, status: 'missing' };
+      // as stored: a flag written as null is served as null, and hides its parents' definitions
+      const rules = chamber.rules as Layer['rules'];
+      return Object.keys(rules ?? {}).length > 0 ? { path: p, status: 'ok', rules } : { path: p, status: 'ok' };
+    });
+    // a flag an ancestor seals comes from the farthest ancestor that seals it
+    const sealedAt = new Map<string, number>();
+    layers.forEach((layer, i) => {
+      if (i === 0) return;
+      for (const [key, flag] of Object.entries(layer.rules ?? {}))
+        if ((flag as Flag | null)?.sealed) sealedAt.set(key, i);
+    });
+    const sources: Record<string, string> = {};
+    const hidden: Record<string, string[]> = {};
+    layers.forEach((layer, i) => {
+      for (const key of Object.keys(layer.rules ?? {})) {
+        const s = sealedAt.get(key);
+        if (s !== undefined && i < s) (hidden[key] ??= []).push(layer.path);
+        else if (!(key in sources)) sources[key] = layer.path;
+      }
+    });
+    const sealedBy = Object.fromEntries([...sealedAt].map(([key, i]) => [key, layers[i].path]));
+    return {
+      inheritable: true,
+      layers,
+      sources,
+      ...(sealedAt.size > 0 ? { sealedBy } : {}),
+      ...(Object.keys(hidden).length > 0 ? { hidden } : {}),
+    };
+  }
+
+  private write(path: string, call: Call): Response {
+    const current = this.etagOf(path);
+    const ifMatch = call.headers['if-match'];
+    const ifNoneMatch = call.headers['if-none-match'];
+    if ((ifNoneMatch === '*' && current !== null) || (ifMatch !== undefined && ifMatch !== current)) {
+      return failure(412, 'precondition failed');
+    }
+    const actor = call.headers['x-realm-actor'] || this.me.user?.id || 'anonymous';
+    this.store(path, call.body as WireChamber, actor);
+    return reply(201, undefined, { ETag: this.etagOf(path)! });
+  }
+
+  private store(path: string, chamber: WireChamber, actor: string) {
+    const revision = ++this.revision;
+    this.chambers.set(path, structuredClone(chamber));
+    this.versions.set(path, revision);
+    const revisions = this.history.get(path) ?? [];
+    revisions.push({
+      revision,
+      time: new Date(Date.UTC(2026, 0, 1, 0, revision)).toISOString(),
+      actor,
+      operation: 'put',
+      etag: `"${revision}"`,
+      chamber: structuredClone(chamber) as Revision['chamber'],
+    });
+    this.history.set(path, revisions);
+  }
+
+  private readHistory(path: string, query: URLSearchParams): Response {
+    const revisions = this.history.get(path) ?? [];
+    const wanted = query.get('revision');
+    if (wanted !== null) {
+      const rev = revisions.find((r) => r.revision === Number(wanted));
+      return rev ? reply(200, rev) : failure(404, `no revision ${wanted}`);
+    }
+    // newest first, without their chambers
+    return reply(
+      200,
+      [...revisions].reverse().map((rev) => {
+        const listed = { ...rev };
+        delete listed.chamber;
+        return listed;
+      })
+    );
+  }
+
+  private createKey(key: NewKey): Response {
+    const created: ApiKey = {
+      id: `k${this.keys.length + 1}`,
+      name: key.name,
+      access: key.access,
+      path: ensureSlash(key.path || '/'),
+      ...(key.catalog ? { catalog: true } : {}),
+      ...(key.delegate ? { delegate: true } : {}),
+      createdAt: '2026-01-01T00:00:00Z',
+      createdBy: this.me.user?.id ?? 'anonymous',
+    };
+    this.keys = [...this.keys, created];
+    return reply(201, { key: created, token: `realm_${created.id}_secret` } satisfies CreatedKey);
+  }
+}

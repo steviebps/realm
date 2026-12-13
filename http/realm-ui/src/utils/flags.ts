@@ -1,4 +1,3 @@
-// Type imports only, so node:test can run this file with Node's type stripping.
 import type { Chamber, Flag, FlagType, FlagValue, TargetingRule, WireChamber } from '../models/response';
 
 /** The initial value for a new flag or rule of the given type. */

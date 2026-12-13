@@ -1,6 +1,6 @@
 /// <reference types="node" />
-// Run with `npm test` (Node strips the types; Node 22.18 or later).
-import { test } from 'node:test';
+// The Node types are for the tests only; the app itself runs in the browser.
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Flag, Lineage, FlagType, Schema } from '../models/response.ts';
@@ -44,7 +44,7 @@ const lineage = (rules: Record<string, Record<string, Flag>>): Lineage => ({
   sources: {},
 });
 
-void test('parentBounds lists the parents that constrain a flag, farthest first', () => {
+test('parentBounds lists the parents that constrain a flag, farthest first', () => {
   const lin = lineage({
     '/t/a/': { hold: { type: 'number', value: 1, constraints: { maximum: 2 } } },
     '/t/': { hold: { type: 'number', value: 1, constraints: { maximum: 48 } } },
@@ -63,7 +63,7 @@ void test('parentBounds lists the parents that constrain a flag, farthest first'
   assert.deepEqual(parentBounds(null, 'hold', 'number'), []);
 });
 
-void test('constraintProblems names each value a bound refuses, and the parent that sets it', () => {
+test('constraintProblems names each value a bound refuses, and the parent that sets it', () => {
   const flag: Flag = { type: 'number', value: 60, targeting: [{ value: 24 }, { value: 96 }] };
   assert.deepEqual(constraintProblems(flag, [{ path: '/', schema: { maximum: 72 } }, { schema: { maximum: 48 } }]), [
     'Default: 60 is greater than the maximum, 48.',
@@ -76,7 +76,7 @@ void test('constraintProblems names each value a bound refuses, and the parent t
   );
 });
 
-void test('inputs are bounded by every schema at once', () => {
+test('inputs are bounded by every schema at once', () => {
   assert.deepEqual(
     numberRange([
       { minimum: 1, maximum: 72 },
@@ -91,7 +91,7 @@ void test('inputs are bounded by every schema at once', () => {
   assert.equal(allowedValues([{ maxLength: 5 }]), undefined);
 });
 
-void test('describeConstraints summarizes a schema in plain language', () => {
+test('describeConstraints summarizes a schema in plain language', () => {
   assert.equal(
     describeConstraints({ minimum: 1, maximum: 72, multipleOf: 1 }, 'number'),
     'from 1 to 72, whole numbers'

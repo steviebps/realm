@@ -1,5 +1,3 @@
-// Type imports only: the node:test suite runs this file with Node's type
-// stripping, which cannot resolve extensionless value imports.
 import type { Flag, LayerStatus, Lineage, WireChamber } from '../models/response';
 
 /** One chamber's definition of a flag. */

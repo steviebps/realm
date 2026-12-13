@@ -1,13 +1,13 @@
 /// <reference types="node" />
-// Run with `npm test` (Node strips the types; Node 22.18 or later).
-import { test } from 'node:test';
+// The Node types are for the tests only; the app itself runs in the browser.
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import type { Chamber } from '../models/response.ts';
 import { diffChambers } from './describe.ts';
 
 const chamber = (rules: Chamber['rules']): Chamber => ({ rules });
 
-void test('diffChambers shows a change of type', () => {
+test('diffChambers shows a change of type', () => {
   const [change] = diffChambers(
     chamber({ limit: { type: 'number', value: 1 } }),
     chamber({ limit: { type: 'string', value: 1 } as never }),
@@ -20,7 +20,7 @@ void test('diffChambers shows a change of type', () => {
   ]);
 });
 
-void test('diffChambers adds and removes flags named like Object.prototype members', () => {
+test('diffChambers adds and removes flags named like Object.prototype members', () => {
   const flag = { type: 'boolean', value: true } as const;
   for (const name of ['constructor', 'toString', 'valueOf']) {
     const [added] = diffChambers(chamber({}), chamber({ [name]: flag }), {});
@@ -31,7 +31,7 @@ void test('diffChambers adds and removes flags named like Object.prototype membe
   }
 });
 
-void test('diffChambers shows a change of a rule id or description', () => {
+test('diffChambers shows a change of a rule id or description', () => {
   const before = chamber({ on: { type: 'boolean', value: false, targeting: [{ id: 'a', value: true }] } });
   const renamed = chamber({ on: { type: 'boolean', value: false, targeting: [{ id: 'b', value: true }] } });
   const described = chamber({
@@ -46,7 +46,7 @@ void test('diffChambers shows a change of a rule id or description', () => {
   assert.equal(byDescription?.lines[1]?.text, 'Rule 1 (a): If everyone → serve true — beta users');
 });
 
-void test('diffChambers lists added, removed, and unchanged flags', () => {
+test('diffChambers lists added, removed, and unchanged flags', () => {
   const changes = diffChambers(
     chamber({ gone: { type: 'boolean', value: true }, kept: { type: 'boolean', value: true } }),
     chamber({ kept: { type: 'boolean', value: true }, fresh: { type: 'number', value: 2 } }),
@@ -61,7 +61,7 @@ void test('diffChambers lists added, removed, and unchanged flags', () => {
   );
 });
 
-void test('diffChambers lists the flags written as null that saving removes, and what is served instead', () => {
+test('diffChambers lists the flags written as null that saving removes, and what is served instead', () => {
   const changes = diffChambers(
     chamber({ kept: { type: 'boolean', value: true } }),
     chamber({ kept: { type: 'boolean', value: false }, again: { type: 'number', value: 1 } }),

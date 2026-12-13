@@ -24,7 +24,7 @@ ui: ## Build the React UI (produces $(UI_DIR)/dist)
 	cd $(UI_DIR) && npm ci && npm run build
 
 .PHONY: ui-test
-ui-test: ## Lint and test the React UI (tests need Node 22.18 or later)
+ui-test: ## Lint and test the React UI
 	cd $(UI_DIR) && npm ci && npm run lint && npm test
 
 .PHONY: build-ui

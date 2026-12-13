@@ -1,6 +1,6 @@
 /// <reference types="node" />
-// Run with `npm test` (Node strips the types; Node 22.18 or later).
-import { test } from 'node:test';
+// The Node types are for the tests only; the app itself runs in the browser.
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import type { LoadedChamber } from '../api.ts';
 import type { Chamber, Flag } from '../models/response.ts';
@@ -40,7 +40,7 @@ const io = (current: { value: LoadedChamber }, saved: Chamber[] = []): SessionIO
 
 const on = (value: boolean): Flag => ({ type: 'boolean', value });
 
-void test('confirm saves against the ETag loaded', async () => {
+test('confirm saves against the ETag loaded', async () => {
   const current = { value: loaded({ a: on(false) }, '"1"') };
   const saved: Chamber[] = [];
   const p = propose(current.value, 'Update a', changes.put('a', on(true)));
@@ -48,7 +48,7 @@ void test('confirm saves against the ETag loaded', async () => {
   assert.deepEqual(saved, [{ rules: { a: on(true) } }]);
 });
 
-void test('a conflict re-applies the change to the latest chamber and names flags it overwrites', async () => {
+test('a conflict re-applies the change to the latest chamber and names flags it overwrites', async () => {
   const base = loaded({ a: on(false), b: on(false) }, '"1"');
   const current = { value: loaded({ a: on(false), b: on(true), c: on(true) }, '"2"') };
   // the change rewrites b, which someone else changed too, and adds d
@@ -67,7 +67,7 @@ void test('a conflict re-applies the change to the latest chamber and names flag
   assert.deepEqual(await confirm(result.proposal, io(current)), { saved: true });
 });
 
-void test('restoring a revision names the flags someone else added or deleted since', async () => {
+test('restoring a revision names the flags someone else added or deleted since', async () => {
   const base = loaded({ a: on(false), x: on(true) }, '"1"');
   // they added c and deleted x; restoring discards both
   const current = { value: loaded({ a: on(false), c: on(true) }, '"2"') };
@@ -78,7 +78,7 @@ void test('restoring a revision names the flags someone else added or deleted si
   assert.deepEqual(result.proposal.overwrites, ['c', 'x']);
 });
 
-void test('a rebased change that builds on their change to the same flag overwrites nothing', async () => {
+test('a rebased change that builds on their change to the same flag overwrites nothing', async () => {
   const ruled = (value: boolean): Flag => ({ type: 'boolean', value, targeting: [{ value: true }] });
   const base = loaded({ a: ruled(false) }, '"1"');
   // they changed a's default; pausing a's targeting keeps it
@@ -90,21 +90,21 @@ void test('a rebased change that builds on their change to the same flag overwri
   assert.equal(result.proposal.overwrites, undefined);
 });
 
-void test('deleting a flag someone else changed overwrites their change', async () => {
+test('deleting a flag someone else changed overwrites their change', async () => {
   const base = loaded({ a: on(false) }, '"1"');
   const current = { value: loaded({ a: on(true) }, '"2"') };
   const result = await confirm(propose(base, 'Delete a', changes.remove('a')), io(current));
   assert.deepEqual(!result.saved && result.proposal.overwrites, ['a']);
 });
 
-void test('a rebased change that touches only flags nobody else changed overwrites nothing', async () => {
+test('a rebased change that touches only flags nobody else changed overwrites nothing', async () => {
   const base = loaded({ a: on(false) }, '"1"');
   const current = { value: loaded({ a: on(false), z: on(true) }, '"2"') };
   const result = await confirm(propose(base, 'Update a', changes.put('a', on(true))), io(current));
   assert.equal(!result.saved && result.proposal.overwrites, undefined);
 });
 
-void test('a failed reload after a conflict keeps the old base', async () => {
+test('a failed reload after a conflict keeps the old base', async () => {
   const base = loaded({ a: on(false) }, '"1"');
   const current = { value: loaded({ a: on(true) }, '"2"') };
   const failing: SessionIO = { ...io(current), load: () => Promise.reject(new Error('offline')) };
@@ -117,14 +117,14 @@ void test('a failed reload after a conflict keeps the old base', async () => {
   assert.equal(result.proposal.rebased, undefined);
 });
 
-void test('another failure is reported without reloading', async () => {
+test('another failure is reported without reloading', async () => {
   const base = loaded({}, '"1"');
   const broken: SessionIO = { ...io({ value: base }), save: () => Promise.reject(new Error('refused')) };
   const result = await confirm(propose(base, 'Add a', changes.put('a', on(true))), broken);
   assert.deepEqual(!result.saved && [result.proposal.error, result.reloaded], ['refused', undefined]);
 });
 
-void test('changedFlags names flags added, removed, or changed', () => {
+test('changedFlags names flags added, removed, or changed', () => {
   assert.deepEqual(
     changedFlags(
       { rules: { a: on(true), b: on(true), c: on(true) } },
@@ -137,7 +137,7 @@ void test('changedFlags names flags added, removed, or changed', () => {
 
 const prov = (p: Partial<Provenance>): Provenance => ({ own: {}, inherited: {}, sealedBy: {}, ...p }) as Provenance;
 
-void test('checkAdd refuses empty, existing, and sealed names', () => {
+test('checkAdd refuses empty, existing, and sealed names', () => {
   const own: Chamber = { rules: { here: on(true) } };
   const inherited = { name: 'up', flag: on(false), source: '/', overrides: [], hidden: [] };
   const p = prov({ sealedBy: { locked: '/' }, inherited: { up: inherited } });
@@ -155,7 +155,7 @@ void test('checkAdd refuses empty, existing, and sealed names', () => {
   assert.equal(checkAdd(own, p, 'up').allowed, true);
 });
 
-void test('flags named like Object.prototype members are looked up as the chamber holds them', () => {
+test('flags named like Object.prototype members are looked up as the chamber holds them', () => {
   const empty: Chamber = { rules: {} };
   for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
     assert.deepEqual(checkAdd(empty, prov({}), name), {
@@ -173,7 +173,7 @@ void test('flags named like Object.prototype members are looked up as the chambe
   }
 });
 
-void test('overrideSeed keeps type, value, and targeting, and leaves the rest with the parent', () => {
+test('overrideSeed keeps type, value, and targeting, and leaves the rest with the parent', () => {
   const parent: Flag = {
     type: 'number',
     value: 24,
@@ -187,7 +187,7 @@ void test('overrideSeed keeps type, value, and targeting, and leaves the rest wi
   assert.deepEqual(overrideSeed(parent), { type: 'number', value: 24, targeting: [{ value: 48 }] });
 });
 
-void test('rowActions hides edits for a sealed definition and offers pause only with rules', () => {
+test('rowActions hides edits for a sealed definition and offers pause only with rules', () => {
   const own: Chamber = {
     rules: { plain: on(true), ruled: { type: 'boolean', value: false, targeting: [{ value: true }] } },
   };
@@ -206,6 +206,6 @@ void test('rowActions hides edits for a sealed definition and offers pause only 
   });
 });
 
-void test('pausing a flag removed meanwhile changes nothing', () => {
+test('pausing a flag removed meanwhile changes nothing', () => {
   assert.deepEqual(changes.pause('gone', true)({ rules: { a: on(true) } }), { rules: { a: on(true) } });
 });

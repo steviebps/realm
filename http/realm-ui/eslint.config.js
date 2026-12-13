@@ -28,5 +28,12 @@ export default defineConfig(
     rules: {
       '@typescript-eslint/no-non-null-assertion': 'off',
     },
+  },
+  {
+    // Tests and their helpers are never hot-reloaded.
+    files: ['src/**/*.test.tsx', 'src/test/**'],
+    rules: {
+      'react-refresh/only-export-components': 'off',
+    },
   }
 );

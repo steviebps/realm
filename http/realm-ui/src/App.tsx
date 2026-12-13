@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, Badge, Button, Label, Spinner, TextInput, ThemeProvider } from 'flowbite-react';
 import { HiBookOpen, HiKey, HiLogout } from 'react-icons/hi';
-import { QueryClient, QueryClientProvider, useMutation, useQuery } from '@tanstack/react-query';
+import { type QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BrowserRouter as Router, Routes, Route, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeInit } from '../.flowbite-react/init';
 import { trimPrefix, trimSuffix } from './utils/strings';
@@ -25,21 +25,13 @@ import { KeysDrawer } from './components/KeysDrawer';
 import { RealmMark } from './components/RealmMark';
 import { PathLink } from './components/FlagTable';
 import { realmTheme } from './theme';
+import { newQueryClient } from './queryClient';
 import { canEditAt, describeRoles, editorPathsBeneath, roleAt } from './utils/access';
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchOnWindowFocus: 'always',
-      refetchOnMount: 'always',
-      refetchOnReconnect: 'always',
-      retry: false,
-      staleTime: Infinity,
-    },
-  },
-});
+const appQueryClient = newQueryClient();
 
-export const App = () => {
+/** The whole UI. A test gives it a query client of its own (see newQueryClient). */
+export const App = ({ queryClient = appQueryClient }: { queryClient?: QueryClient }) => {
   return (
     <ThemeProvider theme={realmTheme}>
       <ThemeInit />
@@ -63,6 +55,7 @@ export const App = () => {
 
 /** Shows the sign-in screen when the server requires it, otherwise provides the session. */
 const AuthGate = ({ children }: { children: React.ReactNode }) => {
+  const queryClient = useQueryClient();
   const { data: me, error } = useQuery({ queryKey: ['me'], queryFn: getMe });
 
   // Any request refused for lack of a session re-checks who is signed in,
@@ -71,7 +64,7 @@ const AuthGate = ({ children }: { children: React.ReactNode }) => {
     const recheck = () => void queryClient.invalidateQueries({ queryKey: ['me'] });
     window.addEventListener(UNAUTHORIZED_EVENT, recheck);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, recheck);
-  }, []);
+  }, [queryClient]);
 
   if (error instanceof Error) {
     return <Alert color="failure">Could not reach the realm server: {error.message}</Alert>;
@@ -87,6 +80,7 @@ const AuthGate = ({ children }: { children: React.ReactNode }) => {
 
 /** The signed-in user, with sign-out and (for admins) API key management. */
 const UserMenu = ({ path }: { path: string }) => {
+  const queryClient = useQueryClient();
   const me = useSession();
   const [keysOpen, setKeysOpen] = useState(false);
   if (!me.user) return null;
@@ -151,6 +145,7 @@ const ActorField = () => {
 };
 
 const Content = () => {
+  const queryClient = useQueryClient();
   const me = useSession();
   const [chamberName, setChamberName] = useState('');
   const location = useLocation();

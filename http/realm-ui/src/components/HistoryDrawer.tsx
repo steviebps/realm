@@ -29,7 +29,15 @@ export const HistoryDrawer = ({ path, open, onClose, onRestore, error: restoreEr
   });
 
   return (
-    <Drawer open={open} onClose={onClose} position="right" className="w-full max-w-md">
+    // Closed, Flowbite's drawer is only moved off-screen: inert keeps the keyboard and screen readers out of it.
+    <Drawer
+      open={open}
+      onClose={onClose}
+      position="right"
+      className="w-full max-w-md"
+      aria-label="Change history"
+      inert={!open}
+    >
       <DrawerHeader title="Change history" titleIcon={HiClock} />
       <DrawerItems>
         {isLoading && <Spinner />}

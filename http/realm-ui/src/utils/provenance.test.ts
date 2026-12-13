@@ -1,7 +1,6 @@
 /// <reference types="node" />
-// The Node types are for node:test only; the app itself runs in the browser.
-// Run with `npm test` (Node strips the types; Node 22.18 or later).
-import { test } from 'node:test';
+// The Node types are for the tests only; the app itself runs in the browser.
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import type { Lineage } from '../models/response.ts';
 import { ancestorsOf, nullFlagsIn, provenance } from './provenance.ts';
@@ -40,13 +39,13 @@ const canary: Lineage = {
   },
 };
 
-void test('ancestorsOf lists every ancestor, nearest first', () => {
+test('ancestorsOf lists every ancestor, nearest first', () => {
   assert.deepEqual(ancestorsOf('/a/b/c/'), ['/a/b/', '/a/', '/']);
   assert.deepEqual(ancestorsOf('/a/'), ['/']);
   assert.deepEqual(ancestorsOf('/'), []);
 });
 
-void test('attributes each flag to the chamber that serves it', () => {
+test('attributes each flag to the chamber that serves it', () => {
   const p = provenance(canary);
   assert.deepEqual(Object.keys(p.own), ['checkout.newFlow']);
   assert.deepEqual(
@@ -60,7 +59,7 @@ void test('attributes each flag to the chamber that serves it', () => {
   assert.deepEqual(p.inherited?.['region.failover'].overrides, []);
 });
 
-void test('stacks every ancestor, the root last', () => {
+test('stacks every ancestor, the root last', () => {
   const [usEast, prod, root] = provenance(canary).stack;
   assert.equal(usEast.kind, 'layer');
   if (usEast.kind !== 'layer' || prod.kind !== 'layer' || root.kind !== 'layer') {
@@ -90,7 +89,7 @@ void test('stacks every ancestor, the root last', () => {
   assert.deepEqual(root.overridden, [{ name: 'checkout.newFlow', by: '/prod/us-east/canary/' }]);
 });
 
-void test('a missing parent is a layer with nothing in it', () => {
+test('a missing parent is a layer with nothing in it', () => {
   const p = provenance({
     inheritable: true,
     layers: [
@@ -112,7 +111,7 @@ void test('a missing parent is a layer with nothing in it', () => {
   assert.ok(staging.kind === 'layer' && staging.status === 'missing' && staging.defined === 0);
 });
 
-void test('a broken view attributes nothing', () => {
+test('a broken view attributes nothing', () => {
   const p = provenance({
     ...canary,
     layers: [
@@ -133,7 +132,7 @@ void test('a broken view attributes nothing', () => {
   assert.ok(usEast.kind === 'layer' && usEast.defined === 2);
 });
 
-void test('an empty chamber is not broken', () => {
+test('an empty chamber is not broken', () => {
   const p = provenance({
     inheritable: true,
     layers: [
@@ -147,7 +146,7 @@ void test('an empty chamber is not broken', () => {
   assert.deepEqual(p.own, {});
 });
 
-void test('without inheritance every ancestor is not inherited', () => {
+test('without inheritance every ancestor is not inherited', () => {
   const p = provenance({
     inheritable: false,
     layers: [canary.layers[0]],
@@ -160,7 +159,7 @@ void test('without inheritance every ancestor is not inherited', () => {
   );
 });
 
-void test('the root has no ancestors', () => {
+test('the root has no ancestors', () => {
   const p = provenance({
     inheritable: true,
     layers: [{ path: '/', status: 'ok', rules: { a: bool(true) } }],
@@ -170,7 +169,7 @@ void test('the root has no ancestors', () => {
   assert.deepEqual(Object.keys(p.own), ['a']);
 });
 
-void test('flag keys never match Object.prototype members', () => {
+test('flag keys never match Object.prototype members', () => {
   const p = provenance({
     inheritable: true,
     layers: [
@@ -192,7 +191,7 @@ void test('flag keys never match Object.prototype members', () => {
   assert.deepEqual(a.overridden, []);
 });
 
-void test('a sealed flag is served from its seal, hiding nearer definitions', () => {
+test('a sealed flag is served from its seal, hiding nearer definitions', () => {
   const sealed = { ...bool(false), sealed: true };
   const p = provenance({
     inheritable: true,
@@ -231,13 +230,13 @@ void test('a sealed flag is served from its seal, hiding nearer definitions', ()
   assert.deepEqual(root.hidden, []);
 });
 
-void test('a server that predates seals seals nothing', () => {
+test('a server that predates seals seals nothing', () => {
   const p = provenance(canary);
   assert.deepEqual(p.sealedBy, {});
   for (const served of Object.values(p.inherited ?? {})) assert.deepEqual(served.hidden, []);
 });
 
-void test('nullFlagsIn says what removing each flag written as null changes', () => {
+test('nullFlagsIn says what removing each flag written as null changes', () => {
   const lineage: Lineage = {
     inheritable: true,
     layers: [
@@ -261,7 +260,7 @@ void test('nullFlagsIn says what removing each flag written as null changes', ()
   ]);
 });
 
-void test('nullFlagsIn does not know what removing one changes without the inherited view', () => {
+test('nullFlagsIn does not know what removing one changes without the inherited view', () => {
   const own = { rules: { beta: null, kept: bool(true) } };
   assert.deepEqual(nullFlagsIn(own, null), [{ name: 'beta', unknown: true }]);
   assert.deepEqual(nullFlagsIn(own, { ...canary, sources: null, error: 'cannot parse /prod/' }), [
