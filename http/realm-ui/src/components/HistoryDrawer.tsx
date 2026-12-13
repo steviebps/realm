@@ -15,6 +15,12 @@ type Props = {
 
 const operationLabel = { put: 'saved', patch: 'patched', delete: 'deleted' } as const;
 
+/**
+ * Marks the user a change names (`onBehalfOf`) as the claim of the delegate key that made it: realm authenticated
+ * only the key.
+ */
+const unverifiedNote = 'named by the key, not verified by realm';
+
 export const HistoryDrawer = ({ path, open, onClose, onRestore, error: restoreError }: Props) => {
   const { data, isLoading, error } = useQuery({
     queryKey: ['history', path],
@@ -41,10 +47,12 @@ export const HistoryDrawer = ({ path, open, onClose, onRestore, error: restoreEr
               className="flex items-center justify-between gap-2 rounded-lg border border-gray-200 p-2 dark:border-gray-700"
             >
               <div className="text-sm">
-                <div className="font-medium">
+                <div className="font-medium break-words">
                   #{rev.revision} {operationLabel[rev.operation] ?? rev.operation} by {rev.actor}
+                  {rev.onBehalfOf && ` for ${rev.onBehalfOf}`}
                   {i === 0 && <span className="ml-1 text-gray-500">(current)</span>}
                 </div>
+                {rev.onBehalfOf && <div className="text-xs text-gray-500 italic">{unverifiedNote}</div>}
                 <time className="text-gray-500" dateTime={rev.time}>
                   {new Date(rev.time).toLocaleString()}
                 </time>

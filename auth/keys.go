@@ -49,7 +49,11 @@ type Key struct {
 	// Catalog lets the key label values in the attribute catalog, whatever
 	// its path (see Principal.CanLabelCatalog). Only read and write keys may
 	// have it.
-	Catalog   bool      `json:"catalog,omitempty"`
+	Catalog bool `json:"catalog,omitempty"`
+	// Delegate lets a write key name, in each change it makes, the user it
+	// makes it for (see Principal.CanNameUser). It is fixed for the key's
+	// life; keys stored before it existed are not delegate keys.
+	Delegate  bool      `json:"delegate,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	CreatedBy string    `json:"createdBy"`
 	// Hash is the SHA-256 of the key's secret. It is never returned by the API.
@@ -58,7 +62,7 @@ type Key struct {
 
 // Principal returns the principal a request authenticated by k acts as.
 func (k *Key) Principal() *Principal {
-	return &Principal{Kind: KindKey, ID: k.ID, Name: k.Name, Access: k.Access, Path: k.Path, Catalog: k.Catalog}
+	return &Principal{Kind: KindKey, ID: k.ID, Name: k.Name, Access: k.Access, Path: k.Path, Catalog: k.Catalog, Delegate: k.Delegate}
 }
 
 // KeyStore creates, lists, revokes, and verifies API keys kept in storage.
@@ -88,6 +92,9 @@ type NewKeyRequest struct {
 	Path   string `json:"path"`
 	// Catalog gives the key the catalog capability (see Key.Catalog).
 	Catalog bool `json:"catalog,omitempty"`
+	// Delegate asks for a delegate key (see Key.Delegate), which must be a
+	// write key: only writes record who they were made for.
+	Delegate bool `json:"delegate,omitempty"`
 }
 
 // validate checks the request and normalizes its path.
@@ -101,6 +108,9 @@ func (r *NewKeyRequest) validate() error {
 	}
 	if r.Catalog && !r.Access.labelsCatalog() {
 		return fmt.Errorf("%s keys are public, so they cannot label the catalog: give a %q or %q key the catalog capability", r.Access, AccessRead, AccessWrite)
+	}
+	if r.Delegate && !r.Access.delegates() {
+		return errors.New("only write keys may be delegate keys")
 	}
 	var err error
 	if r.Path, err = scopePath(r.Path); err != nil {
@@ -132,6 +142,7 @@ func (s *KeyStore) Create(ctx context.Context, req NewKeyRequest, createdBy stri
 		Catalog:   req.Catalog,
 		CreatedAt: time.Now().UTC(),
 		CreatedBy: createdBy,
+		Delegate:  req.Delegate,
 		Hash:      hashSecret(secret),
 	}
 	err = s.update(ctx, func(keys map[string]Key) error {

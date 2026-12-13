@@ -348,6 +348,7 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 
 		p := auth.FromContext(ctx)
 		var read readQuery
+		var user string
 		switch req.Operation {
 		case GetOperation, ListOperation:
 			// every read, streams and subtrees included, needs this; Read
@@ -364,6 +365,11 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 		default:
 			if !p.CanWrite(req.Path) {
 				fail(forbiddenf("not allowed to change %s", req.Path))
+				return
+			}
+			var err error
+			if user, err = actingFor(r, p); err != nil {
+				fail(err)
 				return
 			}
 		}
@@ -398,6 +404,7 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 				Recursive:     recursive,
 				Preconditions: preconditions{IfMatch: r.Header.Get("If-Match"), IfNoneMatch: r.Header.Get("If-None-Match")},
 				Actor:         p.Actor(),
+				OnBehalfOf:    user,
 			})
 			var pf *preconditionError
 			switch {
@@ -467,6 +474,30 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 			fail(errMethodNotAllowed)
 		}
 	})
+}
+
+// actingFor returns the user a chamber write by p, a caller CanWrite let
+// write it, names as the one it is made for (api.OnBehalfOfHeader), as
+// auth.ParseNamedUser accepts it, or "" when it names none. A caller that
+// may not name one is refused first, as its fix is a delegate key; one that
+// may must name one user, once.
+func actingFor(r *http.Request, p *auth.Principal) (string, error) {
+	values := r.Header.Values(api.OnBehalfOfHeader)
+	switch {
+	case len(values) == 0:
+		return "", nil
+	case !p.CanNameUser() && p.Kind == auth.KindKey:
+		return "", forbiddenf("this key may not name the user it acts for; create a delegate key")
+	case !p.CanNameUser():
+		return "", forbiddenf("only delegate keys may name the user they act for")
+	case len(values) > 1:
+		return "", withStatus(http.StatusBadRequest, fmt.Errorf("%s may be sent only once", api.OnBehalfOfHeader))
+	}
+	user, err := auth.ParseNamedUser(values[0])
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", api.OnBehalfOfHeader, err)
+	}
+	return user, nil
 }
 
 // deleteResult is the response body of a recursive delete.

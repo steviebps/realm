@@ -74,7 +74,13 @@ export type Lineage = {
 export type Revision = {
   revision: number;
   time: string;
+  /** Who made the change, as realm authenticated them: a user's email, `key:<name> (<id>)`, or `key:admin`. */
   actor: string;
+  /**
+   * The user a delegate key said it made the change for: the key's claim, which realm does not verify. Omitted when
+   * none was named.
+   */
+  onBehalfOf?: string;
   operation: 'put' | 'patch' | 'delete';
   etag?: string;
   chamber?: Chamber | null;
@@ -110,6 +116,8 @@ export type Principal = {
   path?: string;
   /** Whether a key may label values in the attribute catalog. Omitted when it may not. */
   catalog?: boolean;
+  /** Whether a key may name the user it acts for (a delegate key). Omitted when it may not. */
+  delegate?: boolean;
 };
 
 export type Provider = {
@@ -146,6 +154,8 @@ export type ApiKey = {
   catalog?: boolean;
   createdAt: string;
   createdBy: string;
+  /** Whether the key may name the user it acts for. Omitted when it may not. */
+  delegate?: boolean;
 };
 
 /** A key to create; its access is limited to path, or `/` when it is empty. */
@@ -155,6 +165,8 @@ export type NewKey = {
   path?: string;
   /** Lets the key label values in the attribute catalog; `read` and `write` keys only. */
   catalog?: boolean;
+  /** Creates a delegate key, which may name the user it acts for: write keys only. */
+  delegate?: boolean;
 };
 
 /** A newly created key; the token is shown only once. */

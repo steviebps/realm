@@ -58,6 +58,10 @@ type Revision struct {
 	Time      time.Time `json:"time"`
 	Actor     string    `json:"actor"`
 	Operation Operation `json:"operation"`
+	// OnBehalfOf is the user a delegate key (or, with auth off, any caller)
+	// said it made the change for (api.OnBehalfOfHeader), as the key claims
+	// it: realm does not verify it. Empty when none was named.
+	OnBehalfOf string `json:"onBehalfOf,omitempty"`
 	// ETag is the chamber's ETag after the change (empty for deletes).
 	ETag string `json:"etag,omitempty"`
 	// Chamber is the stored chamber after the change. It is omitted from

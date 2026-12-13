@@ -35,6 +35,9 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
   const [labelsCatalog, setLabelsCatalog] = useState(false);
   // evaluate keys are public, so they cannot label the catalog
   const mayLabel = access !== 'evaluate';
+  const [delegate, setDelegate] = useState(false);
+  // only writes record who they were made for
+  const mayDelegate = access === 'write';
   const [created, setCreated] = useState<CreatedKey | null>(null);
 
   const create = useMutation({
@@ -89,6 +92,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
               access,
               path: scope,
               catalog: mayLabel && labelsCatalog,
+              delegate: mayDelegate && delegate,
             });
           }}
         >
@@ -123,6 +127,25 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
               <Label htmlFor="key-catalog">May label catalog values</Label>
             </div>
           )}
+          {mayDelegate && (
+            <div className="flex items-start gap-2">
+              <Checkbox
+                id="key-delegate"
+                className="mt-0.5"
+                checked={delegate}
+                aria-describedby="key-delegate-help"
+                onChange={(e) => setDelegate(e.target.checked)}
+              />
+              <div>
+                <Label htmlFor="key-delegate">May name the user it acts for</Label>
+                <p id="key-delegate-help" className="text-xs text-gray-500 dark:text-gray-400">
+                  For a backend that changes flags for its own users: its writes may send{' '}
+                  <code>X-Realm-On-Behalf-Of</code>, and history shows that user beside the key. realm records the name
+                  as the key&apos;s claim and doesn&apos;t verify it.
+                </p>
+              </div>
+            </div>
+          )}
           {create.error instanceof Error && <Alert color="failure">{create.error.message}</Alert>}
           <Button type="submit" size="sm" disabled={!name.trim() || create.isPending}>
             Create key
@@ -146,6 +169,11 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
                     {key.access}
                   </Badge>
                   {key.catalog && <Badge color="purple">labels catalog</Badge>}
+                  {key.delegate && (
+                    <Badge color="purple" title="May name the user it acts for">
+                      delegate
+                    </Badge>
+                  )}
                   <code className="text-xs text-gray-500">{key.path}</code>
                 </div>
                 <div className="text-gray-500">

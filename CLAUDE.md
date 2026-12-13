@@ -37,7 +37,10 @@ Postgres, and etcd, the last two safe for many replicas (writes are
 version-checked in the database, and every replica streams every change via
 LISTEN/NOTIFY or an etcd watch). Optional
 auth: path-scoped read/write **API keys** for SDKs and automation (a key
-created with the **catalog** capability may also label catalog values), an
+created with the **catalog** capability may also label catalog values; a
+write key may be a **delegate key**, which names the user it acts for in
+`X-Realm-On-Behalf-Of`, recorded in history as `onBehalfOf`, the key's
+unverified claim), an
 optional **admin key** declared in the config (for headless installs; it
 manages keys over `/v1/keys`), and optional OIDC / GitHub **sign-in** with
 viewer / editor / admin roles for the UI, each granted on every chamber or
@@ -153,13 +156,16 @@ model.
   `storage.Update`: it reads `historyKeys(paths...)`, and `recordRevision`
   returns the history's ops (refusing an index left unread).
 - **Principal** (`auth/`) — the caller of a request: an API key (`Access`
-  evaluate/read/write, `Path` scope, `Catalog`: may label catalog values),
-  the config's admin key (`KindAdminKey`,
-  `RoleAdmin`), a signed-in user (`Role` on every chamber, plus the higher
-  roles of `Paths`; `RoleAt(path)` combines them), or `auth.Anonymous`
+  evaluate/read/write, `Path` scope, `Catalog`: may label catalog values,
+  `Delegate`: may name the user a chamber write is for, as only delegate
+  keys, or anyone with auth off, may; `auth.ParseNamedUser` checks the
+  name), the config's admin key (`KindAdminKey`, `RoleAdmin`), a
+  signed-in user (`Role` on every chamber, plus the higher roles of
+  `Paths`; `RoleAt(path)` combines them), or `auth.Anonymous`
   when the server has no `auth` config. Handlers read it with
   `auth.FromContext(ctx)` and check `CanEvaluate(path)` / `CanRead(path)` /
-  `CanWrite(path)` / `CanReadCatalog()` / `CanLabelCatalog()` / `IsAdmin()`;
+  `CanWrite(path)` / `CanReadCatalog()` / `CanLabelCatalog()` /
+  `CanNameUser()` / `IsAdmin()`;
   whoever may read a chamber may read its lineage (`?inherit=layers`),
   parents included. Keys are hashed under `/_realm/keys/`; sessions are encrypted
   cookies; roles are recomputed from config on every request
@@ -176,7 +182,7 @@ model.
 | `pkg/` | Core domain + SDK (package `realm`); the snapshot flag reads evaluate against in `snapshot.go` (`chamberSnapshot` for `WithPath`, `subtreeSnapshot` for `WithPathTemplate`: the only place the two modes differ; both hold their views in a `viewSet`, which owns their lock and version: change them only through its `edit` / `editIf`), refresh in `refresh.go`, `realm.flag.evaluations` for getters in `evaluations.go` (each `ChamberEntry` a Realm builds finds a flag's counters on its first read, so later reads never allocate), path templates in `template.go` (parse, resolve), subtree reads and streams in `subtree.go` (what each stream event does to the views held is `subtreeSync`, which holds no lock and does no I/O) |
 | `pkg/storage/` | `Storage` interface + backends (`file`, `boltdb`, `bigcache`, `gcs`, `s3`, `postgres`, `etcd`; `gcs` and `s3` share the object layout in `bucket.go`) and the `cacheable` wrapper; backends self-register in `StorageOptions`; `chambers.go`: `Chambers`, the one place chambers are read (the backend as `Store`, for writes and metadata, and whether chambers inherit; `View`, `Lineage`, `Layer`, `LineageFrom`, `ViewFrom`, `ReadTree`), reusing unchanged chambers' parses and merged views via `chambers_cache.go`; `open.go`: `Open`, which the server starts from (creates the backend, creates the root chamber, closing the backend if that fails, and returns its `Chambers`); optional `Transactional` / `Watchable` / `Locker` capabilities and `Update` in `txn.go` (callers ask `CanScan`, `ChangeFeed`, `Health` rather than type-asserting), and `Scanner` (one range read of a prefix: `postgres`, `etcd`, `boltdb`) in `scan.go`; `feed.go`: `changeFeed`, the change feed shared by `postgres` and `etcd` (running Watches, restart backoff, staleness, `Health`, the feed age metric, `Close`), each supplying one `feedSession` (LISTEN and catch-up; an etcd watch); `file_{unix,windows,other}.go` hold the file backend's per-platform locking; `subtree.go`: `ListTree` (the paths below a root, capped; one `ScanKeys` on a `Scanner`), the tree walk behind `Chambers.ReadTree` (each view, reading each chamber once, with one `Scan` when it can), `ScanLayers`, `ReadLayers` (`ScanLayers` or a read each) |
 | `internal/evaluations/` | The process-wide counters of `realm.flag.evaluations` (by flag, path, rule) that `pkg` and `http/evaluate.go` add to, observed when the meter provider collects; internal so SDK users cannot add to them. `evaluationstest/` collects them in tests |
-| `client/http.go` | `HttpClient` used by both CLI and SDK (sends `Token` as a bearer API key) |
+| `client/http.go` | `HttpClient` used by both CLI and SDK (sends `Token` as a bearer API key, and the user a request's context names with `WithOnBehalfOf` as `X-Realm-On-Behalf-Of`, `api.OnBehalfOfHeader`) |
 | `auth/` | API keys, sessions, OIDC / GitHub providers, roles; `authtest/` is a fake OIDC issuer for tests |
 | `sdk/typescript/` | TypeScript SDK: `ServerClient` (local evaluation, a port of `pkg/targeting.go`; what it follows is a `Source` in `src/source.ts`: `ChamberSource` for `path`, `SubtreeSource` for `pathTemplate` via `src/template.ts` and `src/subtree.ts`, as the Go SDK's `pkg/snapshot.go`; `src/validate.ts` refuses the chambers Go's `json.Unmarshal` refuses), `BrowserClient` (server evaluation; `src/storage.ts` caches evaluated values per context for offline start), the `meter` option's `realm.flag.evaluations` in `src/metrics.ts` (structural OTel types, no dependency), visitor IDs (`src/visitor.ts`: a random key in a first-party cookie for visitors who aren't signed in, read by `serverVisitorId` from a request and `browserVisitorId` from `document.cookie`), and `@steviebps/realm-sdk/react` (`src/react.ts`: provider + hooks over a `BrowserClient`; server rendering and hydration read the client's construction-time `initialState` / `bootstrap`, made by `ServerClient.initialState`) |
 | `sdk/schema/` | The API's contract, built into the server by `schema.go` and served at `/v1/openapi.json` and `/v1/realm.schema.json` (`http/contract.go`). `openapi.json`: an OpenAPI 3.2 document of every route, its responses, and its streams (`itemSchema`), referring to the wire schema beside it; held to the routes, methods, and public operations the server serves by `http/contract_test.go`, checked as OpenAPI by `sdk/typescript/test/openapi.test.ts`, and against a real server's responses and events by `test/openapi.e2e.test.ts` (`make e2e`). `realm.schema.json`: a JSON Schema (draft 2020-12) of the wire types, as realm writes them and its writes accept (the root is a chamber; the rest are `$defs`), strict where reads are lenient. Held to the Go types (`Schema` for constraint keywords), `shape` tables, and the `flagTypes`, `operators`, and `lifecycles` realm knows by `pkg/wireschema_test.go`; to `src/types.ts`, and the conformance cases, by `sdk/typescript/test/schema.test.ts`. `docs/`: the API reference, one HTML page rendered from both documents (`Render`: a strict model of them in `model.go`, put into words in `view.go`, the markdown subset descriptions use in `markdown.go`, `page.html.tmpl`, `style.css`, whose hash is `StyleHash`) |

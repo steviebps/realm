@@ -22,11 +22,14 @@ var clientPut = &cobra.Command{
 
 Without --file it creates an empty chamber, and fails if one already exists.
 With --file it creates or replaces the chamber with the file's contents (a JSON
-chamber; "-" reads standard input), validated before it is sent.`,
+chamber; "-" reads standard input), validated before it is sent.
+
+With --on-behalf-of, history records the user the change is made for beside
+the key, as the key's claim; with auth on, only a delegate key may name one.`,
 	SilenceUsage: true,
 	Args:         chamberPathArg,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		r := chamberRequest{verb: "put", method: "POST", path: args[0], header: http.Header{"Content-Type": {"application/json"}}, print: true}
+		r := chamberRequest{verb: "put", method: "POST", path: args[0], header: http.Header{"Content-Type": {"application/json"}}, onBehalfOf: onBehalfOf(cmd), print: true}
 		if file, _ := cmd.Flags().GetString("file"); file != "" {
 			body, err := readChamberFile(cmd, file)
 			if err != nil {
@@ -72,5 +75,6 @@ func readChamberFile(cmd *cobra.Command, file string) ([]byte, error) {
 
 func init() {
 	clientPut.Flags().StringP("file", "f", "", `chamber JSON to store ("-" for standard input); replaces the chamber`)
+	addOnBehalfOfFlag(clientPut)
 	clientCmd.AddCommand(clientPut)
 }

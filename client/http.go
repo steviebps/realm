@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/steviebps/realm/api"
 	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/utils"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -201,12 +202,42 @@ func (c *HttpClient) Do(r *http.Request) (*http.Response, error) {
 	return c.underlying.Do(r)
 }
 
-// prepare adds realm's User-Agent and the client's API key to r, unless r
-// already carries them. The first time it sends the key unencrypted to a host
-// other than this machine, it warns.
+// onBehalfOfKey is the context key of the user WithOnBehalfOf names.
+type onBehalfOfKey struct{}
+
+// WithOnBehalfOf returns a copy of ctx with which the client's requests name
+// user as the one they are made for: each request made with it carries user
+// in the X-Realm-On-Behalf-Of header (api.OnBehalfOfHeader), unless the
+// request sets that header itself. Calling it again on the returned context
+// names another user in place of the first.
+//
+// The server records the user in the history of each chamber a write (POST,
+// PATCH, or DELETE of a chamber) changes, beside the key that made it, as
+// the key's claim; it ignores the header on every other request. With
+// authentication on, only a delegate key may send it: a write by any other
+// caller is refused (403). user is sent as given, and the server trims it:
+// one that is blank, longer than 256 characters, or holds control characters
+// is refused (400), so a user that went missing fails the write rather than
+// recording a change that names nobody (one holding a line break is never
+// sent: Do returns an error). Make writes a service makes for itself
+// (scheduled jobs, migrations) with a context that names no user.
+//
+//	ctx = client.WithOnBehalfOf(ctx, "manager@tenant.example")
+//	res, err := c.PerformRequest(ctx, http.MethodPatch, "/prod/tenants/t-42/", body)
+func WithOnBehalfOf(ctx context.Context, user string) context.Context {
+	return context.WithValue(ctx, onBehalfOfKey{}, user)
+}
+
+// prepare adds realm's User-Agent, the user r's context names
+// (WithOnBehalfOf), and the client's API key to r, unless r already carries
+// them. The first time it sends the key unencrypted to a host other than this
+// machine, it warns.
 func (c *HttpClient) prepare(r *http.Request) {
 	if r.Header.Get("User-Agent") == "" {
 		r.Header.Set("User-Agent", userAgent)
+	}
+	if user, ok := r.Context().Value(onBehalfOfKey{}).(string); ok && r.Header.Values(api.OnBehalfOfHeader) == nil {
+		r.Header.Set(api.OnBehalfOfHeader, user)
 	}
 	if c.token == "" || r.Header.Get("Authorization") != "" {
 		return

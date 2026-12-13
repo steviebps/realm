@@ -5,8 +5,11 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/utils"
@@ -82,6 +85,12 @@ func (a Access) labelsCatalog() bool {
 	return a.atLeast(AccessRead)
 }
 
+// delegates reports whether keys with access a may be delegate keys (see
+// Key.Delegate): write keys, as only writes record who they were made for.
+func (a Access) delegates() bool {
+	return a == AccessWrite
+}
+
 // Kind identifies how a principal authenticated.
 type Kind string
 
@@ -128,6 +137,9 @@ type Principal struct {
 	// Catalog applies to API keys: the key may also label values in the
 	// attribute catalog, whatever its Path (see CanLabelCatalog).
 	Catalog bool `json:"catalog,omitempty"`
+	// Delegate applies to API keys: a delegate key may name the user it
+	// acts for in the changes it makes (see OnBehalfOf).
+	Delegate bool `json:"delegate,omitempty"`
 }
 
 // Anonymous is the principal of every request when authentication is off.
@@ -234,6 +246,64 @@ func (p *Principal) Actor() string {
 		return "key:admin"
 	}
 	return p.ID
+}
+
+// CanNameUser reports whether p may name, in the changes it makes, the user
+// it makes them for (see ParseNamedUser). realm records the name as p's
+// claim and verifies nothing, so only a delegate key, which its holder's
+// own sign-in stands behind, may name one, or any caller when
+// authentication is off (as with the self-reported actor). The name grants
+// p nothing: what p may write is decided as before.
+func (p *Principal) CanNameUser() bool {
+	switch {
+	case p == nil:
+		return false
+	case p.Kind == KindKey:
+		return p.Delegate && p.Access.delegates()
+	}
+	return p.Kind == KindAnonymous
+}
+
+// maxNamedUser is the most characters a user ParseNamedUser accepts may
+// have.
+const maxNamedUser = 256
+
+// ErrInvalidNamedUser is matched (errors.Is) by the error ParseNamedUser
+// refuses a user with, which says why.
+var ErrInvalidNamedUser = errors.New("invalid named user")
+
+// ParseNamedUser checks user, the user a caller says it makes a change for
+// (see CanNameUser), and returns it as history records it: trimmed of
+// surrounding whitespace. A user that is blank, longer than 256 characters,
+// not UTF-8, or holds a character that could forge a log line or change how
+// the text around it is shown (see unprintable) is refused with an error
+// matching ErrInvalidNamedUser.
+func ParseNamedUser(user string) (string, error) {
+	user = strings.TrimSpace(user)
+	var reason string
+	switch {
+	case !utf8.ValidString(user):
+		reason = "must be UTF-8"
+	case user == "":
+		reason = "must not be blank"
+	case utf8.RuneCountInString(user) > maxNamedUser:
+		reason = fmt.Sprintf("must be at most %d characters", maxNamedUser)
+	case strings.ContainsFunc(user, unprintable):
+		reason = "must not hold control characters"
+	default:
+		return user, nil
+	}
+	return "", fmt.Errorf("%w: %s", ErrInvalidNamedUser, reason)
+}
+
+// unprintable reports whether r could forge a log line or change how the
+// text around it is shown: C0 and C1 controls, the line and paragraph
+// separators (U+2028, U+2029), and the bidirectional embeddings and
+// overrides (U+202A–U+202E) and isolates (U+2066–U+2069), which reorder the
+// text around them. The bidirectional marks (U+200E, U+200F, U+061C), which
+// right-to-left names may hold, are allowed.
+func unprintable(r rune) bool {
+	return unicode.IsControl(r) || (0x2028 <= r && r <= 0x202e) || (0x2066 <= r && r <= 0x2069)
 }
 
 // NormalizePath returns path with a leading and trailing slash, the form
