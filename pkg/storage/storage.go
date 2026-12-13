@@ -126,8 +126,9 @@ func optional(entry *StorageEntry, err error) (*StorageEntry, error) {
 	return entry, err
 }
 
-// CanScan reports whether s reads a prefix with one range read (see Scanner),
-// which ListTree, ReadLayers, and Chambers.ReadTree use when it can.
+// CanScan reports whether s reads a prefix without listing each level (see
+// Scanner), which ListTree, ReadLayers, and Chambers.ReadTree use when it
+// can.
 func CanScan(s Storage) bool {
 	_, ok := s.(Scanner)
 	return ok

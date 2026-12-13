@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"strconv"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -29,11 +30,13 @@ type S3Storage struct {
 
 var (
 	_ Storage = (*S3Storage)(nil)
+	_ Scanner = (*S3Storage)(nil)
 )
 
 // NewS3Storage creates S3-backed storage. Options:
 //
-//	bucket          (required) bucket name
+//	bucket          (required) bucket name: a general purpose bucket, as
+//	                subtree reads list it in key order (directory buckets do not)
 //	region          AWS region; defaults to the SDK's resolution (AWS_REGION, profile, …)
 //	prefix          optional key prefix so several realms can share a bucket
 //	endpoint        optional custom endpoint for S3-compatible stores (MinIO, LocalStack)
@@ -203,6 +206,48 @@ func (s *S3Storage) List(ctx context.Context, prefix string) ([]string, error) {
 	}
 
 	return listing.result(), nil
+}
+
+// Scan yields the entry at prefix and every entry below it, in key order (see
+// Scanner): one listing of the objects under it, then a Get of each entry,
+// scanFetchWindow at a time.
+func (s *S3Storage) Scan(ctx context.Context, prefix string) iter.Seq2[*StorageEntry, error] {
+	return s.scan(ctx, s.tracer, "S3Storage Scan", prefix, s.listRange, s.Get)
+}
+
+// ScanKeys yields the keys Scan would yield, from the listing alone.
+func (s *S3Storage) ScanKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
+	return scanKeysOf(s.scan(ctx, s.tracer, "S3Storage ScanKeys", prefix, s.listRange, nil))
+}
+
+// listRange lists the object keys under prefix after start (see
+// bucketLister). ListObjectsV2 lists in key order from StartAfter, and has
+// no end bound, so it stops paging once add returns false.
+func (s *S3Storage) listRange(ctx context.Context, prefix, start string, add func(string) bool) error {
+	ctx, span := s.tracer.Start(ctx, "S3Storage listRange", trace.WithAttributes(attribute.String("realm.s3.prefix", prefix), attribute.String("realm.s3.start", start)))
+	defer span.End()
+
+	in := &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket)}
+	if prefix != "" {
+		in.Prefix = aws.String(prefix)
+	}
+	if start != "" {
+		in.StartAfter = aws.String(start)
+	}
+	paginator := s3.NewListObjectsV2Paginator(s.client, in)
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil {
+			recordError(span, err)
+			return fmt.Errorf("failed to list objects: %w", err)
+		}
+		for _, obj := range page.Contents {
+			if !add(aws.ToString(obj.Key)) {
+				return nil
+			}
+		}
+	}
+	return nil
 }
 
 func (s *S3Storage) Close(ctx context.Context) error {

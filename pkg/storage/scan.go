@@ -4,16 +4,18 @@ import (
 	"context"
 	"iter"
 	"strings"
+	"sync"
 
 	"github.com/steviebps/realm/utils"
 )
 
 // Scanner is implemented by backends that can read every entry at or below a
-// path in one range read, rather than one List per level of the tree and one
-// Get per entry. Subtree reads (see ListTree and ReadTree) use it when the
-// innermost storage (see Raw) implements it, so it belongs to that storage:
-// a wrapper whose reads can differ from its source's, such as cacheable,
-// must not pass it on.
+// path without one List per level of the tree: in one range read (boltdb,
+// postgres, etcd), or in one listing and then the entries' reads, several at
+// a time (gcs, s3), or in one pass over memory (bigcache). Subtree reads (see
+// ListTree and ReadTree) use it when the storage implements it, so a wrapper
+// whose reads can differ from its source's, such as cacheable, must not pass
+// it on.
 type Scanner interface {
 	Storage
 	// Scan yields the entry at prefix and every entry below it, in byte order
@@ -75,6 +77,79 @@ func scanKeysOf(entries iter.Seq2[*StorageEntry, error]) iter.Seq2[string, error
 				return
 			}
 			if !yield(e.Key, nil) {
+				return
+			}
+		}
+	}
+}
+
+// scanFetchWindow is how many reads getInOrder keeps in flight.
+const scanFetchWindow = 10
+
+// scanReadAhead is how far past the entry it yields next getInOrder reads.
+// Reads that finish early wait for the caller to take them, so a slow read
+// holds up the others only once they are this far ahead of it.
+const scanReadAhead = 8 * scanFetchWindow
+
+// getInOrder yields the entry get reads at each of keys, in order. It keeps
+// scanFetchWindow reads in flight, starting each in key order as another
+// ends, up to scanReadAhead keys past the one it yields next. A key get does
+// not find is skipped (it was deleted after it was listed), and the first
+// other failure, in key order, ends it. When the caller stops early, it
+// cancels the reads in flight and waits for them.
+func getInOrder(ctx context.Context, keys []string, get func(context.Context, string) (*StorageEntry, error)) iter.Seq2[*StorageEntry, error] {
+	return func(yield func(*StorageEntry, error) bool) {
+		if len(keys) == 0 {
+			return
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		defer cancel()
+
+		type result struct {
+			entry *StorageEntry
+			err   error
+		}
+		// the read of keys[i] answers in slots[i%len(slots)], which holds one
+		// result: it starts once the caller has taken the result before it
+		// in that slot (a token in free) and a read in flight has ended (a
+		// place in inFlight)
+		slots := make([]chan result, min(scanReadAhead, len(keys)))
+		free := make(chan struct{}, len(slots))
+		for i := range slots {
+			slots[i] = make(chan result, 1)
+			free <- struct{}{}
+		}
+		inFlight := make(chan struct{}, scanFetchWindow)
+		wg.Go(func() {
+			for i, key := range keys {
+				select {
+				case <-free:
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case inFlight <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				wg.Go(func() {
+					e, err := optional(get(ctx, key))
+					<-inFlight
+					slots[i%len(slots)] <- result{e, err}
+				})
+			}
+		})
+		for i := range keys {
+			r := <-slots[i%len(slots)]
+			free <- struct{}{}
+			if r.err != nil {
+				yield(nil, r.err)
+				return
+			}
+			// no entry: it was deleted after it was listed
+			if r.entry != nil && !yield(r.entry, nil) {
 				return
 			}
 		}

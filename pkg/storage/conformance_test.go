@@ -61,11 +61,26 @@ func transactionalBackends() map[string]func(t *testing.T) Transactional {
 	return out
 }
 
-// scannerBackends maps every locally testable Transactional backend to a
-// function opening a fresh, empty instance of it as a Scanner, skipping the
-// test for a backend that is not one.
+// scannerBackends maps every locally testable Scanner to a function opening
+// a fresh, empty instance of it: bigcache, an in-memory bucket in the layout
+// GCS and S3 share (at the bucket's root and under a prefix), GCS and S3
+// when the environment names buckets (see bucketTestOptions), and every
+// Transactional backend, skipping the test for one that is not a Scanner.
 func scannerBackends() map[string]func(t *testing.T) Scanner {
-	out := map[string]func(t *testing.T) Scanner{}
+	out := map[string]func(t *testing.T) Scanner{
+		"bigcache":                  func(t *testing.T) Scanner { return mustScanner(t, testBigCache(t)) },
+		"memory bucket":             func(t *testing.T) Scanner { return newMemBucket("realm") },
+		"memory bucket at its root": func(t *testing.T) Scanner { return newMemBucket("") },
+	}
+	for _, name := range []string{"gcs", "s3"} {
+		out[name] = func(t *testing.T) Scanner {
+			s := openTestBucket(t, name)
+			if s == nil {
+				t.Skipf("no %s bucket to test against", name)
+			}
+			return mustScanner(t, s)
+		}
+	}
 	for name, open := range transactionalBackends() {
 		out[name] = func(t *testing.T) Scanner {
 			s, ok := open(t).(Scanner)
@@ -76,6 +91,15 @@ func scannerBackends() map[string]func(t *testing.T) Scanner {
 		}
 	}
 	return out
+}
+
+func mustScanner(t testing.TB, s Storage) Scanner {
+	t.Helper()
+	sc, ok := s.(Scanner)
+	if !ok {
+		t.Fatalf("%T is not a Scanner", s)
+	}
+	return sc
 }
 
 // txnContract is what every Transactional backend must do.
