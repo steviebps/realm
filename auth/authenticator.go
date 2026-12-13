@@ -72,7 +72,8 @@ func New(ctx context.Context, cfg Config, strg storage.Storage) (*Authenticator,
 	client := &http.Client{Timeout: 15 * time.Second}
 	for i := range cfg.Providers {
 		p := &cfg.Providers[i]
-		// read as a sign-in, which has just read the log, asks
+		// whether a grant of the config, or a stored one as of the view the
+		// sign-in has just read, names one of the provider's teams
 		readTeams := func() bool {
 			return len(cfg.grantedGroups[p.Name]) > 0 || namesGroup(log.storedGrants(log.view.Load()), p.Name, "")
 		}

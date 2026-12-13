@@ -100,9 +100,9 @@ func (s *GrantStore) Add(ctx context.Context, req NewGrantRequest, createdBy str
 }
 
 // check returns the grant req asks for, as the config's grants are kept:
-// its paths canonical and its GitHub teams lowercased. It refuses what the
-// config refuses, a role other than editor or viewer, an empty value, and
-// a grant that names nobody.
+// its paths canonical and its GitHub teams lowercased, and, unlike them,
+// its values trimmed. It refuses what the config refuses, a role other
+// than editor or viewer, an empty value, and a grant that names nobody.
 func (s *GrantStore) check(req NewGrantRequest) (Grant, error) {
 	if _, ok := storedRoles[req.Role]; !ok {
 		if req.Role == RoleAdmin.String() {
@@ -113,11 +113,18 @@ func (s *GrantStore) check(req NewGrantRequest) (Grant, error) {
 	g := req.Grant
 	for _, f := range []struct {
 		name   string
-		values []string
-	}{{"emails", g.Emails}, {"domains", g.Domains}, {"githubOrgs", g.GitHubOrgs}, {"groups", g.Groups}} {
-		if slices.ContainsFunc(f.values, func(v string) bool { return strings.TrimSpace(v) == "" }) {
-			return Grant{}, fmt.Errorf("%s has an empty value", f.name)
+		values *[]string
+	}{{"emails", &g.Emails}, {"domains", &g.Domains}, {"githubOrgs", &g.GitHubOrgs}, {"groups", &g.Groups}} {
+		if *f.values == nil {
+			continue
 		}
+		trimmed := make([]string, len(*f.values))
+		for i, v := range *f.values {
+			if trimmed[i] = strings.TrimSpace(v); trimmed[i] == "" {
+				return Grant{}, fmt.Errorf("%s has an empty value", f.name)
+			}
+		}
+		*f.values = trimmed
 	}
 	if len(g.Emails)+len(g.Domains)+len(g.GitHubOrgs)+len(g.Groups) == 0 {
 		return Grant{}, errors.New("the grant names nobody: list emails, domains, githubOrgs, or groups")
@@ -148,7 +155,8 @@ func (s *GrantStore) Remove(ctx context.Context, id, removedBy string) error {
 }
 
 // List returns the stored grants, oldest first, then the config's, highest
-// role first. A server without a signing key has no stored grants.
+// role first. A server without a signing key has no stored grants, and none
+// lists a stored grant of a role realm never stores, which gives nothing.
 func (s *GrantStore) List(ctx context.Context) ([]ListedGrant, error) {
 	list := []ListedGrant{}
 	if s.log.signer != nil {
@@ -159,6 +167,9 @@ func (s *GrantStore) List(ctx context.Context) ([]ListedGrant, error) {
 			return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
 		})
 		for _, g := range stored {
+			if _, ok := storedRoles[g.Role]; !ok {
+				continue
+			}
 			list = append(list, ListedGrant{Source: GrantStored, ID: g.ID, Role: g.Role, Grant: g.Grant, CreatedAt: g.CreatedAt, CreatedBy: g.CreatedBy})
 		}
 	}

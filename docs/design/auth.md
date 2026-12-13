@@ -775,7 +775,7 @@ DELETE /v1/grants/<id>     remove
 
 Each grant `GET` lists has a `role` and a `source`: `stored`, with its
 `id`, `createdAt`, and `createdBy`, or `config`. `POST` answers `201` with
-the stored grant, and refuses (`400`) the admin role, a field a grant does
+the stored grant, its values trimmed, and refuses (`400`) the admin role, a field a grant does
 not have, an empty value, and a grant that names nobody. `DELETE` answers
 `204`, or `404` for an `id` no stored grant has.
 
@@ -796,7 +796,8 @@ not have, an empty value, and a grant that names nobody. `DELETE` answers
   checks, and a repair keeps the grants of the last good entry.
 - **Propagation:** a replica reads the log again for a signed-in user's
   request when it last read it more than 5 seconds ago, one request at a
-  time (the others go on with what it read last), and before signing anyone
+  time (the others go on with what it read last, or wait for that read
+  when it is 30 seconds old), and before signing anyone
   in, as it does for an unknown API key. So grants added and removed reach
   every replica within about 5 seconds of a request. A replica that has not
   read the log for 30 seconds, because storage fails, ignores stored grants,

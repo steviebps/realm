@@ -443,12 +443,15 @@ func (l *AccessLog) CurrentProblem(ctx context.Context) *LogProblem {
 }
 
 // recent returns this server's view, read again first when it is older
-// than keyRefreshInterval, unless a request is reading or writing the log
-// at that moment, or a read failed less than keyRefreshInterval ago. A
+// than keyRefreshInterval, unless a read failed less than
+// keyRefreshInterval ago. While a request is reading or writing the log,
+// it returns the view as it is, but waits for that request when the view
+// is older than keyCacheTTL, past which stored grants count for nothing. A
 // failed read is logged, and the view returned as it is.
 func (l *AccessLog) recent(ctx context.Context) *accessView {
 	if time.Since(time.Unix(0, l.readFailedAt.Load())) >= keyRefreshInterval {
-		if _, err := l.refreshIfOlder(ctx, keyRefreshInterval, false); err != nil {
+		wait := time.Since(l.view.Load().loadedAt) >= keyCacheTTL
+		if _, err := l.refreshIfOlder(ctx, keyRefreshInterval, wait); err != nil {
 			l.readFailedAt.Store(time.Now().UnixNano())
 			logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not read the access log")
 		}
@@ -761,7 +764,12 @@ func (l *AccessLog) signerID() string {
 func (l *AccessLog) store(ctx context.Context, v *accessView) {
 	n := *v
 	n.loadedAt = time.Now()
-	n.grants = roleGrantsOf(n.state.Grants)
+	// the same entry gives the same state
+	if old := l.view.Load(); old.seq == n.seq && old.hash == n.hash {
+		n.grants = old.grants
+	} else {
+		n.grants = roleGrantsOf(n.state.Grants)
+	}
 	old := l.view.Swap(&n)
 	if p := n.problem; p != nil && (old.problem == nil || *old.problem != *p) {
 		l.failures.Add(ctx, 1, metric.WithAttributes(attribute.String("reason", p.Reason)))

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/steviebps/realm/auth/authtest"
 	"github.com/steviebps/realm/pkg/storage"
@@ -109,6 +110,28 @@ func TestGrantStore(t *testing.T) {
 
 // TestGrantStoreRefuses refuses what a config would refuse, and what a
 // stored grant may not be.
+func TestGrantStoreTrims(t *testing.T) {
+	private, _ := testSigningKey(t)
+	a := startServer(t, newStorage(t), Config{SigningKey: private})
+	g, err := a.Grants().Add(context.Background(), NewGrantRequest{Role: "viewer", Grant: Grant{Emails: []string{" dev@other.io "}, Domains: []string{"partner.io\n"}}}, "admin")
+	if err != nil || !slices.Equal(g.Emails, []string{"dev@other.io"}) || !slices.Equal(g.Domains, []string{"partner.io"}) {
+		t.Errorf("Add = %+v, %v, want its values trimmed", g, err)
+	}
+}
+
+// TestGrantStoreListsWhatCounts: a stored grant of a role realm never
+// stores gives nothing, and is not listed.
+func TestGrantStoreListsWhatCounts(t *testing.T) {
+	private, _ := testSigningKey(t)
+	strg := newStorage(t)
+	a := startServer(t, strg, Config{SigningKey: private})
+	writeEntry(t, strg, Entry{Seq: logOf(t, a).Newest.Seq + 1, Actor: "attacker", Kind: EntryGrantAdded,
+		Grant: &StoredGrant{ID: "feedfacefeedface", Role: "admin", Grant: Grant{Emails: []string{"mallory@other.io"}}}}, private)
+	if list, err := a.Grants().List(context.Background()); err != nil || len(list) != 0 {
+		t.Errorf("List = %+v, %v, want nothing", list, err)
+	}
+}
+
 func TestGrantStoreRefuses(t *testing.T) {
 	ctx := context.Background()
 	private, _ := testSigningKey(t)
@@ -229,6 +252,25 @@ func TestStoredGrantRoles(t *testing.T) {
 		}
 		if s := sessionOf(t, a, browser, srv); !slices.Equal(s.Groups, []string{"release"}) {
 			t.Errorf("session groups = %q, want the one a stored grant names", s.Groups)
+		}
+	})
+
+	t.Run("an idle replica waits for the read in progress", func(t *testing.T) {
+		// another request is reading a log this replica last read longer
+		// ago than stored grants count for
+		age(a.log, keyCacheTTL)
+		a.log.mu.Lock()
+		got := make(chan string)
+		go func() { got <- whoami(t, devBrowser) }()
+		select {
+		case who := <-got:
+			a.log.mu.Unlock()
+			t.Fatalf("whoami = %q while the log is being read, want it to wait", who)
+		case <-time.After(100 * time.Millisecond):
+		}
+		a.log.mu.Unlock()
+		if who := <-got; who != "dev@other.io none idp [{/prod/ editor}]" {
+			t.Errorf("whoami = %q, want an editor of /prod/", who)
 		}
 	})
 
