@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"sync"
 
 	"github.com/steviebps/realm/helper/logging"
@@ -31,10 +32,13 @@ import (
 // from a versioned cache (boltdb) would carry the cache's revision rather than
 // the source's. ReadForUpdate's carry the source's, which is all Update needs.
 //
-// CacheableStorage is never a Scanner, even over one (boltdb): a scan would
-// read the source past the cache, and carry the source's versions, so subtree
-// reads (see ListTree and ReadTree) list and read it a path at a time,
-// through the cache, like every other read.
+// Over a Scanner source (boltdb, gcs, s3, bigcache), NewCacheableStorage
+// returns a Scanner too. It never passes the source's Scan on, which would
+// read past the cache and carry the source's versions: it lists the keys
+// with the source's ScanKeys, then reads each as Get does, from the cache or
+// else the source (scanFetchWindow at a time), so a subtree read (see
+// ListTree and ReadTree) sees what reading each path would. Over any other
+// source, subtree reads list and read it a path at a time.
 type CacheableStorage struct {
 	cache  Storage
 	source Storage
@@ -58,9 +62,9 @@ var (
 )
 
 // NewCacheableStorage returns storage that caches source's entries in cache.
-// It is Transactional when source is. It refuses a source with a change feed
-// (see Watchable): several servers share it, and the cache would hide both
-// the feed and the changes they make.
+// It is Transactional when source is, and a Scanner when source is. It
+// refuses a source with a change feed (see Watchable): several servers share
+// it, and the cache would hide both the feed and the changes they make.
 func NewCacheableStorage(cache Storage, source Storage) (Storage, error) {
 	if cache == nil || source == nil {
 		return nil, fmt.Errorf("storage cannot be nil")
@@ -76,10 +80,114 @@ func NewCacheableStorage(cache Storage, source Storage) (Storage, error) {
 		source: source,
 		tracer: otel.Tracer("github.com/steviebps/realm"),
 	}
-	if t, ok := source.(Transactional); ok {
-		return &transactionalCacheable{CacheableStorage: c, source: t}, nil
+	t, txn := source.(Transactional)
+	sc, scans := source.(Scanner)
+	switch {
+	case txn && scans:
+		return &scanningTransactionalCacheable{&transactionalCacheable{c, t}, cacheScanner{c, sc}}, nil
+	case txn:
+		return &transactionalCacheable{c, t}, nil
+	case scans:
+		return &scanningCacheable{c, cacheScanner{c, sc}}, nil
 	}
 	return c, nil
+}
+
+// scanningCacheable is a CacheableStorage over a Scanner source.
+type scanningCacheable struct {
+	*CacheableStorage
+	cacheScanner
+}
+
+// scanningTransactionalCacheable is a CacheableStorage over a source that is
+// both Transactional and a Scanner (boltdb).
+type scanningTransactionalCacheable struct {
+	*transactionalCacheable
+	cacheScanner
+}
+
+var (
+	_ Scanner       = (*scanningCacheable)(nil)
+	_ Scanner       = (*scanningTransactionalCacheable)(nil)
+	_ Transactional = (*scanningTransactionalCacheable)(nil)
+)
+
+// cacheScanner scans a CacheableStorage whose source is a Scanner.
+type cacheScanner struct {
+	cacheable *CacheableStorage
+	scanner   Scanner
+}
+
+// Scan yields the entries Get reads at the keys the source's ScanKeys
+// yields, in order (see Scanner). It lists every key before reading any, as
+// a caller may not read the source while its scan iterates; then reads each
+// from the cache, inline, and the rest through Get, scanFetchWindow at a
+// time, before yielding any: a cache hit costs less than handing it to
+// another goroutine.
+func (s cacheScanner) Scan(ctx context.Context, prefix string) iter.Seq2[*StorageEntry, error] {
+	return func(yield func(*StorageEntry, error) bool) {
+		c := s.cacheable
+		ctx, span := c.tracer.Start(ctx, "CacheableStorage Scan", trace.WithAttributes(attribute.String("realm.cacheable.prefix", prefix)))
+		entries, err := s.read(ctx, span, prefix)
+		if err != nil {
+			recordError(span, err)
+		}
+		span.End()
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		for _, e := range entries {
+			if e != nil && !yield(e, nil) {
+				return
+			}
+		}
+	}
+}
+
+// read returns the entries Scan yields, in key order, with nil for a key
+// deleted since the source listed it.
+func (s cacheScanner) read(ctx context.Context, span trace.Span, prefix string) ([]*StorageEntry, error) {
+	c := s.cacheable
+	var keys []string
+	for key, err := range s.scanner.ScanKeys(ctx, prefix) {
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	entries := make([]*StorageEntry, len(keys))
+	var misses []string
+	missAt := map[string]int{}
+	for i, key := range keys {
+		if _, cached := c.beginRead(ctx, key); cached {
+			entries[i] = c.fromCache(ctx, nil, key)
+		}
+		if entries[i] == nil {
+			misses = append(misses, key)
+			missAt[key] = i
+		}
+	}
+	span.SetAttributes(attribute.Int("realm.cacheable.entries", len(keys)), attribute.Int("realm.cacheable.misses", len(misses)))
+	get := func(ctx context.Context, key string) (*StorageEntry, error) {
+		e, err := c.Get(ctx, key)
+		if err == nil {
+			entries[missAt[key]] = e
+		}
+		return e, err
+	}
+	// getInOrder has waited for every read when the loop ends
+	for _, err := range getInOrder(ctx, misses, get) {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return entries, nil
+}
+
+// ScanKeys yields the source's keys, as List lists the source.
+func (s cacheScanner) ScanKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
+	return s.scanner.ScanKeys(ctx, prefix)
 }
 
 // transactionalCacheable is a CacheableStorage over a Transactional source.
@@ -176,20 +284,8 @@ func (c *CacheableStorage) Get(ctx context.Context, logicalPath string) (*Storag
 
 	gen, cached := c.beginRead(ctx, logicalPath)
 	if cached {
-		entry, err := c.cache.Get(ctx, logicalPath)
-		if err != nil {
-			span.RecordError(err, trace.WithAttributes(attribute.String("realm.cacheable.origin", "cache")))
-			// cache layer is expected to have missing records so let's only log other errors
-			if isNotFoundErr(err) {
-				logger.DebugCtx(ctx).Str("error", err.Error()).Msg("cache miss")
-				span.AddEvent("realm.cacheable.cacheMiss")
-			} else {
-				logger.DebugCtx(ctx).Str("error", err.Error()).Msg("cache error")
-			}
-		}
-		if entry != nil {
-			span.AddEvent("realm.cacheable.cacheHit")
-			return unversioned(entry), nil
+		if entry := c.fromCache(ctx, span, logicalPath); entry != nil {
+			return entry, nil
 		}
 	} else {
 		span.AddEvent("realm.cacheable.cacheBypassed")
@@ -208,6 +304,36 @@ func (c *CacheableStorage) Get(ctx context.Context, logicalPath string) (*Storag
 		c.fill(ctx, span, gen, logicalPath, entry)
 	}
 	return unversioned(entry), nil
+}
+
+// fromCache returns the entry the cache holds at key, without its Version,
+// or nil when it holds none (or fails). The caller has checked with
+// beginRead that the read may use the cache. It records the outcome on span,
+// a read's own; a scan passes nil and counts misses instead.
+func (c *CacheableStorage) fromCache(ctx context.Context, span trace.Span, key string) *StorageEntry {
+	entry, err := c.cache.Get(ctx, key)
+	if err != nil {
+		if span != nil {
+			span.RecordError(err, trace.WithAttributes(attribute.String("realm.cacheable.origin", "cache")))
+		}
+		// cache layer is expected to have missing records so let's only log other errors
+		if isNotFoundErr(err) {
+			logging.Ctx(ctx).DebugCtx(ctx).Str("key", key).Msg("cache miss")
+			if span != nil {
+				span.AddEvent("realm.cacheable.cacheMiss")
+			}
+		} else {
+			logging.Ctx(ctx).DebugCtx(ctx).Str("key", key).Str("error", err.Error()).Msg("cache error")
+		}
+		return nil
+	}
+	if entry == nil {
+		return nil
+	}
+	if span != nil {
+		span.AddEvent("realm.cacheable.cacheHit")
+	}
+	return unversioned(entry)
 }
 
 // unversioned returns a copy of entry without its Version (see

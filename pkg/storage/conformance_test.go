@@ -63,14 +63,21 @@ func transactionalBackends() map[string]func(t *testing.T) Transactional {
 
 // scannerBackends maps every locally testable Scanner to a function opening
 // a fresh, empty instance of it: bigcache, an in-memory bucket in the layout
-// GCS and S3 share (at the bucket's root and under a prefix), GCS and S3
-// when the environment names buckets (see bucketTestOptions), and every
-// Transactional backend, skipping the test for one that is not a Scanner.
+// GCS and S3 share (at the bucket's root and under a prefix), cacheable over
+// a Transactional and a plain Scanner, GCS and S3 when the environment names
+// buckets (see bucketTestOptions), and every Transactional backend, skipping
+// the test for one that is not a Scanner.
 func scannerBackends() map[string]func(t *testing.T) Scanner {
 	out := map[string]func(t *testing.T) Scanner{
 		"bigcache":                  func(t *testing.T) Scanner { return mustScanner(t, testBigCache(t)) },
 		"memory bucket":             func(t *testing.T) Scanner { return newMemBucket("realm") },
 		"memory bucket at its root": func(t *testing.T) Scanner { return newMemBucket("") },
+		"cacheable over boltdb": func(t *testing.T) Scanner {
+			return mustScanner(t, mustCacheable(t, newBolt(t, t.TempDir())))
+		},
+		"cacheable over a memory bucket": func(t *testing.T) Scanner {
+			return mustScanner(t, mustCacheable(t, newMemBucket("realm")))
+		},
 	}
 	for _, name := range []string{"gcs", "s3"} {
 		out[name] = func(t *testing.T) Scanner {
@@ -91,6 +98,16 @@ func scannerBackends() map[string]func(t *testing.T) Scanner {
 		}
 	}
 	return out
+}
+
+// mustCacheable returns source behind a bigcache cache.
+func mustCacheable(t testing.TB, source Storage) Storage {
+	t.Helper()
+	c, err := NewCacheableStorage(testBigCache(t), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func mustScanner(t testing.TB, s Storage) Scanner {

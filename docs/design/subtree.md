@@ -141,6 +141,7 @@ few round trips as the storage allows:
 | S3, GCS | one listing, then the chambers' reads, 10 at a time |
 | bigcache | one pass over the cache |
 | file | a listing per level and a read per chamber, by design: a walk of the directories would read as many, and listing follows symlinks where a walk does not |
+| cacheable | its source's listing of the keys, then each chamber from the cache, and those it misses from the source, 10 at a time; over file, a listing per level |
 
 ## Compression
 
@@ -241,6 +242,4 @@ silently too, the SDKs report which path a context resolved to
 ## Not covered yet
 
 - Resuming a stream from `Last-Event-ID`.
-- Subtree reads through a `cacheable` storage, which list each level of the
-  tree and read each chamber.
 - Subtrees in the evaluation endpoint, or for `evaluate` keys.
