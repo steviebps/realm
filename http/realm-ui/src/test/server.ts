@@ -179,11 +179,17 @@ export class FakeRealm {
     }
     if (path === '/v1/catalog' && method === 'GET') return reply(200, this.catalog);
     if (path === '/v1/keys' && method === 'GET') return reply(200, this.keys);
+    // a key change is an entry of the access log, refused while the log fails its checks
+    if (path.startsWith('/v1/keys') && method !== 'GET' && this.accessLogProblem) {
+      return failure(409, `access changes are refused: ${this.accessLogProblem.message}`);
+    }
     if (path === '/v1/keys' && method === 'POST') return this.createKey(call.body as NewKey);
     if (path.startsWith('/v1/keys/') && method === 'DELETE') {
       const id = path.slice('/v1/keys/'.length);
-      if (!this.keys.some((k) => k.id === id)) return failure(404, `no key ${id}`);
+      const revoked = this.keys.find((k) => k.id === id);
+      if (!revoked) return failure(404, `no key ${id}`);
       this.keys = this.keys.filter((k) => k.id !== id);
+      this.logged({ kind: 'keyRevoked', key: revoked });
       return reply(204);
     }
     return failure(404, `the fake realm does not serve ${method} ${path}`);
@@ -297,6 +303,20 @@ export class FakeRealm {
     );
   }
 
+  /** Appends an entry the signed-in user made to the access log. */
+  private logged(entry: Pick<AccessLogEntry, 'kind' | 'key'>) {
+    this.accessLog = [
+      ...this.accessLog,
+      {
+        seq: this.newestSeq() + 1,
+        time: '2026-01-02T00:00:00Z',
+        actor: this.me.user?.id ?? 'anonymous',
+        ...(this.signed ? { signedBy: '0123456789abcdef' } : {}),
+        ...entry,
+      },
+    ];
+  }
+
   private newestSeq() {
     return this.accessLog.length > 0 ? this.accessLog[this.accessLog.length - 1].seq : 0;
   }
@@ -350,6 +370,7 @@ export class FakeRealm {
       createdBy: this.me.user?.id ?? 'anonymous',
     };
     this.keys = [...this.keys, created];
+    this.logged({ kind: 'keyCreated', key: created });
     return reply(201, { key: created, token: `realm_${created.id}_secret` } satisfies CreatedKey);
   }
 }

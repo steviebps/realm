@@ -211,6 +211,9 @@ type AccessLog struct {
 	mu sync.Mutex
 	// view is what this server knows; immutable once stored.
 	view atomic.Pointer[accessView]
+	// problemReadAt is when CurrentProblem last read the log (Unix
+	// nanoseconds), so a read that fails is not tried again at once.
+	problemReadAt atomic.Int64
 }
 
 // accessView is what one server knows of the access log.
@@ -411,12 +414,18 @@ func (l *AccessLog) Problem() *LogProblem {
 // CurrentProblem is Problem as of a read of the log at most a few seconds
 // old: it reads the log again when this server last did longer ago, unless
 // a request is reading or writing it at that moment. A failed read is
-// logged, and the problem seen last returned. An unsigned log has none.
+// logged, and the problem seen last returned; the next read waits as long.
+// An unsigned log has none.
 func (l *AccessLog) CurrentProblem(ctx context.Context) *LogProblem {
 	if l.signer == nil {
 		return nil
 	}
-	if time.Since(l.view.Load().loadedAt) >= keyRefreshInterval && l.mu.TryLock() {
+	last := l.view.Load().loadedAt
+	if tried := time.Unix(0, l.problemReadAt.Load()); tried.After(last) {
+		last = tried
+	}
+	if time.Since(last) >= keyRefreshInterval && l.mu.TryLock() {
+		l.problemReadAt.Store(time.Now().UnixNano())
 		err := l.refreshLocked(ctx)
 		l.mu.Unlock()
 		if err != nil {

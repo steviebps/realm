@@ -796,6 +796,20 @@ func TestAccessLogCurrentProblem(t *testing.T) {
 		t.Errorf("CurrentProblem on an aged view = %+v, want the unsigned entry 2", p)
 	}
 
+	// a read that fails is not tried again at once
+	failing := &failingGets{Storage: strg}
+	l.strg = failing
+	aged = *l.view.Load()
+	aged.loadedAt = time.Now().Add(-keyRefreshInterval)
+	l.view.Store(&aged)
+	l.problemReadAt.Store(0)
+	l.CurrentProblem(ctx)
+	l.CurrentProblem(ctx)
+	if failing.gets != 1 {
+		t.Errorf("CurrentProblem read a failing log %d times, want once", failing.gets)
+	}
+	l.strg = strg
+
 	// an unsigned log has no problem to find, so it is never read for one
 	u := startServer(t, newStorage(t), Config{})
 	aged = *u.AccessLog().view.Load()
@@ -804,4 +818,15 @@ func TestAccessLogCurrentProblem(t *testing.T) {
 	if p := u.AccessLog().CurrentProblem(ctx); p != nil || !u.AccessLog().view.Load().loadedAt.IsZero() {
 		t.Errorf("CurrentProblem of an unsigned log = %+v, read again: %v", p, !u.AccessLog().view.Load().loadedAt.IsZero())
 	}
+}
+
+// failingGets is storage whose reads fail, counting them.
+type failingGets struct {
+	storage.Storage
+	gets int
+}
+
+func (f *failingGets) Get(context.Context, string) (*storage.StorageEntry, error) {
+	f.gets++
+	return nil, errors.New("storage is down")
 }

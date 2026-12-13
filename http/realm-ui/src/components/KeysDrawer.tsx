@@ -40,17 +40,26 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
   const mayDelegate = access === 'write';
   const [created, setCreated] = useState<CreatedKey | null>(null);
 
+  // A key change is an entry of the access log. A refused one may be refused because the log failed its checks,
+  // which who is signed in reports, for the banner.
+  const changed = () => {
+    void queryClient.invalidateQueries({ queryKey: ['keys'] });
+    void queryClient.invalidateQueries({ queryKey: ['access'] });
+  };
+  const refused = () => void queryClient.invalidateQueries({ queryKey: ['me'] });
   const create = useMutation({
     mutationFn: createKey,
     onSuccess: (result) => {
       setCreated(result);
       setName('');
-      void queryClient.invalidateQueries({ queryKey: ['keys'] });
+      changed();
     },
+    onError: refused,
   });
   const revoke = useMutation({
     mutationFn: revokeKey,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['keys'] }),
+    onSuccess: changed,
+    onError: refused,
   });
 
   const close = () => {

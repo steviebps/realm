@@ -2,7 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { screen, waitFor, within } from '@testing-library/react';
 import type { AccessLogEntry, ApiKey } from '../models/response.ts';
-import { FakeRealm, signedIn } from '../test/server.ts';
+import { FakeRealm, failure, signedIn } from '../test/server.ts';
 import { renderApp } from '../test/render.tsx';
 
 // The Access page against a fake realm: the access log, a page at a time, a log that failed its checks and its
@@ -128,7 +128,10 @@ test('the page lists each entry, newest first, with who changed what, and when',
   assert.ok(imported.getByText('Imported 1 API key kept before the access log'));
   assert.ok(imported.getByText('unsigned'));
 
-  assert.match(screen.getByText(/^Newest entry/).textContent ?? '', /^Newest entry #4, hash hash-4$/);
+  assert.match(
+    screen.getByText(/^Newest entry/).textContent ?? '',
+    /^Newest entry this server applied: #4, hash hash-4$/
+  );
   // a healthy log needs no repair, and a signed one no warning
   assert.ok(!screen.queryByRole('button', { name: /Repair/ }));
   assert.ok(!screen.queryByText(/does not sign the access log/));
@@ -233,4 +236,42 @@ test('admins see a banner on every page while the access log fails its checks', 
   assert.match(banner.textContent ?? '', /The access log failed its checks: entry 2 is missing/);
   await user.click(within(banner).getByRole('link', { name: 'Open the Access page' }));
   assert.ok(await screen.findByRole('heading', { level: 1, name: 'Access' }));
+});
+
+test('a key created from the Access page shows in the log at once', async () => {
+  realm();
+  const { user } = renderApp('/_realm/access');
+  await screen.findByRole('table', { name: 'Access log' });
+  await user.click(screen.getByRole('button', { name: /API keys/ }));
+  await user.type(screen.getByLabelText('Name'), 'deploys');
+  await user.click(screen.getByRole('button', { name: 'Create key' }));
+  assert.ok(await screen.findByText('Created API key “deploys”'));
+  assert.equal(rows()[0], rowOf(5));
+});
+
+test('a key change refused because the log fails its checks brings up the banner', async () => {
+  const server = realm();
+  const { user } = renderApp('/');
+  await user.click(await screen.findByRole('button', { name: /API keys/ }));
+  // the log fails its checks after the page loaded
+  server.accessLogProblem = { reason: 'chain', seq: 3, message: 'entry 3 is missing' };
+  await user.type(screen.getByLabelText('Name'), 'deploys');
+  await user.click(screen.getByRole('button', { name: 'Create key' }));
+  assert.ok(await screen.findByText('The access log failed its checks:'));
+});
+
+test('a repair that fails says why, and keeps the dialog open', async () => {
+  const server = realm();
+  server.accessLogProblem = { reason: 'signature', seq: 3, message: 'entry 3 is not signed' };
+  server.on((call) =>
+    call.path === '/v1/access/repair'
+      ? failure(409, 'the access log passes its checks: there is nothing to repair')
+      : undefined
+  );
+  const { user } = renderApp('/_realm/access');
+  await user.click(await screen.findByRole('button', { name: 'Repair…' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Repair the access log?' }));
+  await user.click(dialog.getByRole('button', { name: 'Repair' }));
+  assert.ok(await dialog.findByText(/there is nothing to repair/));
+  assert.ok(screen.getByRole('dialog', { name: 'Repair the access log?' }));
 });

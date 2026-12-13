@@ -85,7 +85,8 @@ const AccessLog = () => {
       )}
       {first.newest.seq > 0 && (
         <p className="text-xs text-gray-500 dark:text-gray-400">
-          Newest entry #{first.newest.seq}, hash <code className="break-all">{first.newest.hash}</code>
+          Newest entry this server applied: #{first.newest.seq}, hash{' '}
+          <code className="break-all">{first.newest.hash}</code>
         </p>
       )}
       {entries.length === 0 ? (
