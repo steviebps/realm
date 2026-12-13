@@ -424,6 +424,19 @@ func TestConfigValidate(t *testing.T) {
 			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s"}
 			c.Access.Editors = Grants{{Groups: []string{"gh:example-org/eng/release"}}}
 		}, "<org>/<team-slug>"},
+		{"GitHub teams need read:org", func(c *Config) {
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s", Scopes: []string{"read:user", "user:email"}}
+			c.Access.Editors = Grants{{Groups: []string{"gh:example-org/release"}}}
+		}, "needs the read:org scope"},
+		{"GitHub teams with read:org among other scopes", func(c *Config) {
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s", Scopes: []string{"read:user", "user:email", "read:org"}}
+			c.Access.Editors = Grants{{Groups: []string{"gh:example-org/release"}}}
+		}, ""},
+		{"a provider whose name has a colon", func(c *Config) {
+			c.Providers[0].Name = "corp:sso"
+			c.Providers[0].GroupsClaim = "groups"
+			c.Access.Editors = Grants{{Groups: []string{"corp:sso:eng"}}}
+		}, `whose name has a ":"`},
 		{"groups are checked without providers", func(c *Config) {
 			*c = Config{AdminKey: testSecret, Access: AccessConfig{Admins: Grants{{Groups: []string{"okta:realm-admins"}}}}}
 		}, "names no provider"},
@@ -1194,6 +1207,7 @@ func TestOIDCGroups(t *testing.T) {
 		{"groups elsewhere, and some in the token", "member@other.io", elsewhere(claim, map[string]any{claim: []string{"realm-admins"}}), http.StatusForbidden, "", nil},
 		{"overage still signs in by email", "viewer@example.com", elsewhere(claim, map[string]any{claim: []string{"release"}}), http.StatusOK, "viewer@example.com viewer idp", nil},
 		{"other claims elsewhere", "member@other.io", elsewhere("address", map[string]any{claim: []string{"realm-admins"}}), http.StatusOK, "member@other.io admin idp", []string{"realm-admins"}},
+		{"too many groups to list (Entra's hasgroups)", "member@other.io", map[string]any{"hasgroups": true}, http.StatusForbidden, "", nil},
 		{"not a list of strings", "member@other.io", map[string]any{claim: []any{"realm-admins", 7}}, http.StatusForbidden, "", nil},
 		{"an object", "member@other.io", map[string]any{claim: map[string]any{"realm-admins": true}}, http.StatusForbidden, "", nil},
 	}

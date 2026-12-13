@@ -394,11 +394,17 @@ func (c *Config) grantGroups(groups []string) ([]string, error) {
 		at := slices.IndexFunc(c.Providers, func(p ProviderConfig) bool { return p.Name == name })
 		switch {
 		case at < 0:
-			return nil, fmt.Errorf("groups: %q names no provider in auth.providers", g)
+			// the provider's name ends at the first ":"
+			return nil, fmt.Errorf("groups: %q names no provider in auth.providers (a provider whose name has a \":\" cannot be named in groups)", g)
 		case c.Providers[at].Type == ProviderGitHub:
 			org, team, _ := strings.Cut(group, "/")
 			if org == "" || team == "" || strings.Contains(team, "/") {
 				return nil, fmt.Errorf("groups: %q is not a GitHub team: write %q", g, name+":<org>/<team-slug>")
+			}
+			// Reading teams needs read:org, which the default scopes have:
+			// without it every sign-in through the provider would fail.
+			if scopes := c.Providers[at].Scopes; len(scopes) > 0 && !slices.Contains(scopes, "read:org") {
+				return nil, fmt.Errorf("groups: %q: provider %q needs the read:org scope to read teams", g, name)
 			}
 			// GitHub names ignore case; teams are read lowercased (see
 			// githubProvider.teams).
@@ -443,11 +449,11 @@ func normalizeDomains(provider, field string, domains []string) ([]string, error
 
 // RolesFor returns the roles granted to id, a user who signed in through the
 // named provider, by their email, GitHub organizations, and groups (as the
-// provider sent them, without its name): their role on every chamber, from the matching grants
-// without paths, and the higher roles that matching grants with paths give
-// them on the chambers at and beneath those paths, in the form
-// Principal.Paths describes. The user may not sign in when they have neither:
-// RoleNone and no paths.
+// provider sent them, without its name): their role on every chamber, from
+// the matching grants without paths, and the higher roles that matching
+// grants with paths give them on the chambers at and beneath those paths, in
+// the form Principal.Paths describes. The user may not sign in when they
+// have neither: RoleNone and no paths.
 //
 // The result depends only on the role each chamber gets, so two sets of
 // grants that give every chamber the same role return equal results.

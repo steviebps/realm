@@ -253,14 +253,15 @@ How group grants match:
 - **No guessing.** When a provider can't send all of a user's groups, realm
   treats the user as having none and logs why. Past 200 groups, Entra ID
   sends a link to look them up instead (a distributed claim, named in
-  `_claim_names`). Okta fails the sign-in itself when its filter matches
+  `_claim_names`, or `hasgroups`). Okta fails the sign-in itself when its filter matches
   more than 100. realm reads at most 1,000 GitHub teams. A claim that is
   neither a list of strings nor a single string gives no groups either.
 - **Admin grants** may name groups too.
 - **Checked at startup.** The server refuses a group that could never
   match: one without a provider name, one naming a provider that isn't in
-  `providers` or has no `groupsClaim`, and a GitHub group that isn't
-  `<org>/<team-slug>`.
+  `providers` or has no `groupsClaim`, a GitHub group that isn't
+  `<org>/<team-slug>`, and a team of a GitHub provider whose `scopes` leave
+  out `read:org`. A provider whose name has a `:` can't be named in groups.
 
 **Sessions** keep only the groups that some grant names, so cookies stay
 small: a cookie holds about 4 KB, and 200 Entra IDs take about 7 KB. Roles

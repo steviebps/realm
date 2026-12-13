@@ -185,6 +185,10 @@ func groupsIn(claims map[string]json.RawMessage, name string) ([]string, string)
 			return nil, "the ID token refers to the groups claim elsewhere (_claim_names) rather than carrying it, as Entra ID does past 200 groups"
 		}
 	}
+	// Entra ID's other sign of too many groups, in place of the claim.
+	if string(claims["hasgroups"]) == "true" {
+		return nil, "the ID token says the user has groups (hasgroups) rather than listing them, as Entra ID does when there are too many"
+	}
 	raw, ok := claims[name]
 	if !ok || string(raw) == "null" {
 		return nil, ""
