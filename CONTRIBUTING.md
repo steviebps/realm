@@ -81,9 +81,10 @@ These mirror `CLAUDE.md`, which has more detail and recipes:
   never the bare `log` package. Logs are trace-correlated.
 - **Wrap meaningful work in an OpenTelemetry span** (`tracer.Start(ctx, "…")`).
 - **SDK configuration uses functional options** (`WithX(...) RealmOption`).
-- **Domain types validate in `UnmarshalJSON`.** New rule capabilities embed
-  `*Rule` (like `Override`/`Rollout`), carry json tags so they round-trip
-  through the server, and validate their invariants on unmarshal.
+- **Domain types validate in `UnmarshalJSON`.** Values that depend on the
+  flag's type (like a targeting rule's `value`) are type-checked by the
+  owning `Flag`; other types validate their own invariants. Give them json
+  tags so they round-trip through the server.
 - **Storage backends self-register** in `pkg/storage/storage.go`'s
   `StorageOptions`.
 - **Keep exported godoc comments** — match the existing doc discipline.
@@ -93,10 +94,11 @@ These mirror `CLAUDE.md`, which has more detail and recipes:
 - Standard-library `testing` only; **table-driven** tests with `t.Run` subtests.
 - Run `-race` locally; it is what CI enforces.
 - Add `RunParallel` benchmarks for hot evaluation paths (see
-  `pkg/rule_test.go`, `pkg/rollout_test.go`).
+  `pkg/rule_test.go`, `pkg/targeting_test.go`).
 - For changes to evaluation or the server, verify end to end (run the server,
-  `PUT`/`GET` a chamber, exercise the SDK), not just unit tests. See the
-  verification guidance in `docs/ARCHITECTURE.md`.
+  `PUT`/`GET` a chamber, exercise the SDK), not just unit tests.
+  "How a change is made" in `CLAUDE.md` lists the checks for each kind of
+  change.
 
 ## Pull requests
 

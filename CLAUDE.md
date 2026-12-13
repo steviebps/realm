@@ -203,6 +203,7 @@ make vuln         # govulncheck ./...   (CI runs it; Go fixes land via go.mod's 
 make run          # go run . server --dev   (bigcache, port 8080)
 make tidy         # go mod tidy
 make sdk-test     # typecheck, test, and build the TypeScript SDK
+make ui-test      # lint and test the React UI
 make e2e          # build, then scripts/e2e.sh against a real server
 ```
 
@@ -334,7 +335,6 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 
 - Standard library `testing` only (no testify/mock). **Table-driven** is the
   norm; use `t.Run(name, …)` for subtests.
-- Run with `-race` before finishing (`make test-race`) — it is CI's gate.
 - Add `RunParallel` benchmarks for hot evaluation paths (see `pkg/rule_test.go`,
   `pkg/targeting_test.go`); evaluation is allocation-free — keep it that way.
 - The S3 integration test runs only when `REALM_S3_TEST_ENDPOINT` and
@@ -353,9 +353,39 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   (`http/replicas_test.go`) run against whichever of the two is set.
 - Test data is inlined as literals; there is no `testdata/` fixture convention.
 
-## Verifying changes
+## How a change is made
 
-For anything touching evaluation or the server, don't stop at unit tests — drive
-it end to end: `make run`, `PUT` a chamber via `realm client put -f <file>` or curl, `GET`
-it back, and exercise the SDK path. See the verification section of any change
-plan and `docs/ARCHITECTURE.md`.
+**The contract** is what realm promises: the documents in
+`sdk/conformance/`, `sdk/schema/` (the API's contract), and `docs/design/`,
+the shared contract tests (`pkg/storage/conformance_test.go`), and every
+test that holds code to them (the architecture map names each suite).
+Adding to it is ordinary work. Before changing, skipping, or removing
+anything it already says, at any size of change, ask the user, with the
+reason.
+
+1. **Size it.** *Small* is a bug fix, a dependency bump, or a change a recipe
+   covers: go on. *Large* is a new concept, or a change to what a design doc
+   says: write or amend the doc in `docs/design/`. *Medium* is everything
+   else: plan in chat (the files, the order, how you will verify it). Go on
+   with a medium or large change once the user approves its plan or doc.
+2. **Red first.** A bug fix starts from a test that goes red on the bug. New
+   behavior the contract covers starts from its new cases (conformance
+   cases, schema, `openapi.json` operations), red in every suite that runs
+   them.
+3. **Code until green.** When the code disproves part of the plan (a
+   file:line, a failing test), amend only that part; if the amendment
+   changes the scope, ask first. When the same failure survives two fixes,
+   stop and bring the user what each attempt showed.
+4. **Review** a medium or large change with `/code-review`, and fix each
+   finding or say in the PR why not.
+5. **Verify**, after the review's fixes: `make test-race` and `make lint`
+   for a Go change; `make sdk-test` or `make ui-test` when the change
+   reaches the TypeScript SDK or the UI; `make e2e` for a change to
+   evaluation, the HTTP API, the CLI, or an SDK, and when it does not
+   exercise the new behavior, exercise that by hand against `make run`.
+   `make sdk-test` and `make e2e` each reinstall `sdk/typescript`'s
+   modules, so run them one after the other. After a hot-path change, run
+   the `alloc-guard` agent last, on its own.
+6. **Describe the PR**: what changed and how it was verified; each existing
+   test or contract case it changed, and why; and, for a medium or large
+   change, *Changed from the plan*: each amendment with its evidence.
