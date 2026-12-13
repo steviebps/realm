@@ -124,7 +124,7 @@ func TestScanMatchesListAndGet(t *testing.T) {
 						if got[i].Key != want[i].Key || !bytes.Equal(got[i].Value, want[i].Value) || got[i].Version != want[i].Version {
 							t.Errorf("Scan(%s) entry %d = %s %s v%d, want %s %s v%d", prefix, i, got[i].Key, got[i].Value, got[i].Version, want[i].Key, want[i].Value, want[i].Version)
 						}
-						if isTransactional(s) && got[i].Version == 0 {
+						if readsVersions(s) && got[i].Version == 0 {
 							t.Errorf("Scan(%s) entry %s has no version", prefix, got[i].Key)
 						}
 					}
@@ -179,7 +179,7 @@ func testReadTreeMatches(t *testing.T, s Storage, root string, paths []string) {
 			}
 			continue
 		}
-		if v.Revision != e.Version || isTransactional(s) && v.Revision == 0 {
+		if v.Revision != e.Version || readsVersions(s) && v.Revision == 0 {
 			t.Errorf("%s: view revision %d, Get %d", v.Path, v.Revision, e.Version)
 		}
 	}
@@ -207,6 +207,15 @@ func collectViews(t *testing.T, views iter.Seq2[View, error]) []string {
 		out = append(out, desc)
 	}
 	return out
+}
+
+// readsVersions reports whether s's reads carry versions: a Transactional
+// backend's do, unless they may come from a copy (UpdateReader), as
+// cacheable's do.
+func readsVersions(s Storage) bool {
+	_, txn := s.(Transactional)
+	_, copied := s.(UpdateReader)
+	return txn && !copied
 }
 
 func keysOf(entries []*StorageEntry) []string {
@@ -398,32 +407,70 @@ func TestGetInOrder(t *testing.T) {
 	})
 }
 
-// TestCacheableDoesNotScan verifies that subtree reads through cacheable go
-// through its cache, as every other read does: a scan of the source would
-// bypass the cache and the versions it hides.
-func TestCacheableDoesNotScan(t *testing.T) {
-	cache, err := NewBigCacheStorage(nil)
-	if err != nil {
-		t.Fatal(err)
+// TestCacheableScansThroughItsCache verifies that cacheable is a Scanner
+// exactly when its source is, and that its scans read through the cache, as
+// every other read does: a scan of the source would bypass the cache and
+// carry the versions it hides.
+func TestCacheableScansThroughItsCache(t *testing.T) {
+	sources := []struct {
+		name string
+		open func(t *testing.T) Storage
+	}{
+		{"boltdb", func(t *testing.T) Storage { return newBolt(t, t.TempDir()) }},
+		{"memory bucket", func(t *testing.T) Storage { return newMemBucket("realm") }},
+		{"file", newFileSource},
 	}
-	c, err := NewCacheableStorage(cache, newBolt(t, t.TempDir()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	inh := NewChambers(c, true)
-	if _, ok := inh.Store().(Scanner); ok {
-		t.Fatal("cacheable is a Scanner")
-	}
-	mustPut(t, inh.Store(), "/a/", `{"rules":{}}`)
-	mustPut(t, inh.Store(), "/a/b/", `{"rules":{}}`)
-	paths, err := ListTree(context.Background(), inh.Store(), "/a/", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for v, err := range inh.ReadTree(context.Background(), paths) {
-		if err != nil || v.Revision != 0 {
-			t.Errorf("%s: revision %d, error %v; want 0, nil (cacheable reads carry no version)", v.Path, v.Revision, err)
-		}
+	for _, src := range sources {
+		t.Run(src.name, func(t *testing.T) {
+			ctx := context.Background()
+			source := src.open(t)
+			c, cache := newCacheableOver(t, source)
+			_, scans := source.(Scanner)
+			_, txn := source.(Transactional)
+			if _, ok := c.(Scanner); ok != scans {
+				t.Fatalf("cacheable over %s: Scanner %t, want %t", src.name, ok, scans)
+			}
+			if _, ok := c.(Transactional); ok != txn {
+				t.Fatalf("cacheable over %s: Transactional %t, want %t", src.name, ok, txn)
+			}
+
+			mustPut(t, c, "/a/", `{"rules":{}}`)
+			mustPut(t, c, "/a/b/", `{"rules":{}}`)
+			// /a/ is cached; a write that bypasses cacheable is not seen
+			// until it drops the key
+			_ = valueOf(t, c, "/a/")
+			mustPut(t, source, "/a/", `{"rules":{"x":{"type":"boolean","value":true}}}`)
+
+			inh := NewChambers(c, true)
+			paths, err := ListTree(ctx, inh.Store(), "/a/", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for v, err := range inh.ReadTree(ctx, paths) {
+				if err != nil || v.Revision != 0 {
+					t.Errorf("%s: revision %d, error %v; want 0, nil (cacheable reads carry no version)", v.Path, v.Revision, err)
+				}
+				if v.Path == "/a/" && len(v.Chamber.Rules) != 0 {
+					t.Errorf("/a/ = %v, want the cached chamber without rules", v.Chamber.Rules)
+				}
+			}
+			sc, ok := c.(Scanner)
+			if !ok {
+				return
+			}
+			for e, err := range sc.Scan(ctx, "/a/") {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := valueOf(t, c, e.Key); string(e.Value) != want || e.Version != 0 {
+					t.Errorf("Scan yielded %s = %s v%d, want %s v0, as Get reads it", e.Key, e.Value, e.Version, want)
+				}
+			}
+			// the scan filled the cache
+			if _, err := cache.Get(ctx, "/a/b/"); err != nil {
+				t.Errorf("/a/b/ is not cached after a scan: %v", err)
+			}
+		})
 	}
 }
 
@@ -465,19 +512,29 @@ func (c countingScanner) ScanKeys(ctx context.Context, prefix string) iter.Seq2[
 // locations each, and their tenant chambers) below two ancestors, as a
 // subtree read does: ListTree, then ReadTree. It reports the storage calls
 // (round trips, on a network backend) each read makes, with and without
-// Scan, and for the memory bucket, the requests a bucket would get.
+// Scan, and for the memory buckets, the requests a bucket would get.
 func BenchmarkSubtreeRead(b *testing.B) {
+	newBolt := func(b *testing.B) Storage {
+		s, err := NewBoltStorage(map[string]string{"path": b.TempDir()})
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(func() { _ = s.Close(context.Background()) })
+		return s
+	}
+	// buckets 1ms away, by benchmark: what their scans save is round trips
+	buckets := map[string]*memBucket{}
+	newBucket := func(name string) *memBucket {
+		buckets[name] = newMemBucket("realm")
+		return buckets[name]
+	}
 	open := map[string]func(b *testing.B) Scanner{
-		"bigcache": func(b *testing.B) Scanner { return mustScanner(b, testBigCache(b)) },
-		// a bucket 1ms away: what its scan saves is round trips
-		"memory bucket": func(b *testing.B) Scanner { return newMemBucket("realm") },
-		"boltdb": func(b *testing.B) Scanner {
-			s, err := NewBoltStorage(map[string]string{"path": b.TempDir()})
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.Cleanup(func() { _ = s.Close(context.Background()) })
-			return s.(Scanner)
+		"bigcache":              func(b *testing.B) Scanner { return mustScanner(b, testBigCache(b)) },
+		"memory bucket":         func(b *testing.B) Scanner { return newBucket("memory bucket") },
+		"boltdb":                func(b *testing.B) Scanner { return mustScanner(b, newBolt(b)) },
+		"cacheable over boltdb": func(b *testing.B) Scanner { return mustScanner(b, mustCacheable(b, newBolt(b))) },
+		"cacheable over memory bucket": func(b *testing.B) Scanner {
+			return mustScanner(b, mustCacheable(b, newBucket("cacheable over memory bucket")))
 		},
 	}
 	if os.Getenv(pgtest.EnvURL) != "" {
@@ -525,7 +582,7 @@ func BenchmarkSubtreeRead(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
-			bucket, _ := sc.(*memBucket)
+			bucket := buckets[name]
 			if bucket != nil {
 				bucket.delay = time.Millisecond
 			}

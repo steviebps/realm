@@ -457,8 +457,10 @@ Backends can implement optional interfaces (`pkg/storage/txn.go`,
   cannot stall writers; `gcs`, `s3`: one listing of the prefix, then a `Get`
   of each entry, ten at a time (`getInOrder`); `bigcache`: one pass over the
   cache). `file` lists a level at a time: a directory walk would read as
-  many directories. Subtree reads use it (see Request flow). `cacheable` does not pass
-  it on, so reads through a cache keep going through the cache.
+  many directories. Subtree reads use it (see Request flow). `cacheable` over
+  a `Scanner` is one, but never passes the source's `Scan` on: it lists with
+  the source's `ScanKeys` and reads each key through the cache, so reads
+  through a cache keep going through the cache.
 - **`HealthReporter`** — `Health()` reports trouble beyond failing reads
   (`postgres`, `etcd`: a change feed that has not caught up for 30 seconds), which
   fails `/readyz`.

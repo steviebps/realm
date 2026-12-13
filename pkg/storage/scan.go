@@ -14,8 +14,8 @@ import (
 // postgres, etcd), or in one listing and then the entries' reads, several at
 // a time (gcs, s3), or in one pass over memory (bigcache). Subtree reads (see
 // ListTree and ReadTree) use it when the storage implements it, so a wrapper
-// whose reads can differ from its source's, such as cacheable, must not pass
-// it on.
+// whose reads can differ from its source's must not pass its source's Scan
+// on: cacheable lists with the source's ScanKeys and reads through its cache.
 type Scanner interface {
 	Storage
 	// Scan yields the entry at prefix and every entry below it, in byte order
