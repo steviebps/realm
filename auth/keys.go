@@ -189,7 +189,7 @@ func (s *KeyStore) Verify(ctx context.Context, token string) (*Key, error) {
 
 	view := s.log.view.Load()
 	key, found := view.state.Keys[id]
-	if !found || time.Since(view.loadedAt) >= keyCacheTTL {
+	if !found || view.stale() {
 		// A known key keeps working on the stale view while another
 		// request reads it again; an unknown key waits for that read.
 		maxAge, wait := keyCacheTTL, false

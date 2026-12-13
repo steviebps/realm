@@ -7,13 +7,25 @@ import { checkExchange, type Exchange, operations, seen } from './contract.js';
 // scripts/e2e.sh runs it twice: against a server without auth
 // (REALM_E2E_ADDRESS), and against one with an admin key
 // (REALM_E2E_ADMIN_ADDRESS, REALM_E2E_ADMIN_KEY) and a signing key, which
-// serves the sign-in, key, and access log routes.
+// serves the sign-in, key, grant, and access log routes.
 const address = process.env.REALM_E2E_ADDRESS;
 const adminAddress = process.env.REALM_E2E_ADMIN_ADDRESS;
 const adminKey = process.env.REALM_E2E_ADMIN_KEY;
 
 /** The operations only a server with an auth config serves. */
-const needAuth = ['listKeys', 'createKey', 'revokeKey', 'readAccessLog', 'repairAccessLog', 'signIn', 'signInCallback', 'signOut'];
+const needAuth = [
+  'listKeys',
+  'createKey',
+  'revokeKey',
+  'listGrants',
+  'addGrant',
+  'removeGrant',
+  'readAccessLog',
+  'repairAccessLog',
+  'signIn',
+  'signInCallback',
+  'signOut',
+];
 
 const problems: string[] = [];
 
@@ -256,6 +268,22 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
 
     // a log that passes its checks has nothing to repair
     expect((await send(`${adminAddress}/v1/access/repair`, { method: 'POST', token: adminKey })).status).toBe(409);
+  });
+
+  it('manages stored grants', async () => {
+    const added = await send(`${adminAddress}/v1/grants`, { method: 'POST', token: adminKey, ...json({ role: 'editor', emails: ['dev@example.com'], paths: ['/contract/'] }) });
+    expect(added.status).toBe(201);
+    const { id } = JSON.parse(added.body).data as { id: string };
+    const list = await send(`${adminAddress}/v1/grants`, { token: adminKey });
+    expect(list.status).toBe(200);
+    expect((JSON.parse(list.body).data as { id?: string }[]).map((g) => g.id)).toContain(id);
+    expect((await send(`${adminAddress}/v1/grants`, { method: 'POST', token: adminKey, ...json({ role: 'admin', emails: ['dev@example.com'] }) })).status).toBe(400);
+    expect((await send(`${adminAddress}/v1/grants/${id}`, { method: 'DELETE', token: adminKey })).status).toBe(204);
+    expect((await send(`${adminAddress}/v1/grants/${id}`, { method: 'DELETE', token: adminKey })).status).toBe(404);
+
+    // each change is an entry of the access log
+    const log = await send(`${adminAddress}/v1/access?limit=2`, { token: adminKey });
+    expect((JSON.parse(log.body).data as { entries: { kind: string }[] }).entries.map((e) => e.kind)).toEqual(['grantRemoved', 'grantAdded']);
   });
 
   it('serves the sign-in routes', async () => {

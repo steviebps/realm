@@ -735,13 +735,20 @@ func TestParseNamedUser(t *testing.T) {
 // configured external URL.
 func realmServer(t *testing.T, configure func(*Config)) (*Authenticator, *httptest.Server) {
 	t.Helper()
+	return realmServerOn(t, newStorage(t), configure)
+}
+
+// realmServerOn is realmServer over strg: a replica of the realms started
+// on it.
+func realmServerOn(t *testing.T, strg storage.Storage, configure func(*Config)) (*Authenticator, *httptest.Server) {
+	t.Helper()
 	var handler http.Handler
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(srv.Close)
 
 	cfg := Config{ExternalURL: srv.URL, SessionSecret: testSecret}
 	configure(&cfg)
-	a, err := New(context.Background(), cfg, newStorage(t))
+	a, err := New(context.Background(), cfg, strg)
 	if err != nil {
 		t.Fatal(err)
 	}

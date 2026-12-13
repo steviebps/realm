@@ -1093,8 +1093,8 @@ sign-in, an admin key, or both. Without sign-in, nobody can use the web UI and
 only API keys work, which suits a container that only serves SDKs.
 
 Set a `signingKey` as well. realm records every access change (a key created
-or revoked, a config loaded) in a signed access log, and its API keys are
-what that log says. With a signing key, someone who can write realm's
+or revoked, a grant stored or removed, a config loaded) in a signed access
+log, and its API keys and stored grants are what that log says. With a signing key, someone who can write realm's
 storage but doesn't hold the key cannot add an API key. Make one, and give
 it to every server as an environment variable, like the other secrets:
 
@@ -1119,16 +1119,20 @@ that already has API keys, or to rotate it, refer to
 |---|---|
 | `viewer` | Read chambers and their history. |
 | `editor` | Also create, change, delete, and restore chambers. |
-| `admin` | Also manage API keys and the attribute catalog, and read the access log. Admin grants cannot be limited to `paths`. |
+| `admin` | Also manage API keys, stored grants, and the attribute catalog, and read the access log. Admin grants cannot be limited to `paths`. |
 
 Sign-in needs `providers` (OIDC issuers or GitHub, each with a client ID and
 secret), an `externalURL` whose `/v1/auth/callback/<provider name>` you
 register with each provider, a `sessionSecret` that every replica shares, and
 `access`, whose grants give roles by email, email domain, GitHub
 organization, or group (an OIDC provider's groups claim, or GitHub teams).
-A user who matches no grant cannot sign in. Refer to
-[docs/design/auth.md](docs/design/auth.md#configuration) and
-[Groups](docs/design/auth.md#groups).
+With a signing key, admins may also store grants of the `editor` and
+`viewer` roles, which add to the config's, with `POST /v1/grants` (and
+remove them with `DELETE /v1/grants/<id>`); `GET /v1/grants` lists them
+with the config's. A user who matches no grant cannot sign in. Refer to
+[docs/design/auth.md](docs/design/auth.md#configuration),
+[Groups](docs/design/auth.md#groups), and
+[Stored grants](docs/design/auth.md#stored-grants).
 
 ### Make the first API key
 
