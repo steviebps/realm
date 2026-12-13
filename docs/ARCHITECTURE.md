@@ -399,7 +399,7 @@ broker's current generation, each stored chamber is read at most once
 (`storage.BuildView`) and marshaled once, then handed to every stream that
 asks. A snapshot on a `Scanner` backend first fills the cache with one `Scan`
 of the root (`storage.ScanLayers`), shared by the streams of that root, so a
-stream's first load (and every resync and reconnect) is a range read rather
+stream's first load (and every resync and reconnect) is one scan rather
 than a read per chamber. A stream only shares what was read after the latest
 change announced before it asked, so it never receives a view read before the
 change that woke it. Shared reads are detached from the stream that started
@@ -450,11 +450,14 @@ Backends can implement optional interfaces (`pkg/storage/txn.go`,
   applying any; the error wraps `ErrInvalidPath`, which the server answers
   with 400.
 - **`Scanner`** — `Scan(ctx, prefix)` and `ScanKeys(ctx, prefix)` yield every
-  entry (or key) at or below a path in byte order of key, in one range read,
-  streamed where the backend allows (`postgres`: one statement over two index
-  ranges, skipping `/_realm/` at `/`; `etcd`: pages at one revision;
-  `boltdb`: one read transaction, copied out so a slow reader cannot stall
-  writers). Subtree reads use it (see Request flow). `cacheable` does not pass
+  entry (or key) at or below a path in byte order of key, without a listing
+  per level, streamed where the backend allows (`postgres`: one statement
+  over two index ranges, skipping `/_realm/` at `/`; `etcd`: pages at one
+  revision; `boltdb`: one read transaction, copied out so a slow reader
+  cannot stall writers; `gcs`, `s3`: one listing of the prefix, then a `Get`
+  of each entry, ten at a time (`getInOrder`); `bigcache`: one pass over the
+  cache). `file` lists a level at a time: a directory walk would read as
+  many directories. Subtree reads use it (see Request flow). `cacheable` does not pass
   it on, so reads through a cache keep going through the cache.
 - **`HealthReporter`** — `Health()` reports trouble beyond failing reads
   (`postgres`, `etcd`: a change feed that has not caught up for 30 seconds), which

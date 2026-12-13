@@ -26,24 +26,18 @@ func backends(t *testing.T) map[string]Storage {
 	if os.Getenv(etcdtest.EnvEndpoints) != "" {
 		confs["etcd"] = etcdtest.Options(t)
 	}
-	for _, name := range []string{"gcs", "s3"} {
-		if conf := bucketTestOptions(t, name); conf != nil {
-			confs[name] = conf
-		}
-	}
 	for name, conf := range confs {
 		s, err := StorageOptions[name](conf)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		t.Cleanup(func() {
-			if _, ok := conf["bucket"]; ok {
-				// a shared bucket keeps what a test leaves
-				clearStorage(t, s, "/")
-			}
-			_ = s.Close(context.Background())
-		})
+		t.Cleanup(func() { _ = s.Close(context.Background()) })
 		out[name] = s
+	}
+	for _, name := range []string{"gcs", "s3"} {
+		if s := openTestBucket(t, name); s != nil {
+			out[name] = s
+		}
 	}
 	return out
 }

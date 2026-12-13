@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 
 	gcs "cloud.google.com/go/storage"
 	"github.com/steviebps/realm/helper/logging"
@@ -196,6 +197,45 @@ func (s *GCSStorage) List(ctx context.Context, prefix string) ([]string, error) 
 	}
 
 	return listing.result(), nil
+}
+
+// Scan yields the entry at prefix and every entry below it, in key order (see
+// Scanner): one listing of the objects under it, then a Get of each entry,
+// scanFetchWindow at a time.
+func (s *GCSStorage) Scan(ctx context.Context, prefix string) iter.Seq2[*StorageEntry, error] {
+	return s.scan(ctx, prefix, s.listRange, s.Get)
+}
+
+// ScanKeys yields the keys Scan would yield, from the listing alone.
+func (s *GCSStorage) ScanKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
+	return s.scanKeys(ctx, prefix, s.listRange)
+}
+
+// listRange lists the object keys from start and before end (see
+// bucketLister). It lists in key order from StartOffset, and stops at end
+// itself rather than relying on EndOffset.
+func (s *GCSStorage) listRange(ctx context.Context, start, end string, add func(string)) error {
+	ctx, span := s.tracer.Start(ctx, "GCSStorage listRange", trace.WithAttributes(attribute.String("realm.gcs.start", start), attribute.String("realm.gcs.end", end)))
+	defer span.End()
+
+	query := &gcs.Query{Prefix: rangePrefix(start, end), StartOffset: start}
+	// "Name" is a known attribute, so this cannot fail
+	_ = query.SetAttrSelection([]string{"Name"})
+	objects := s.bucket.Objects(ctx, query)
+	for {
+		attrs, err := objects.Next()
+		if errors.Is(err, iterator.Done) {
+			return nil
+		}
+		if err != nil {
+			recordError(span, err)
+			return fmt.Errorf("failed to list objects: %w", err)
+		}
+		if end != "" && attrs.Name >= end {
+			return nil
+		}
+		add(attrs.Name)
+	}
 }
 
 func (s *GCSStorage) Close(ctx context.Context) error {

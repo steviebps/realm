@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"path"
 	"slices"
@@ -333,6 +334,77 @@ func (f *BigCacheStorage) Close(ctx context.Context) error {
 // expandPath splits a logical key into its directory and entry name. Keys are
 // logical, slash-separated paths (not OS file paths), so they are built with
 // the path package to stay identical across platforms.
+// Scan yields the entry at prefix and every entry below it, in key order (see
+// Scanner), from one pass over the cache, which List makes for each level.
+// Like boltdb, it copies the entries out before yielding any.
+func (f *BigCacheStorage) Scan(ctx context.Context, prefix string) iter.Seq2[*StorageEntry, error] {
+	return f.scan(ctx, "Scan", prefix, true)
+}
+
+// ScanKeys yields the keys Scan would yield, without keeping values.
+func (f *BigCacheStorage) ScanKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
+	return scanKeysOf(f.scan(ctx, "ScanKeys", prefix, false))
+}
+
+// scan runs Scan (with values) or ScanKeys (without), in a span named name.
+func (f *BigCacheStorage) scan(ctx context.Context, name, prefix string, values bool) iter.Seq2[*StorageEntry, error] {
+	return func(yield func(*StorageEntry, error) bool) {
+		entries, err := f.entriesBelow(ctx, name, prefix, values)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		for _, e := range entries {
+			if !yield(e, nil) {
+				return
+			}
+		}
+	}
+}
+
+// entriesBelow returns the entries Scan yields, sorted.
+func (f *BigCacheStorage) entriesBelow(ctx context.Context, name, prefix string, values bool) ([]*StorageEntry, error) {
+	ctx, span := f.tracer.Start(ctx, "BigCacheStorage "+name, trace.WithAttributes(attribute.String("realm.bigcache.prefix", prefix)))
+	defer span.End()
+	f.warn(ctx)
+
+	logging.Ctx(ctx).DebugCtx(ctx).Str("prefix", prefix).Msg("scan operation")
+
+	if err := ValidatePath(prefix); err != nil {
+		recordError(span, err)
+		return nil, err
+	}
+	// rooted and cleaned, as Get cleans the paths it reads
+	prefix = canonicalChamberPath(scanPrefix(prefix))
+
+	var entries []*StorageEntry
+	iterator := f.underlying.Iterator()
+	for iterator.SetNext() {
+		record, err := iterator.Value()
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			recordError(span, err)
+			return nil, err
+		}
+		// "/a/b/_bc" holds the entry at "/a/b/"
+		dir, ok := strings.CutSuffix(record.Key(), "/_"+bigCacheEntryKey)
+		key := dir + "/"
+		if !ok || !strings.HasPrefix(key, prefix) || scanSkips(prefix, key) {
+			continue
+		}
+		e := &StorageEntry{Key: key}
+		if values {
+			e.Value = record.Value()
+		}
+		entries = append(entries, e)
+	}
+	slices.SortFunc(entries, func(a, b *StorageEntry) int { return strings.Compare(a.Key, b.Key) })
+	span.SetAttributes(attribute.Int("realm.bigcache.entries", len(entries)))
+	return entries, nil
+}
+
 func (f *BigCacheStorage) expandPath(k string) (string, string) {
 	return path.Dir(k), "_" + path.Base(k)
 }

@@ -132,9 +132,15 @@ server keeps that cheap:
    other: a `/prod/` write that changes 500 views costs a stream about 19 KB
    rather than 1.2 MB.
 
-On storage that can read a range of keys in one query (Postgres, etcd,
-boltdb), a subtree read, and a stream's snapshot, list and read the subtree
-with one range read rather than a read per chamber.
+A subtree read, and a stream's snapshot, list and read the subtree in as
+few round trips as the storage allows:
+
+| Storage | Reads a subtree with |
+|---|---|
+| Postgres, etcd, boltdb | one range read |
+| S3, GCS | one listing, then the chambers' reads, 10 at a time |
+| bigcache | one pass over the cache |
+| file | a listing per level and a read per chamber, by design: a walk of the directories would read as many, and listing follows symlinks where a walk does not |
 
 ## Compression
 
@@ -235,7 +241,6 @@ silently too, the SDKs report which path a context resolved to
 ## Not covered yet
 
 - Resuming a stream from `Last-Event-ID`.
-- Range reads on the other backends (S3, GCS, file, bigcache) and through a
-  `cacheable` storage: a subtree read there lists each level of the tree and
-  reads each chamber.
+- Subtree reads through a `cacheable` storage, which list each level of the
+  tree and read each chamber.
 - Subtrees in the evaluation endpoint, or for `evaluate` keys.

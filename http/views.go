@@ -163,7 +163,7 @@ func (s *sharedViews) layer(ctx context.Context, p string) (storage.Layer, error
 }
 
 // prefill reads the chambers stored at paths (from ListTree, the root first)
-// with one range read when the storage can scan (see storage.ScanLayers), so
+// with one scan when the storage can scan (see storage.ScanLayers), so
 // that a snapshot's views are built without a read per chamber. Streams of the
 // same root share the scan, once per change; chambers already read since the
 // change are kept.

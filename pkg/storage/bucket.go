@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"context"
+	"iter"
 	"path"
 	"slices"
 	"strings"
@@ -66,6 +68,111 @@ func (b *bucketListing) addObject(key string) {
 func (b *bucketListing) result() []string {
 	slices.Sort(b.names)
 	return b.names
+}
+
+// bucketLister lists the object keys after start and before end (empty for
+// the bucket's end), calling add with each, in any order. Whether it lists
+// start itself does not matter: no entry's key is a range's start.
+type bucketLister func(ctx context.Context, start, end string, add func(key string)) error
+
+// rangePrefix returns the longest prefix of every key from start to end,
+// which narrows a listing of the range.
+func rangePrefix(start, end string) string {
+	if end == "" {
+		return ""
+	}
+	n := 0
+	for n < len(start) && n < len(end) && start[n] == end[n] {
+		n++
+	}
+	return start[:n]
+}
+
+// scanKeys yields the keys of the entries at and below prefix (see Scanner),
+// from one listing of the objects under it.
+func (l bucketLayout) scanKeys(ctx context.Context, prefix string, list bucketLister) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		keys, err := l.listKeys(ctx, prefix, list)
+		if err != nil {
+			yield("", err)
+			return
+		}
+		for _, key := range keys {
+			if !yield(key, nil) {
+				return
+			}
+		}
+	}
+}
+
+// scan yields the entries at and below prefix (see Scanner): one listing of
+// the objects under it, then a get of each entry, scanFetchWindow at a time.
+func (l bucketLayout) scan(ctx context.Context, prefix string, list bucketLister, get func(context.Context, string) (*StorageEntry, error)) iter.Seq2[*StorageEntry, error] {
+	return func(yield func(*StorageEntry, error) bool) {
+		keys, err := l.listKeys(ctx, prefix, list)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		getInOrder(ctx, keys, get)(yield)
+	}
+}
+
+// listKeys returns the logical paths of the entries at and below prefix,
+// sorted, listing the object keys of each of its scanRanges.
+func (l bucketLayout) listKeys(ctx context.Context, prefix string, list bucketLister) ([]string, error) {
+	if err := ValidatePath(prefix); err != nil {
+		return nil, err
+	}
+	// rooted and cleaned, as Get cleans the paths it reads
+	prefix = canonicalChamberPath(scanPrefix(prefix))
+	var keys []string
+	for _, r := range scanRanges(prefix) {
+		start, end := l.objectRange(r)
+		err := list(ctx, start, end, func(key string) {
+			if p, ok := l.entryPath(key); ok && !scanSkips(prefix, p) {
+				keys = append(keys, p)
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	// object keys sort differently: "a/B/_entry" before "a/_entry"
+	slices.Sort(keys)
+	return keys, nil
+}
+
+// objectRange maps a range of logical paths from scanRanges to the range of
+// object keys that holds their entries; an empty end is the bucket's end.
+func (l bucketLayout) objectRange(r [2]string) (start, end string) {
+	start = l.prefix + strings.TrimPrefix(r[0], "/")
+	switch {
+	case strings.HasPrefix(r[1], "/"):
+		end = l.prefix + r[1][1:]
+	case l.prefix != "":
+		// r[1] is "0", the end of every rooted path
+		end = strings.TrimSuffix(l.prefix, "/") + "0"
+	}
+	return start, end
+}
+
+// entryPath returns the logical path whose entry the object at key is, if it
+// is one Get reads.
+func (l bucketLayout) entryPath(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, l.prefix)
+	if !ok {
+		return "", false
+	}
+	dir, ok := strings.CutSuffix(rest, "_"+objectEntryKey)
+	if !ok {
+		return "", false
+	}
+	p := "/" + dir
+	if ValidatePath(p) != nil || l.objectKey(p) != key {
+		return "", false
+	}
+	return p, true
 }
 
 // withSlash adds a trailing slash to a non-empty key prefix that lacks one.

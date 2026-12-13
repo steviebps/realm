@@ -126,9 +126,9 @@ values, so reordering a schema is no change), or changes the type of a
 constrained flag must not leave a chamber below it serving a value the flag
 no longer allows. Once the chambers above have accepted the write (so a
 flag a parent seals is refused as sealed), the server lists the chambers
-below the path (`storage.ListTree`, one range read on Postgres, etcd, and
-boltdb), reads them (`storage.ReadLayers`: one scan there, one read each
-elsewhere), and **refuses** the write
+below the path (`storage.ListTree`, one scan on Postgres, etcd, boltdb, S3,
+GCS, and bigcache), reads them (`storage.ReadLayers`: one scan there, one
+read each elsewhere), and **refuses** the write
 when any serves a definition of the flag with another type or a refused
 value, naming up to ten of them:
 

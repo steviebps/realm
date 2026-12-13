@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steviebps/realm/pkg/storage/etcdtest"
@@ -122,7 +123,7 @@ func TestScanMatchesListAndGet(t *testing.T) {
 						if got[i].Key != want[i].Key || !bytes.Equal(got[i].Value, want[i].Value) || got[i].Version != want[i].Version {
 							t.Errorf("Scan(%s) entry %d = %s %s v%d, want %s %s v%d", prefix, i, got[i].Key, got[i].Value, got[i].Version, want[i].Key, want[i].Value, want[i].Version)
 						}
-						if got[i].Version == 0 {
+						if _, versioned := s.(Transactional); versioned && got[i].Version == 0 {
 							t.Errorf("Scan(%s) entry %s has no version", prefix, got[i].Key)
 						}
 					}
@@ -177,7 +178,7 @@ func testReadTreeMatches(t *testing.T, s Storage, root string, paths []string) {
 			}
 			continue
 		}
-		if v.Revision != e.Version || v.Revision == 0 {
+		if _, versioned := s.(Transactional); v.Revision != e.Version || versioned && v.Revision == 0 {
 			t.Errorf("%s: view revision %d, Get %d", v.Path, v.Revision, e.Version)
 		}
 	}
@@ -278,6 +279,89 @@ func TestScanContract(t *testing.T) {
 	}
 }
 
+// TestGetInOrder holds the reads behind bucket scans to their contract.
+func TestGetInOrder(t *testing.T) {
+	keys := make([]string, 25)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("/k%02d/", i)
+	}
+	ctx := context.Background()
+
+	t.Run("yields in key order, scanFetchWindow reads at a time", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var cur, peak atomic.Int64
+			get := func(ctx context.Context, key string) (*StorageEntry, error) {
+				n := cur.Add(1)
+				defer cur.Add(-1)
+				for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+				}
+				// later keys finish first
+				time.Sleep(time.Duration(len(keys)-slices.Index(keys, key)) * time.Millisecond)
+				return &StorageEntry{Key: key}, nil
+			}
+			if got := keysOf(collectScan(t, getInOrder(ctx, keys, get))); !slices.Equal(got, keys) {
+				t.Errorf("yielded %v, want %v", got, keys)
+			}
+			if p := peak.Load(); p != scanFetchWindow {
+				t.Errorf("%d reads at once, want %d", p, scanFetchWindow)
+			}
+		})
+	})
+
+	t.Run("skips keys not found, and ends at the first failure in key order", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			first, later := errors.New("first"), errors.New("later")
+			get := func(ctx context.Context, key string) (*StorageEntry, error) {
+				switch key {
+				case keys[1]:
+					return nil, &NotFoundError{key}
+				case keys[3]:
+					time.Sleep(time.Second)
+					return nil, first
+				case keys[5]:
+					return nil, later
+				}
+				return &StorageEntry{Key: key}, nil
+			}
+			var got []string
+			var err error
+			for e, e2 := range getInOrder(ctx, keys, get) {
+				if err = e2; err != nil {
+					break
+				}
+				got = append(got, e.Key)
+			}
+			if want := []string{keys[0], keys[2]}; !slices.Equal(got, want) || !errors.Is(err, first) {
+				t.Errorf("yielded %v, then %v; want %v, then %v", got, err, want, first)
+			}
+		})
+	})
+
+	t.Run("stopping early cancels the reads in flight and waits for them", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var started, canceled atomic.Int64
+			get := func(ctx context.Context, key string) (*StorageEntry, error) {
+				started.Add(1)
+				if key == keys[0] {
+					return &StorageEntry{Key: key}, nil
+				}
+				<-ctx.Done()
+				canceled.Add(1)
+				return nil, ctx.Err()
+			}
+			for _, err := range getInOrder(ctx, keys, get) {
+				if err != nil {
+					t.Fatalf("read of %s: %v", keys[0], err)
+				}
+				break
+			}
+			if s, c := started.Load(), canceled.Load(); c == 0 || s != c+1 {
+				t.Errorf("%d reads started, %d canceled; want every one after the first canceled before getInOrder returns", s, c)
+			}
+		})
+	})
+}
+
 // TestCacheableDoesNotScan verifies that subtree reads through cacheable go
 // through its cache, as every other read does: a scan of the source would
 // bypass the cache and the versions it hides.
@@ -345,9 +429,19 @@ func (c countingScanner) ScanKeys(ctx context.Context, prefix string) iter.Seq2[
 // locations each, and their tenant chambers) below two ancestors, as a
 // subtree read does: ListTree, then ReadTree. It reports the storage calls
 // (round trips, on a network backend) each read makes, with and without
-// Scan.
+// Scan, and for the memory bucket, the requests a bucket would get.
 func BenchmarkSubtreeRead(b *testing.B) {
 	open := map[string]func(b *testing.B) Scanner{
+		"bigcache": func(b *testing.B) Scanner {
+			s, err := NewBigCacheStorage(nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() { _ = s.Close(context.Background()) })
+			return s.(Scanner)
+		},
+		// a bucket 1ms away: what its scan saves is round trips
+		"memory bucket": func(b *testing.B) Scanner { return newMemBucket("realm") },
 		"boltdb": func(b *testing.B) Scanner {
 			s, err := NewBoltStorage(map[string]string{"path": b.TempDir()})
 			if err != nil {
@@ -377,6 +471,11 @@ func BenchmarkSubtreeRead(b *testing.B) {
 			return s.(Scanner)
 		}
 	}
+	for _, name := range []string{"gcs", "s3"} {
+		if bucketTestOptions(b, name) != nil {
+			open[name] = func(b *testing.B) Scanner { return openTestBucket(b, name).(Scanner) }
+		}
+	}
 	for name, open := range open {
 		b.Run(name, func(b *testing.B) {
 			ctx := context.Background()
@@ -393,9 +492,21 @@ func BenchmarkSubtreeRead(b *testing.B) {
 				}
 			}
 			for chunk := range slices.Chunk(ops, 100) {
-				if err := sc.(Transactional).Txn(ctx, nil, chunk); err != nil {
-					b.Fatal(err)
+				if txn, ok := sc.(Transactional); ok {
+					if err := txn.Txn(ctx, nil, chunk); err != nil {
+						b.Fatal(err)
+					}
+					continue
 				}
+				for _, op := range chunk {
+					if err := sc.Put(ctx, StorageEntry{Key: op.Key, Value: op.Value}); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+			bucket, _ := sc.(*memBucket)
+			if bucket != nil {
+				bucket.delay = time.Millisecond
 			}
 			calls := &atomic.Int64{}
 			counted := countingStorage{Storage: sc, calls: calls}
@@ -406,6 +517,9 @@ func BenchmarkSubtreeRead(b *testing.B) {
 				b.Run(way.name, func(b *testing.B) {
 					inh := NewChambers(way.s, true)
 					calls.Store(0)
+					if bucket != nil {
+						bucket.calls.Store(0)
+					}
 					views, reads := 0, 0
 					for b.Loop() {
 						reads++
@@ -424,6 +538,9 @@ func BenchmarkSubtreeRead(b *testing.B) {
 						b.Fatalf("%d views in %d reads, want 501 each", views, reads)
 					}
 					b.ReportMetric(float64(calls.Load())/float64(reads), "calls/op")
+					if bucket != nil {
+						b.ReportMetric(float64(bucket.calls.Load())/float64(reads), "requests/op")
+					}
 				})
 			}
 		})
