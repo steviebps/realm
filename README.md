@@ -231,7 +231,7 @@ flowchart LR
 | **Targeting rule** | A `value`, with optional `clauses`, `rollout`, `schedule`, and `id`. All clauses must match, so a rule without clauses matches every context. |
 | **Clause** | `{ "attribute", "op", "values" }`. A clause on an attribute that is not set never matches. |
 | **Rollout** | `{ "percentage", "bucketBy", "seed" }`. Limits a rule to a sticky percentage of the matching contexts. |
-| **Schedule** | `{ "start", "end" }`, RFC 3339 times with an offset (either may be left out, not both), such as `{ "start": "2026-11-27T00:00:00-05:00" }`. Limits a rule to one window of time, from `start` up to (not including) `end`, by the clock of the host that evaluates the flag. Windows do not repeat. |
+| **Schedule** | `{ "start", "end" }`, RFC 3339 times with an offset, such as `{ "start": "2026-11-27T00:00:00-05:00" }`. Either may be left out, but not both. Limits a rule to one window that never repeats, from `start` until `end` (excluded), by the clock of the host that evaluates the flag. |
 | **Evaluation context** | A `key` and a set of attributes that describe the subject of a request. |
 
 ### How realm evaluates a flag
@@ -241,9 +241,9 @@ flowchart LR
    time is inside the schedule, realm returns the value of that rule.
 3. If no rule applies, realm returns the default `value` of the flag.
 
-A context that is not in the rollout goes to the next rule. Rules in
-`pausedTargeting` are never examined (see
-[Turning targeting off](#turning-targeting-off)).
+When a context is outside a rule's rollout, or the time is outside its
+schedule, realm goes on to the next rule. Rules in `pausedTargeting` are never
+examined (see [Turning targeting off](#turning-targeting-off)).
 
 ### Example flag
 
@@ -545,9 +545,8 @@ docker run -p 8080:8080 \
 - **Streams.** Beyond `maxStreams`, new streams get 503 and clients retry with
   backoff. Streams close after about 20 to 25 minutes and clients reconnect, so
   a revoked key or expired session loses its stream within that time. A stream
-  whose client takes more than 30 seconds to accept an event is closed. When
-  storage fails, streams stay open and retry with backoff; clients keep the
-  values they have.
+  whose client takes over 30 seconds to accept an event is closed. When storage
+  fails, streams stay open and retry with backoff; clients keep their values.
 - **Browser security.** Responses forbid framing and MIME sniffing. The UI is
   served with a strict `Content-Security-Policy` (only its own scripts,
   styles, and fonts; requests only to this server). Only the evaluation
@@ -747,7 +746,7 @@ func main() {
 	// flags have loaded, else the latest failure) without loading again;
 	// after Stop, Start starts realm again.
 	if err := rlm.Start(); err != nil {
-		log.Printf("serving default flag values until realm is reachable: %v", err)
+		log.Printf("serving fallback values until realm is reachable: %v", err)
 	}
 	defer rlm.Stop()
 
@@ -773,8 +772,9 @@ func main() {
 
 The read methods are `Bool`, `String`, `Float64`, and `CustomValue` (decodes
 JSON into a value that you supply). If a flag is missing or has a different
-type, `Bool`, `String`, and `Float64` return your fallback and an error. For a full example
-with graceful shutdown, refer to [examples/go/main.go](examples/go/main.go).
+type, `Bool`, `String`, and `Float64` return your fallback, their last
+argument, and an error. For a full example with graceful shutdown, refer to
+[examples/go/main.go](examples/go/main.go).
 
 ### Set attributes for targeting
 
@@ -1016,7 +1016,7 @@ await realm.start().catch(() => {}); // on failure, it retries; getters return f
 realm.bool('new-checkout', { key: userId, attributes: { tenantId, locationId } }, false);
 ```
 
-- **Fallback to the nearest parent.** A request gets the chamber of the
+- **The deepest existing chamber wins.** A request gets the chamber of the
   deepest path that exists: a location without a chamber gets its tenant's,
   and a tenant without one gets the view of `/prod/tenants/` (which inherits
   `/prod/`). So you create a chamber only for a location that needs its own
@@ -1037,21 +1037,21 @@ For the HTTP API and the rules for templates, refer to
 
 ### Release flags and kill switches
 
-Set the fallback in your code to the safe state. The SDKs return that fallback
-whenever they have no value from realm: before the first load succeeds (for
-example, when realm is unreachable as your service starts), and when the flag
-is missing or has another type. For a release flag, the safe state is usually
-off, the code path that is already in production.
+Set your fallback to the safe state. The SDKs return it whenever they have no
+value from realm: before the first load succeeds (for example, when realm is
+unreachable as your service starts), and when the flag is missing or has
+another type. For a release flag, the safe state is usually off, the code path
+that is already in production.
 
 A kill switch turns off a feature that is already live. Name it so that
-`false` keeps the feature running (`search.disabled`, say), make `false` both
-its default value and your fallback, and seal it in `/prod/` so that no
-tenant's chamber can override it. To pull the feature, set its `value` to
-`true` in `/prod/`.
+`false` keeps the feature running (`search.disabled`, say). Make `false` its
+default value and your fallback, and seal it in `/prod/` so no tenant's
+chamber can override it. To pull the feature, set its `value` to `true` in
+`/prod/`.
 
 To pull a release flag in the middle of a rollout, turn its targeting off
 (see [Turning targeting off](#turning-targeting-off)): every context gets
-the default, and the rollout is kept for when you turn targeting back on.
+the default value, and the rollout is kept for when you turn targeting back on.
 
 ### What does not belong in realm
 
@@ -1079,8 +1079,8 @@ Authentication has three parts:
 - **API keys** for applications and automation. An `evaluate` key is for
   browsers: it can only evaluate flags, so you can put it in front-end code. A
   `read` key is for server SDKs. A `write` key is for automation. Keep `read`
-  and `write` keys secret: on requests with an `Origin` header, which browsers
-  send, the evaluation endpoint refuses them and the admin key with 403.
+  and `write` keys secret: the evaluation endpoint refuses them, like the admin
+  key, with 403 on requests with an `Origin` header, which browsers send.
   A key gives access to its path and to all chambers below it. A `read` or
   `write` key made with `--catalog` may also label values in the attribute
   catalog, so automation can name the tenants or locations it creates.
@@ -1099,10 +1099,10 @@ only API keys work, which suits a container that only serves SDKs.
 | `admin` | Also manage API keys and the attribute catalog. Admin grants cannot be limited to `paths`. |
 
 Sign-in needs `providers` (OIDC issuers or GitHub, each with a client ID and
-secret), an `externalURL` (register its `/v1/auth/callback/<provider name>`
-with each provider), a `sessionSecret` that every replica shares, and
+secret), an `externalURL` whose `/v1/auth/callback/<provider name>` you
+register with each provider, a `sessionSecret` that every replica shares, and
 `access`, whose grants give roles by email, email domain, or GitHub
-organization; a user who matches no grant cannot sign in. Refer to
+organization. A user who matches no grant cannot sign in. Refer to
 [docs/design/auth.md](docs/design/auth.md#configuration).
 
 ### Make the first API key
