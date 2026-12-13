@@ -110,7 +110,7 @@ func getInOrder(ctx context.Context, keys []string, get func(context.Context, st
 		slots := make([]chan result, min(scanFetchWindow, len(keys)))
 		read := func(i int) {
 			wg.Go(func() {
-				e, err := get(ctx, keys[i])
+				e, err := optional(get(ctx, keys[i]))
 				slots[i%len(slots)] <- result{e, err}
 			})
 		}
@@ -120,18 +120,15 @@ func getInOrder(ctx context.Context, keys []string, get func(context.Context, st
 		}
 		for i := range keys {
 			r := <-slots[i%len(slots)]
-			if r.err != nil && !isNotFoundErr(r.err) {
+			if r.err != nil {
 				yield(nil, r.err)
 				return
 			}
 			if next := i + len(slots); next < len(keys) {
 				read(next)
 			}
-			if r.err != nil {
-				// not found: deleted after it was listed
-				continue
-			}
-			if !yield(r.entry, nil) {
+			// no entry: it was deleted after it was listed
+			if r.entry != nil && !yield(r.entry, nil) {
 				return
 			}
 		}

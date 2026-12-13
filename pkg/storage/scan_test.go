@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -123,7 +124,7 @@ func TestScanMatchesListAndGet(t *testing.T) {
 						if got[i].Key != want[i].Key || !bytes.Equal(got[i].Value, want[i].Value) || got[i].Version != want[i].Version {
 							t.Errorf("Scan(%s) entry %d = %s %s v%d, want %s %s v%d", prefix, i, got[i].Key, got[i].Value, got[i].Version, want[i].Key, want[i].Value, want[i].Version)
 						}
-						if _, versioned := s.(Transactional); versioned && got[i].Version == 0 {
+						if isTransactional(s) && got[i].Version == 0 {
 							t.Errorf("Scan(%s) entry %s has no version", prefix, got[i].Key)
 						}
 					}
@@ -178,7 +179,7 @@ func testReadTreeMatches(t *testing.T, s Storage, root string, paths []string) {
 			}
 			continue
 		}
-		if _, versioned := s.(Transactional); v.Revision != e.Version || versioned && v.Revision == 0 {
+		if v.Revision != e.Version || isTransactional(s) && v.Revision == 0 {
 			t.Errorf("%s: view revision %d, Get %d", v.Path, v.Revision, e.Version)
 		}
 	}
@@ -289,12 +290,18 @@ func TestGetInOrder(t *testing.T) {
 
 	t.Run("yields in key order, scanFetchWindow reads at a time", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			var cur, peak atomic.Int64
+			var mu sync.Mutex
+			cur, peak := 0, 0
 			get := func(ctx context.Context, key string) (*StorageEntry, error) {
-				n := cur.Add(1)
-				defer cur.Add(-1)
-				for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
-				}
+				mu.Lock()
+				cur++
+				peak = max(peak, cur)
+				mu.Unlock()
+				defer func() {
+					mu.Lock()
+					cur--
+					mu.Unlock()
+				}()
 				// later keys finish first
 				time.Sleep(time.Duration(len(keys)-slices.Index(keys, key)) * time.Millisecond)
 				return &StorageEntry{Key: key}, nil
@@ -302,8 +309,8 @@ func TestGetInOrder(t *testing.T) {
 			if got := keysOf(collectScan(t, getInOrder(ctx, keys, get))); !slices.Equal(got, keys) {
 				t.Errorf("yielded %v, want %v", got, keys)
 			}
-			if p := peak.Load(); p != scanFetchWindow {
-				t.Errorf("%d reads at once, want %d", p, scanFetchWindow)
+			if peak != scanFetchWindow {
+				t.Errorf("%d reads at once, want %d", peak, scanFetchWindow)
 			}
 		})
 	})
@@ -432,14 +439,7 @@ func (c countingScanner) ScanKeys(ctx context.Context, prefix string) iter.Seq2[
 // Scan, and for the memory bucket, the requests a bucket would get.
 func BenchmarkSubtreeRead(b *testing.B) {
 	open := map[string]func(b *testing.B) Scanner{
-		"bigcache": func(b *testing.B) Scanner {
-			s, err := NewBigCacheStorage(nil)
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.Cleanup(func() { _ = s.Close(context.Background()) })
-			return s.(Scanner)
-		},
+		"bigcache": func(b *testing.B) Scanner { return mustScanner(b, testBigCache(b)) },
 		// a bucket 1ms away: what its scan saves is round trips
 		"memory bucket": func(b *testing.B) Scanner { return newMemBucket("realm") },
 		"boltdb": func(b *testing.B) Scanner {
@@ -472,8 +472,8 @@ func BenchmarkSubtreeRead(b *testing.B) {
 		}
 	}
 	for _, name := range []string{"gcs", "s3"} {
-		if bucketTestOptions(b, name) != nil {
-			open[name] = func(b *testing.B) Scanner { return openTestBucket(b, name).(Scanner) }
+		if s := openTestBucket(b, name); s != nil {
+			open[name] = func(b *testing.B) Scanner { return mustScanner(b, s) }
 		}
 	}
 	for name, open := range open {
@@ -492,16 +492,8 @@ func BenchmarkSubtreeRead(b *testing.B) {
 				}
 			}
 			for chunk := range slices.Chunk(ops, 100) {
-				if txn, ok := sc.(Transactional); ok {
-					if err := txn.Txn(ctx, nil, chunk); err != nil {
-						b.Fatal(err)
-					}
-					continue
-				}
-				for _, op := range chunk {
-					if err := sc.Put(ctx, StorageEntry{Key: op.Key, Value: op.Value}); err != nil {
-						b.Fatal(err)
-					}
+				if err := Update(ctx, sc, nil, func(map[string]*StorageEntry) ([]Op, error) { return chunk, nil }); err != nil {
+					b.Fatal(err)
 				}
 			}
 			bucket, _ := sc.(*memBucket)

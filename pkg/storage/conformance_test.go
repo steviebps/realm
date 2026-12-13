@@ -93,7 +93,7 @@ func scannerBackends() map[string]func(t *testing.T) Scanner {
 	return out
 }
 
-func mustScanner(t *testing.T, s Storage) Scanner {
+func mustScanner(t testing.TB, s Storage) Scanner {
 	t.Helper()
 	sc, ok := s.(Scanner)
 	if !ok {

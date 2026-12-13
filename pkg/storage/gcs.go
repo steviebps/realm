@@ -212,14 +212,14 @@ func (s *GCSStorage) ScanKeys(ctx context.Context, prefix string) iter.Seq2[stri
 	return scanKeysOf(s.scan(ctx, s.tracer, "GCSStorage ScanKeys", prefix, s.listRange, nil))
 }
 
-// listRange lists the object keys from start and before end (see
-// bucketLister). It lists in key order from StartOffset, and stops at end
-// itself rather than relying on EndOffset.
-func (s *GCSStorage) listRange(ctx context.Context, start, end string, add func(string)) error {
-	ctx, span := s.tracer.Start(ctx, "GCSStorage listRange", trace.WithAttributes(attribute.String("realm.gcs.start", start), attribute.String("realm.gcs.end", end)))
+// listRange lists the object keys under prefix from start (see
+// bucketLister). It lists in key order from StartOffset, until add returns
+// false.
+func (s *GCSStorage) listRange(ctx context.Context, prefix, start string, add func(string) bool) error {
+	ctx, span := s.tracer.Start(ctx, "GCSStorage listRange", trace.WithAttributes(attribute.String("realm.gcs.prefix", prefix), attribute.String("realm.gcs.start", start)))
 	defer span.End()
 
-	query := &gcs.Query{Prefix: rangePrefix(start, end), StartOffset: start}
+	query := &gcs.Query{Prefix: prefix, StartOffset: start}
 	// "Name" is a known attribute, so this cannot fail
 	_ = query.SetAttrSelection([]string{"Name"})
 	objects := s.bucket.Objects(ctx, query)
@@ -232,10 +232,9 @@ func (s *GCSStorage) listRange(ctx context.Context, start, end string, add func(
 			recordError(span, err)
 			return fmt.Errorf("failed to list objects: %w", err)
 		}
-		if end != "" && attrs.Name >= end {
+		if !add(attrs.Name) {
 			return nil
 		}
-		add(attrs.Name)
 	}
 }
 

@@ -74,10 +74,10 @@ func (b *bucketListing) result() []string {
 	return b.names
 }
 
-// bucketLister lists the object keys after start and before end (empty for
-// the bucket's end), calling add with each, in any order. Whether it lists
-// start itself does not matter: no entry's key is a range's start.
-type bucketLister func(ctx context.Context, start, end string, add func(key string)) error
+// bucketLister lists the object keys under prefix from start, in key order,
+// calling add with each until add returns false. Whether it lists start
+// itself does not matter: no entry's key is a range's start.
+type bucketLister func(ctx context.Context, prefix, start string, add func(key string) bool) error
 
 // rangePrefix returns the longest prefix of every key from start to end,
 // which narrows a listing of the range.
@@ -132,18 +132,22 @@ func (l bucketLayout) scan(ctx context.Context, tracer trace.Tracer, name, prefi
 // listKeys returns the logical paths of the entries at and below prefix,
 // sorted, listing the object keys of each of its scanRanges.
 func (l bucketLayout) listKeys(ctx context.Context, prefix string, list bucketLister) ([]string, error) {
-	if err := ValidatePath(prefix); err != nil {
+	// rooted and cleaned, as Get cleans the paths it reads
+	prefix, err := cleanChamberPath(scanPrefix(prefix))
+	if err != nil {
 		return nil, err
 	}
-	// rooted and cleaned, as Get cleans the paths it reads
-	prefix = canonicalChamberPath(scanPrefix(prefix))
 	var keys []string
 	for _, r := range scanRanges(prefix) {
 		start, end := l.objectRange(r)
-		err := list(ctx, start, end, func(key string) {
+		err := list(ctx, rangePrefix(start, end), start, func(key string) bool {
+			if end != "" && key >= end {
+				return false
+			}
 			if p, ok := l.entryPath(key); ok && !scanSkips(prefix, p) {
 				keys = append(keys, p)
 			}
+			return true
 		})
 		if err != nil {
 			return nil, err

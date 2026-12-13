@@ -220,16 +220,16 @@ func (s *S3Storage) ScanKeys(ctx context.Context, prefix string) iter.Seq2[strin
 	return scanKeysOf(s.scan(ctx, s.tracer, "S3Storage ScanKeys", prefix, s.listRange, nil))
 }
 
-// listRange lists the object keys after start and before end (see
+// listRange lists the object keys under prefix after start (see
 // bucketLister). ListObjectsV2 lists in key order from StartAfter, and has
-// no end bound, so it stops paging at end.
-func (s *S3Storage) listRange(ctx context.Context, start, end string, add func(string)) error {
-	ctx, span := s.tracer.Start(ctx, "S3Storage listRange", trace.WithAttributes(attribute.String("realm.s3.start", start), attribute.String("realm.s3.end", end)))
+// no end bound, so it stops paging once add returns false.
+func (s *S3Storage) listRange(ctx context.Context, prefix, start string, add func(string) bool) error {
+	ctx, span := s.tracer.Start(ctx, "S3Storage listRange", trace.WithAttributes(attribute.String("realm.s3.prefix", prefix), attribute.String("realm.s3.start", start)))
 	defer span.End()
 
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket)}
-	if p := rangePrefix(start, end); p != "" {
-		in.Prefix = aws.String(p)
+	if prefix != "" {
+		in.Prefix = aws.String(prefix)
 	}
 	if start != "" {
 		in.StartAfter = aws.String(start)
@@ -242,11 +242,9 @@ func (s *S3Storage) listRange(ctx context.Context, start, end string, add func(s
 			return fmt.Errorf("failed to list objects: %w", err)
 		}
 		for _, obj := range page.Contents {
-			key := aws.ToString(obj.Key)
-			if end != "" && key >= end {
+			if !add(aws.ToString(obj.Key)) {
 				return nil
 			}
-			add(key)
 		}
 	}
 	return nil

@@ -91,9 +91,16 @@ func openTestBucket(t testing.TB, name string) Storage {
 	if conf == nil {
 		return nil
 	}
+	return openBucket(t, name, conf)
+}
+
+// openBucket opens the bucket-backed store name with conf, clearing it after
+// the test.
+func openBucket(t testing.TB, name string, conf map[string]string) Storage {
+	t.Helper()
 	s, err := StorageOptions[name](conf)
 	if err != nil {
-		t.Fatalf("%s: %v", name, err)
+		t.Fatalf("open %s: %v", name, err)
 	}
 	t.Cleanup(func() {
 		// a shared bucket keeps what a test leaves
@@ -194,25 +201,23 @@ func (b *memBucket) List(_ context.Context, prefix string) ([]string, error) {
 	return listing.result(), nil
 }
 
-// list lists the keys after start and before end, a page of 1,000 a call,
-// as S3Storage lists them (see bucketLister), or from start when
-// listsStart, as GCSStorage does.
-func (b *memBucket) list(_ context.Context, start, end string, add func(string)) error {
+// list lists the keys under prefix after start, a page of 1,000 a call, as
+// S3Storage lists them (see bucketLister), or from start when listsStart,
+// as GCSStorage does.
+func (b *memBucket) list(_ context.Context, prefix, start string, add func(string) bool) error {
 	b.call()
-	prefix := rangePrefix(start, end)
 	n := 0
 	for _, key := range b.keys() {
 		if key < start || key == start && !b.listsStart || !strings.HasPrefix(key, prefix) {
 			continue
 		}
-		if end != "" && key >= end {
-			break
-		}
 		if n > 0 && n%1000 == 0 {
 			b.call()
 		}
 		n++
-		add(key)
+		if !add(key) {
+			break
+		}
 	}
 	return nil
 }
@@ -256,11 +261,15 @@ func TestBucketScanListsEntriesAlone(t *testing.T) {
 				t.Errorf("ScanKeys(/a/) = %v, want %v", got, want)
 			}
 
+			// the keys the scan reads on through, rather than stopping at
 			var listed []string
-			record := func(ctx context.Context, start, end string, add func(string)) error {
-				return b.list(ctx, start, end, func(key string) {
+			record := func(ctx context.Context, prefix, start string, add func(string) bool) error {
+				return b.list(ctx, prefix, start, func(key string) bool {
+					if !add(key) {
+						return false
+					}
 					listed = append(listed, key)
-					add(key)
+					return true
 				})
 			}
 			if _, err := b.listKeys(ctx, "/", record); err != nil {
@@ -309,20 +318,9 @@ func testBucketStorage(t *testing.T, name string) {
 	ctx := context.Background()
 	open := func(prefix string) Storage {
 		t.Helper()
-		c := map[string]string{}
-		for k, v := range conf {
-			c[k] = v
-		}
+		c := maps.Clone(conf)
 		c["prefix"] = prefix
-		s, err := StorageOptions[name](c)
-		if err != nil {
-			t.Fatalf("open %s: %v", name, err)
-		}
-		t.Cleanup(func() {
-			clearStorage(t, s, "/")
-			_ = s.Close(context.Background())
-		})
-		return s
+		return openBucket(t, name, c)
 	}
 	strg, other := open(conf["prefix"]+"/a"), open(conf["prefix"]+"/b")
 

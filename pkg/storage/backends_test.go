@@ -44,7 +44,7 @@ func backends(t *testing.T) map[string]Storage {
 
 // testBigCache returns an in-memory store, for tests that need any one
 // backend.
-func testBigCache(t *testing.T) Storage {
+func testBigCache(t testing.TB) Storage {
 	t.Helper()
 	s, err := NewBigCacheStorage(map[string]string{})
 	if err != nil {
