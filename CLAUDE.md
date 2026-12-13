@@ -203,6 +203,7 @@ make vuln         # govulncheck ./...   (CI runs it; Go fixes land via go.mod's 
 make run          # go run . server --dev   (bigcache, port 8080)
 make tidy         # go mod tidy
 make sdk-test     # typecheck, test, and build the TypeScript SDK
+make ui-test      # lint and test the React UI
 make e2e          # build, then scripts/e2e.sh against a real server
 ```
 
@@ -354,39 +355,37 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 
 ## How a change is made
 
-**The contract** is what realm promises: the cases in `sdk/conformance/`,
-`realm.schema.json` and `openapi.json` in `sdk/schema/`, the shared contract
-tests in `pkg/storage/conformance_test.go`, and the behavior `docs/design/`
-describes. Code moves to meet the contract. Adding to it is ordinary work;
-changing or removing what it already says is the user's call, so ask, with
-the reason, before that edit.
+**The contract** is what realm promises: the documents in
+`sdk/conformance/`, `sdk/schema/` (the API's contract), and `docs/design/`,
+the shared contract tests (`pkg/storage/conformance_test.go`), and every
+test that holds code to them (the architecture map names each suite).
+Adding to it is ordinary work. Before changing, skipping, or removing
+anything it already says, at any size of change, ask the user, with the
+reason.
 
 1. **Size it.** *Small* is a bug fix, a dependency bump, or a change a recipe
-   covers: go on. *Medium* is anything else the current design holds: plan
-   in chat (the files, the order, how you will verify it), and go on once the
-   user approves. *Large* is a new concept, or a change to the wire format or
-   to what a design doc says: write or amend the doc in `docs/design/`, and
-   go on once the user approves it.
+   covers: go on. *Large* is a new concept, or a change to what a design doc
+   says: write or amend the doc in `docs/design/`. *Medium* is everything
+   else: plan in chat (the files, the order, how you will verify it). Go on
+   with a medium or large change once the user approves its plan or doc.
 2. **Red first.** A bug fix starts from a test that goes red on the bug. New
    behavior the contract covers starts from its new cases (conformance
-   cases, schema, `openapi.json` operations), red before the code exists in
-   every suite that runs them (see `sdk/conformance/` in the architecture
-   map).
-3. **Code until green.** When the code shows the plan is wrong, amend the
-   plan: change only what the evidence (a file:line, a failing test)
-   disproves, and keep going while the scope and the contract stand; when
-   either would change, ask. When the same failure survives two fixes, stop
-   and bring the user what each attempt showed.
-4. **Verify.** `make test-race` (CI's gate), plus the TypeScript suites the
-   change reaches (`make sdk-test`; `npm test` in `http/realm-ui`). For
-   anything touching evaluation or the server, also run it end to end:
-   `make e2e` (the CLI, the API, and both SDKs against a real server), and
-   drive the change itself: `make run`, `PUT` a chamber via
-   `realm client put -f <file>` or curl, `GET` it back, and exercise the SDK
-   path. After a hot-path change, run the `alloc-guard` agent. Done when
-   each one passes.
-5. **Review** a medium or large change with `/code-review`, and fix each
+   cases, schema, `openapi.json` operations), red in every suite that runs
+   them.
+3. **Code until green.** When the code disproves part of the plan (a
+   file:line, a failing test), amend only that part; if the amendment
+   changes the scope, ask first. When the same failure survives two fixes,
+   stop and bring the user what each attempt showed.
+4. **Review** a medium or large change with `/code-review`, and fix each
    finding or say in the PR why not.
+5. **Verify**, after the review's fixes: `make test-race` and `make lint`
+   for a Go change; `make sdk-test` or `make ui-test` when the change
+   reaches the TypeScript SDK or the UI; `make e2e` for a change to
+   evaluation, the HTTP API, the CLI, or an SDK, and when it does not
+   exercise the new behavior, exercise that by hand against `make run`.
+   `make sdk-test` and `make e2e` each reinstall `sdk/typescript`'s
+   modules, so run them one after the other. After a hot-path change, run
+   the `alloc-guard` agent last, on its own.
 6. **Describe the PR**: what changed and how it was verified; each existing
    test or contract case it changed, and why; and, for a medium or large
    change, *Changed from the plan*: each amendment with its evidence.

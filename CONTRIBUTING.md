@@ -95,8 +95,9 @@ These mirror `CLAUDE.md`, which has more detail and recipes:
 - Add `RunParallel` benchmarks for hot evaluation paths (see
   `pkg/rule_test.go`, `pkg/rollout_test.go`).
 - For changes to evaluation or the server, verify end to end (run the server,
-  `PUT`/`GET` a chamber, exercise the SDK), not just unit tests. See the
-  verification guidance in `docs/ARCHITECTURE.md`.
+  `PUT`/`GET` a chamber, exercise the SDK), not just unit tests.
+  "How a change is made" in `CLAUDE.md` lists the checks for each kind of
+  change.
 
 ## Pull requests
 
