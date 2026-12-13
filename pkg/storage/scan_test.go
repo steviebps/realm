@@ -344,6 +344,35 @@ func TestGetInOrder(t *testing.T) {
 		})
 	})
 
+	t.Run("a slow read holds up none of the scanReadAhead keys after it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			keys := make([]string, 2*scanReadAhead)
+			for i := range keys {
+				keys[i] = fmt.Sprintf("/k%03d/", i)
+			}
+			var mu sync.Mutex
+			started := 0
+			get := func(ctx context.Context, key string) (*StorageEntry, error) {
+				mu.Lock()
+				started++
+				mu.Unlock()
+				if key == keys[0] {
+					time.Sleep(time.Second)
+					mu.Lock()
+					n := started
+					mu.Unlock()
+					if n != scanReadAhead {
+						t.Errorf("%d reads started while the first was slow, want %d", n, scanReadAhead)
+					}
+				}
+				return &StorageEntry{Key: key}, nil
+			}
+			if got := keysOf(collectScan(t, getInOrder(ctx, keys, get))); !slices.Equal(got, keys) {
+				t.Errorf("yielded %v, want %v", got, keys)
+			}
+		})
+	})
+
 	t.Run("stopping early cancels the reads in flight and waits for them", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var started, canceled atomic.Int64

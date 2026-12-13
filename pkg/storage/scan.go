@@ -86,11 +86,17 @@ func scanKeysOf(entries iter.Seq2[*StorageEntry, error]) iter.Seq2[string, error
 // scanFetchWindow is how many reads getInOrder keeps in flight.
 const scanFetchWindow = 10
 
-// getInOrder yields the entry get reads at each of keys, in order, reading
-// scanFetchWindow of them at a time. A key get does not find is skipped (it
-// was deleted after it was listed), and the first other failure, in key
-// order, ends it. When the caller stops early, it cancels the reads in flight
-// and waits for them.
+// scanReadAhead is how far past the entry it yields next getInOrder reads.
+// Reads that finish early wait for the caller to take them, so a slow read
+// holds up the others only once they are this far ahead of it.
+const scanReadAhead = 8 * scanFetchWindow
+
+// getInOrder yields the entry get reads at each of keys, in order. It keeps
+// scanFetchWindow reads in flight, starting each in key order as another
+// ends, up to scanReadAhead keys past the one it yields next. A key get does
+// not find is skipped (it was deleted after it was listed), and the first
+// other failure, in key order, ends it. When the caller stops early, it
+// cancels the reads in flight and waits for them.
 func getInOrder(ctx context.Context, keys []string, get func(context.Context, string) (*StorageEntry, error)) iter.Seq2[*StorageEntry, error] {
 	return func(yield func(*StorageEntry, error) bool) {
 		if len(keys) == 0 {
@@ -105,27 +111,42 @@ func getInOrder(ctx context.Context, keys []string, get func(context.Context, st
 			entry *StorageEntry
 			err   error
 		}
-		// the read of keys[i] answers in slots[i%len(slots)], which holds
-		// one result: it starts once the read before it in that slot is taken
-		slots := make([]chan result, min(scanFetchWindow, len(keys)))
-		read := func(i int) {
-			wg.Go(func() {
-				e, err := optional(get(ctx, keys[i]))
-				slots[i%len(slots)] <- result{e, err}
-			})
-		}
+		// the read of keys[i] answers in slots[i%len(slots)], which holds one
+		// result: it starts once the caller has taken the result before it
+		// in that slot (a token in free) and a read in flight has ended (a
+		// place in inFlight)
+		slots := make([]chan result, min(scanReadAhead, len(keys)))
+		free := make(chan struct{}, len(slots))
 		for i := range slots {
 			slots[i] = make(chan result, 1)
-			read(i)
+			free <- struct{}{}
 		}
+		inFlight := make(chan struct{}, scanFetchWindow)
+		wg.Go(func() {
+			for i, key := range keys {
+				select {
+				case <-free:
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case inFlight <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				wg.Go(func() {
+					e, err := optional(get(ctx, key))
+					<-inFlight
+					slots[i%len(slots)] <- result{e, err}
+				})
+			}
+		})
 		for i := range keys {
 			r := <-slots[i%len(slots)]
+			free <- struct{}{}
 			if r.err != nil {
 				yield(nil, r.err)
 				return
-			}
-			if next := i + len(slots); next < len(keys) {
-				read(next)
 			}
 			// no entry: it was deleted after it was listed
 			if r.entry != nil && !yield(r.entry, nil) {
