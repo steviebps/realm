@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/steviebps/realm/api"
 	"github.com/steviebps/realm/helper/logging"
 )
 
@@ -67,6 +69,87 @@ func TestUserAgent(t *testing.T) {
 	}
 	if !strings.HasPrefix(userAgent, "realm-go/") || userAgent == "realm-go/" {
 		t.Errorf("userAgent = %q", userAgent)
+	}
+}
+
+// TestWithOnBehalfOf verifies a request made with WithOnBehalfOf's context
+// names its user in X-Realm-On-Behalf-Of, as given, unless the request names
+// one itself, and that a request made without it names nobody.
+func TestWithOnBehalfOf(t *testing.T) {
+	var mu sync.Mutex
+	var named [][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		named = append(named, r.Header.Values(api.OnBehalfOfHeader))
+		mu.Unlock()
+	}))
+	defer srv.Close()
+	c, err := NewHttpClient(&HttpClientConfig{Address: srv.URL, Token: "key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	manager := WithOnBehalfOf(ctx, "manager@tenant.example")
+	body := func() io.Reader { return strings.NewReader(`{"rules":{}}`) }
+
+	tests := []struct {
+		name string
+		do   func() (*http.Response, error)
+		want []string
+	}{
+		{"none", func() (*http.Response, error) { return c.PerformRequest(ctx, http.MethodPost, "a", body()) }, nil},
+		{"named", func() (*http.Response, error) { return c.PerformRequest(manager, http.MethodPost, "a", body()) }, []string{"manager@tenant.example"}},
+		{"delete", func() (*http.Response, error) { return c.PerformRequest(manager, http.MethodDelete, "a", nil) }, []string{"manager@tenant.example"}},
+		{"named again", func() (*http.Response, error) {
+			return c.PerformRequest(WithOnBehalfOf(manager, "owner@tenant.example"), http.MethodPatch, "a", body())
+		}, []string{"owner@tenant.example"}},
+		{"beyond ASCII", func() (*http.Response, error) {
+			return c.PerformRequest(WithOnBehalfOf(ctx, "josé@tenant.example"), http.MethodPost, "a", body())
+		}, []string{"josé@tenant.example"}},
+		// for the server to refuse, rather than record a write naming nobody
+		{"blank", func() (*http.Response, error) {
+			return c.PerformRequest(WithOnBehalfOf(ctx, ""), http.MethodPost, "a", body())
+		}, []string{""}},
+		{"the request's own", func() (*http.Response, error) {
+			req, err := c.NewRequest(manager, http.MethodPost, "a", body())
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set(api.OnBehalfOfHeader, "ops@tenant.example")
+			return c.Do(req)
+		}, []string{"ops@tenant.example"}},
+		{"another endpoint", func() (*http.Response, error) {
+			req, err := c.NewAPIRequest(manager, http.MethodGet, "/v1/history/a/", nil)
+			if err != nil {
+				return nil, err
+			}
+			return c.Do(req)
+		}, []string{"manager@tenant.example"}},
+		{"watch", func() (*http.Response, error) { return c.Watch(manager, "a") }, []string{"manager@tenant.example"}},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res, err := tt.do()
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(named[i], tt.want) {
+				t.Errorf("%s = %q, want %q", api.OnBehalfOfHeader, named[i], tt.want)
+			}
+		})
+	}
+
+	// A name the header cannot carry fails the request before it is sent.
+	if _, err := c.PerformRequest(WithOnBehalfOf(ctx, "manager\r\nX-Injected: 1"), http.MethodPost, "a", body()); err == nil {
+		t.Error("a name holding a line break was sent")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(named) != len(tests) {
+		t.Errorf("the server saw %d requests, want %d", len(named), len(tests))
 	}
 }
 

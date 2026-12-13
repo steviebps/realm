@@ -105,10 +105,29 @@ type chamberRequest struct {
 	// statusErr, if set, may turn a response status into an error before the
 	// body is read.
 	statusErr func(status int) error
+	// onBehalfOf, if set, names the user the request is made for
+	// (client.WithOnBehalfOf).
+	onBehalfOf *string
 	// print writes the response's data to standard output.
 	print bool
 	// handle, if set, receives the response's data instead.
 	handle func(data json.RawMessage) error
+}
+
+// addOnBehalfOfFlag adds --on-behalf-of to cmd, a chamber write.
+func addOnBehalfOfFlag(cmd *cobra.Command) {
+	cmd.Flags().String("on-behalf-of", "", "user the change is made for, recorded in history beside the key (X-Realm-On-Behalf-Of); with auth on, needs a delegate key")
+}
+
+// onBehalfOf returns the user cmd's --on-behalf-of names, or nil when it is
+// not given. A blank one is returned too, for the server to refuse: a script
+// whose user went missing should fail, not record a change that names nobody.
+func onBehalfOf(cmd *cobra.Command) *string {
+	if !cmd.Flags().Changed("on-behalf-of") {
+		return nil
+	}
+	user, _ := cmd.Flags().GetString("on-behalf-of")
+	return &user
 }
 
 // runChamberRequest performs r against the server named by cmd's flags,
@@ -125,6 +144,9 @@ func runChamberRequest(cmd *cobra.Command, r chamberRequest) error {
 	c, err := newClient(cmd)
 	if err != nil {
 		return fail(err)
+	}
+	if r.onBehalfOf != nil {
+		ctx = client.WithOnBehalfOf(ctx, *r.onBehalfOf)
 	}
 	var body io.Reader
 	if r.body != nil {

@@ -379,6 +379,25 @@ and history records it beside the key that authenticated:
 - Restoring a revision in the UI is a new write by whoever restores it: it
   does not carry the old revision's `onBehalfOf`.
 
+A Go service names the user with `client.WithOnBehalfOf`, a context option:
+each request its `HttpClient` makes with the context carries the header, so
+it needn't build requests by hand. A script passes `--on-behalf-of` to
+`realm client put` or `realm client delete`:
+
+```go
+ctx = client.WithOnBehalfOf(ctx, "manager@tenant.example")
+res, err := c.PerformRequest(ctx, http.MethodPatch, "/prod/tenants/t-42/", body)
+```
+
+```bash
+realm client put /prod/tenants/t-42/ --file settings.json --on-behalf-of manager@tenant.example
+```
+
+Both send the name as given, a blank one included, so a user that went
+missing (an unset variable, say) fails the write with `400` rather than
+recording a change that names nobody. A write the service makes for itself
+uses a context, or a command, that names no one.
+
 **Trust.** realm records the claim and verifies nothing. The key's holder has
 already authenticated its user, and verifying the name would mean knowing
 every platform's identity provider. The named user gains no rights and loses
@@ -466,5 +485,7 @@ which history records beside it as the key's claim: see
 - For delegate keys: limiting whom a key may name (say, `*@tenant.example`),
   requiring the header on every write of a key, verified assertions (a
   signed token from the platform's identity provider, recorded beside
-  `onBehalfOf` rather than changing what it means), and filtering history by
-  the user named.
+  `onBehalfOf` rather than changing what it means), filtering history by
+  the user named, and recording the user in each write's access log line
+  (whether in full or as a hash is open: logs are often kept longer, and
+  seen more widely, than history).

@@ -248,6 +248,18 @@ if cli "$token" keys list >/dev/null 2>&1; then fail "minted key managed keys"; 
 curl -s -H "Authorization: Bearer $admin" "$auth_addr/v1/history/prod/app/" | grep -q "\"key:e2e ($id)\"" ||
   fail "history does not attribute the write to key:e2e ($id)"
 
+# A delegate key names the user it acts for, and history records both; an
+# ordinary key that names one is refused.
+delegate=$(cli "$admin" keys create --name e2e-delegate --access write --path /prod/ --delegate 2>/dev/null) ||
+  fail "admin key could not create a delegate key"
+cli "$delegate" put /prod/app/ -f "$work/chamber.json" --on-behalf-of manager@tenant.example >/dev/null 2>&1 ||
+  fail "delegate key could not name the user it acts for"
+curl -s -H "Authorization: Bearer $admin" "$auth_addr/v1/history/prod/app/" | grep -q '"onBehalfOf": *"manager@tenant.example"' ||
+  fail "history does not record the user the delegate key named"
+if cli "$token" put /prod/app/ -f "$work/chamber.json" --on-behalf-of manager@tenant.example >/dev/null 2>&1; then
+  fail "a key without the capability named the user it acts for"
+fi
+
 cli "$admin" keys revoke "$id" 2>/dev/null || fail "admin key could not revoke $id"
 [ "$(tok=$token status GET "$auth_addr/v1/chambers/prod/app/")" = 401 ] || fail "revoked key still works"
 [ "$(tok=$admin status GET "$auth_addr/v1/keys")" = 200 ] || fail "admin key stopped working"
@@ -258,6 +270,6 @@ echo "== the API's responses against its OpenAPI document, with auth"
 kill -TERM "$pid"
 wait "$pid" 2>/dev/null || true
 pid=
-if grep -qF -e "$admin" -e "${token#realm_*_}" -e "${reader#realm_*_}" "$log"; then fail "a secret was written to the server log"; fi
+if grep -qF -e "$admin" -e "${token#realm_*_}" -e "${reader#realm_*_}" -e "${delegate#realm_*_}" "$log"; then fail "a secret was written to the server log"; fi
 
 echo "PASS"

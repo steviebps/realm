@@ -7,13 +7,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/steviebps/realm/api"
 	"github.com/steviebps/realm/auth"
 )
 
 // onBehalfOf returns the headers naming user as the one a change is
 // made for.
 func onBehalfOf(user string) http.Header {
-	return http.Header{OnBehalfOfHeader: {user}}
+	return http.Header{api.OnBehalfOfHeader: {user}}
 }
 
 // revisions returns the history of the chamber at path, newest first, read
@@ -68,11 +69,11 @@ func TestDelegateWrites(t *testing.T) {
 		{"the name is trimmed", asDelegate, http.MethodPost, onBehalfOf("  user-42 "), "", http.StatusCreated, "user-42", ""},
 		{"a delegate key's write without the header records the key alone", asDelegate, http.MethodPost, nil, "", http.StatusCreated, "", ""},
 		{"a blank name is refused", asDelegate, http.MethodPost, onBehalfOf("  "), "", http.StatusBadRequest, "", "must not be blank"},
-		{"two names are refused", asDelegate, http.MethodPost, http.Header{OnBehalfOfHeader: {manager, "other@tenant.example"}}, "", http.StatusBadRequest, "", "only once"},
+		{"two names are refused", asDelegate, http.MethodPost, http.Header{api.OnBehalfOfHeader: {manager, "other@tenant.example"}}, "", http.StatusBadRequest, "", "only once"},
 		{"a write outside the key's path is refused as before", asDelegate, http.MethodPost, onBehalfOf(manager), "/staging/", http.StatusForbidden, "", "not allowed to change"},
 		{"a write key without the capability is refused", asWriteKey, http.MethodPost, onBehalfOf(manager), "", http.StatusForbidden, "", "this key may not name the user it acts for; create a delegate key"},
 		{"... even with a blank name", asWriteKey, http.MethodPatch, onBehalfOf(""), "", http.StatusForbidden, "", "create a delegate key"},
-		{"... or two names", asWriteKey, http.MethodPost, http.Header{OnBehalfOfHeader: {manager, manager}}, "", http.StatusForbidden, "", "create a delegate key"},
+		{"... or two names", asWriteKey, http.MethodPost, http.Header{api.OnBehalfOfHeader: {manager, manager}}, "", http.StatusForbidden, "", "create a delegate key"},
 		{"a read key may not write, whatever the header says", asReadKey, http.MethodPost, onBehalfOf(manager), "", http.StatusForbidden, "", "not allowed to change"},
 		{"the admin key is refused", asAdminKey, http.MethodDelete, onBehalfOf(manager), "", http.StatusForbidden, "", "only delegate keys may name the user they act for"},
 		{"a signed-in admin is refused", asAdmin, http.MethodPost, onBehalfOf(manager), "", http.StatusForbidden, "", "only delegate keys"},
@@ -233,11 +234,11 @@ func TestDelegateKeysAPI(t *testing.T) {
 func TestOnBehalfOfWithoutAuth(t *testing.T) {
 	srv := newInheritableTestServer(t)
 	url := srv.URL + "/v1/chambers/app/"
-	named := map[string]string{ActorHeader: "settings-api", OnBehalfOfHeader: " manager@tenant.example "}
+	named := map[string]string{ActorHeader: "settings-api", api.OnBehalfOfHeader: " manager@tenant.example "}
 	if resp, out := do(t, http.MethodPost, url, chamberBody, named); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("named write = %d %v", resp.StatusCode, out.Errors)
 	}
-	if resp, out := do(t, http.MethodPost, url, chamberBody, map[string]string{OnBehalfOfHeader: "\t"}); resp.StatusCode != http.StatusBadRequest {
+	if resp, out := do(t, http.MethodPost, url, chamberBody, map[string]string{api.OnBehalfOfHeader: "\t"}); resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("blank name = %d %v, want 400", resp.StatusCode, out.Errors)
 	}
 	if resp, out := do(t, http.MethodPatch, url, chamberBody, nil); resp.StatusCode != http.StatusNoContent {
