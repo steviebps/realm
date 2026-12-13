@@ -40,7 +40,8 @@ var (
 // Credentials: GOOGLE_APPLICATION_CREDENTIALS, gcloud, workload identity on
 // Kubernetes, the metadata server). To use an emulator such as
 // fake-gcs-server, set STORAGE_EMULATOR_HOST rather than endpoint: the client
-// then sends no credentials.
+// then sends no credentials, and reads objects from that host, which must be
+// the emulator's public host (fake-gcs-server -public-host) or reads 404.
 func NewGCSStorage(conf map[string]string) (Storage, error) {
 	if conf["bucket"] == "" {
 		return nil, fmt.Errorf("'bucket' must be set")
