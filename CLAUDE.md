@@ -51,7 +51,8 @@ Every access change (a key created or revoked, a config's access settings
 loaded) is an entry of the **signed access log** (`/_realm/access/`),
 hash-chained and, with `auth.signingKey` (ECDSA P-256), signed: realm's API
 keys are what it says, so someone who can only write the storage cannot add
-one; admins read it, and repair it after a failed check, at `/v1/access`.
+one; admins read it, and repair it after a failed check, at `/v1/access`
+and on the UI's Access page (a banner tells them of a failed check).
 Browsers use **server-side evaluation** (`POST /v1/evaluate/<path>`, with
 public `evaluate` keys) through the **TypeScript SDK** (`sdk/typescript`),
 which also evaluates locally for Node services, and renders React pages on

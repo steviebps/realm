@@ -573,9 +573,7 @@ func TestKeyStore(t *testing.T) {
 		t.Errorf("revoked key still verifies: %v", err)
 	}
 	// the other process notices once its cache expires
-	stale := *other.log.view.Load()
-	stale.loadedAt = time.Now().Add(-keyCacheTTL - time.Second)
-	other.log.view.Store(&stale)
+	age(other.log, keyCacheTTL+time.Second)
 	if _, err := other.Verify(ctx, token); !errors.Is(err, ErrInvalidKey) {
 		t.Errorf("revoked key still verifies in another process: %v", err)
 	}

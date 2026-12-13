@@ -132,6 +132,13 @@ func TestAccessLogAPI(t *testing.T) {
 	if p.Problem == nil || p.Problem.Reason != "signature" || p.Problem.Seq != 3 || !p.Entries[0].Ignored || p.Entries[1].Ignored {
 		t.Errorf("page after an unsigned entry = %+v (problem %+v)", p.Entries, p.Problem)
 	}
+	// admins are told, in /v1/auth/me, for the UI's banner; nobody else is
+	if problem := meProblem(t, srv.URL, testAdminKey); problem == nil || problem.Reason != "signature" || problem.Seq != 3 {
+		t.Errorf("an admin's accessLogProblem = %+v, want the unsigned entry 3", problem)
+	}
+	if problem := meProblem(t, srv.URL, created.Token); problem != nil {
+		t.Errorf("a key's accessLogProblem = %+v, want none", problem)
+	}
 	for _, tt := range []struct{ method, path, body string }{
 		{http.MethodPost, "/v1/keys", `{"name":"x","access":"read"}`},
 		{http.MethodDelete, "/v1/keys/" + created.Key.ID, ""},
@@ -150,4 +157,20 @@ func TestAccessLogAPI(t *testing.T) {
 	if status, out := call(t, nil, http.MethodPost, srv.URL+"/v1/keys", `{"name":"after","access":"read"}`, testAdminKey); status != http.StatusCreated {
 		t.Errorf("create key after the repair = %d %v", status, out.Errors)
 	}
+	if problem := meProblem(t, srv.URL, testAdminKey); problem != nil {
+		t.Errorf("an admin's accessLogProblem after the repair = %+v, want none", problem)
+	}
+}
+
+// meProblem returns accessLogProblem from /v1/auth/me, as token sees it.
+func meProblem(t *testing.T, base, token string) *auth.LogProblem {
+	t.Helper()
+	status, out := call(t, nil, http.MethodGet, base+"/v1/auth/me", "", token)
+	var me struct {
+		AccessLogProblem *auth.LogProblem `json:"accessLogProblem"`
+	}
+	if status != http.StatusOK || json.Unmarshal(out.Data, &me) != nil {
+		t.Fatalf("/v1/auth/me = %d %s", status, out.Data)
+	}
+	return me.AccessLogProblem
 }

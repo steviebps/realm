@@ -1,4 +1,6 @@
 import type {
+  AccessLogEntry,
+  AccessLogPage,
   ApiKey,
   Catalog,
   Chamber,
@@ -263,3 +265,11 @@ export const createKey = async (key: NewKey) =>
 export const revokeKey = async (id: string) => {
   await request(`/v1/keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
 };
+
+/** A page of the access log, newest first: from the newest entry, or the entries before the entry numbered before. */
+export const getAccessLog = async (before?: number) =>
+  (await request<AccessLogPage>(`/v1/access${before ? `?before=${before}` : ''}`)).data;
+
+/** Repairs an access log that failed its checks, returning the checkpoint written. */
+export const repairAccessLog = async () =>
+  (await request<AccessLogEntry>('/v1/access/repair', { method: 'POST' })).data;

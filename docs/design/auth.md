@@ -604,10 +604,10 @@ to realm, and limit and watch it:
 
 ## Groups, stored grants, and the access log
 
-Status: **groups, the access log, and its signing key are built**
-(described in [Groups](#groups), [The access log](#the-access-log), and
-[The signing key](#the-signing-key)); the Access page and stored grants are
-**designed, not built**. It
+Status: **groups, the access log, its signing key, and the Access page's
+log are built** (described in [Groups](#groups),
+[The access log](#the-access-log), and [The signing key](#the-signing-key));
+stored grants, and the Access page's grants, are **designed, not built**. It
 changes one earlier decision: that roles are granted only in the config.
 
 Two problems with grants in the config:
@@ -779,14 +779,19 @@ DELETE /v1/grants/<id>     remove
 - **Propagation:** replicas pick up changes as they do keys: new grants
   within 5 seconds, removals within 30.
 
-The **Access page** is for admins only. It lists:
+The **Access page** (`/ui/_realm/access`: under `/_realm/`, which no
+chamber's path can be) is for admins only. It lists:
 
 - stored grants, which admins can add and remove
 - the config's grants, read-only and marked "from the config"
 - the access log: who changed what, and when, config loads and their
-  settings included
+  settings included, a page at a time. When the log fails its checks, the
+  page says why, marks the entries ignored, and offers a repair (not for a
+  rollback); every other page shows admins a banner, from
+  `accessLogProblem` in `/v1/auth/me`.
 
-It never shows key hashes.
+It never shows key hashes. The log is built; the grants come with stored
+grants.
 
 ### Upgrading
 
@@ -837,7 +842,7 @@ Later, and not planned yet:
 
 ## Not yet built
 
-- Stored grants and the Access page: see
+- Stored grants, and the Access page's grants: see
   [Groups, stored grants, and the access log](#groups-stored-grants-and-the-access-log).
 - `realm login` for people using the CLI (OIDC device flow); the CLI uses keys.
 - Administrators of a path, who would manage the keys scoped beneath it.

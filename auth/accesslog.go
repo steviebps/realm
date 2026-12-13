@@ -211,6 +211,9 @@ type AccessLog struct {
 	mu sync.Mutex
 	// view is what this server knows; immutable once stored.
 	view atomic.Pointer[accessView]
+	// problemReadFailedAt is when a read of CurrentProblem last failed (Unix
+	// nanoseconds), so that it is not tried again at once.
+	problemReadFailedAt atomic.Int64
 }
 
 // accessView is what one server knows of the access log.
@@ -406,6 +409,47 @@ func seqsAfter(seq uint64, head *logHead) []uint64 {
 // Problem returns why this server ignores entries of the log, or nil.
 func (l *AccessLog) Problem() *LogProblem {
 	return l.view.Load().problem
+}
+
+// CurrentProblem is Problem as of a read of the log at most a few seconds
+// old: it reads the log again when this server last did longer ago, unless
+// a request is reading or writing it at that moment. A failed read is
+// logged, and the problem seen last returned; the next read waits as long.
+// An unsigned log has none.
+func (l *AccessLog) CurrentProblem(ctx context.Context) *LogProblem {
+	if l.signer == nil {
+		return nil
+	}
+	if time.Since(time.Unix(0, l.problemReadFailedAt.Load())) >= keyRefreshInterval {
+		if _, err := l.refreshIfOlder(ctx, keyRefreshInterval, false); err != nil {
+			l.problemReadFailedAt.Store(time.Now().UnixNano())
+			logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not read the access log")
+		}
+	}
+	return l.view.Load().problem
+}
+
+// refreshIfOlder returns this server's view, read again from storage first
+// when it is older than maxAge. With wait, it waits for a read or write in
+// progress, and reads unless that one left a view young enough; without,
+// it returns the view as it is while another is in progress.
+func (l *AccessLog) refreshIfOlder(ctx context.Context, maxAge time.Duration, wait bool) (*accessView, error) {
+	if v := l.view.Load(); time.Since(v.loadedAt) < maxAge {
+		return v, nil
+	}
+	if wait {
+		l.mu.Lock()
+	} else if !l.mu.TryLock() {
+		return l.view.Load(), nil
+	}
+	defer l.mu.Unlock()
+	if v := l.view.Load(); time.Since(v.loadedAt) < maxAge {
+		return v, nil
+	}
+	if err := l.refreshLocked(ctx); err != nil {
+		return nil, err
+	}
+	return l.view.Load(), nil
 }
 
 // refresh brings this server's view up to date with storage.

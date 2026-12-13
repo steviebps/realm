@@ -774,3 +774,61 @@ func TestSigningKeyConfig(t *testing.T) {
 		})
 	}
 }
+
+// TestAccessLogCurrentProblem checks that CurrentProblem reads the log
+// again once this server's view is a few seconds old, and not before.
+func TestAccessLogCurrentProblem(t *testing.T) {
+	signing, _ := testSigningKey(t)
+	strg := newStorage(t)
+	a := startServer(t, strg, Config{SigningKey: signing})
+	l := a.AccessLog()
+	ctx := context.Background()
+
+	writeEntry(t, strg, Entry{Seq: 2, Time: time.Now().UTC(), Actor: "attacker", Kind: EntryKeyCreated, Key: &planted}, "")
+	if p := l.CurrentProblem(ctx); p != nil {
+		t.Errorf("CurrentProblem on a view just read = %+v, want it not read again", p)
+	}
+
+	age(l, keyRefreshInterval)
+	if p := l.CurrentProblem(ctx); p == nil || p.Reason != problemSignature || p.Seq != 2 {
+		t.Errorf("CurrentProblem on an aged view = %+v, want the unsigned entry 2", p)
+	}
+
+	// a read that fails is not tried again at once
+	failing := &failingGets{Storage: strg}
+	l.strg = failing
+	age(l, keyRefreshInterval)
+	l.CurrentProblem(ctx)
+	l.CurrentProblem(ctx)
+	if failing.gets != 1 {
+		t.Errorf("CurrentProblem read a failing log %d times, want once", failing.gets)
+	}
+	l.strg = strg
+
+	// an unsigned log has no problem to find, so it is never read for one
+	u := startServer(t, newStorage(t), Config{}).AccessLog()
+	age(u, time.Hour)
+	before := u.view.Load()
+	if p := u.CurrentProblem(ctx); p != nil || u.view.Load() != before {
+		t.Errorf("CurrentProblem of an unsigned log = %+v, read again: %v", p, u.view.Load() != before)
+	}
+}
+
+// age makes l's view as old as d, as if this server read the log that long
+// ago.
+func age(l *AccessLog, d time.Duration) {
+	aged := *l.view.Load()
+	aged.loadedAt = time.Now().Add(-d)
+	l.view.Store(&aged)
+}
+
+// failingGets is storage whose reads fail, counting them.
+type failingGets struct {
+	storage.Storage
+	gets int
+}
+
+func (f *failingGets) Get(context.Context, string) (*storage.StorageEntry, error) {
+	f.gets++
+	return nil, errors.New("storage is down")
+}
