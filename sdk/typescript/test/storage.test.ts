@@ -452,27 +452,25 @@ describe('BrowserClient startingValues', () => {
     const realm = await setup();
     const seeded = memoryStorage();
     await seed(realm.address, seeded, { key: 'vip' });
-    const counted = (storage: ReturnType<typeof asyncStorage>) => {
-      const reads: string[] = [];
-      return { reads, storage: { ...storage, getItem: (key: string) => (reads.push(key), storage.getItem(key)) } };
-    };
     const opts = { address: realm.address, path: '/prod/web/', fetch: offline, onError: () => {} };
 
     // the client's own context was read when it was constructed
-    const first = counted(asyncStorage(seeded.items));
-    const client = new BrowserClient({ ...opts, context: { key: 'u1' }, storage: first.storage });
-    expect(first.reads.length).toBe(1);
+    const first = asyncStorage(seeded.items);
+    const firstReads = vi.spyOn(first, 'getItem');
+    const client = new BrowserClient({ ...opts, context: { key: 'u1' }, storage: first });
+    expect(firstReads).toHaveBeenCalledTimes(1);
     expect(client.startingValues({ key: 'vip' })).toBeUndefined();
     expect(client.startingValues({ key: 'vip' })).toBeUndefined();
-    expect(first.reads.length).toBe(1);
+    expect(firstReads).toHaveBeenCalledTimes(1);
 
     // a server render's values kept it from reading
-    const second = counted(asyncStorage(seeded.items));
-    const rendered = new BrowserClient({ ...opts, initialState: { context: { key: 'u1' }, flags: betaFalse }, storage: second.storage });
-    expect(second.reads.length).toBe(0);
+    const second = asyncStorage(seeded.items);
+    const secondReads = vi.spyOn(second, 'getItem');
+    const rendered = new BrowserClient({ ...opts, initialState: { context: { key: 'u1' }, flags: betaFalse }, storage: second });
+    expect(secondReads).not.toHaveBeenCalled();
     expect(rendered.startingValues({ key: 'vip' })).toBeUndefined();
     expect(rendered.startingValues({ key: 'vip' })).toBeUndefined();
-    expect(second.reads.length).toBe(1);
+    expect(secondReads).toHaveBeenCalledTimes(1);
   });
 });
 

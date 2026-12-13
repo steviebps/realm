@@ -149,16 +149,20 @@ export function RealmProvider({ client, context, children }: RealmProviderProps)
     () => (typeof client.renderedValues === 'function' ? client.renderedValues(keyed) : undefined),
     [client, keyed],
   );
-  // Until the effect has handed the client this render's context, the
-  // values it will start from for it (see startingValues), so hooks never
-  // render fallbacks the client is about to replace. A client that lacks
-  // startingValues has none.
-  const starting = useCallback(
-    () => (keyed !== undefined && typeof client.startingValues === 'function' ? client.startingValues(keyed) : undefined),
-    [client, keyed],
-  );
   // The client's values for this render's context: its own once they are
-  // for it, and the starting ones until then.
+  // for it; until the effect has handed it the context, those it will start
+  // from (see startingValues), read once per context, so hooks never render
+  // fallbacks the client is about to replace. A client that lacks
+  // startingValues has none.
+  const starting = useMemo(() => {
+    let read = false;
+    let values: ReturnType<BrowserClient['startingValues']>;
+    return () => {
+      if (!read && keyed !== undefined && typeof client.startingValues === 'function') values = client.startingValues(keyed);
+      read = true;
+      return values;
+    };
+  }, [client, keyed]);
   const flags = useCallback(
     () => (forContext(client, contextKey) ? client.allFlags() : starting()?.flags),
     [client, contextKey, starting],
@@ -190,12 +194,10 @@ function useRealm(hook: string): RealmContextValue {
 }
 
 // useClientValue reads from the provider's client's values for the
-// provider's context and renders again whenever the client reports a change.
-// Before the client has switched to that context, it reads the values the
-// client will start from for it (see startingValues), and else fallback. In
-// server rendering and hydration, it reads the values the client was
-// constructed with for the provider's context (see renderedValues), or else
-// fallback.
+// provider's context (see flags in RealmProvider), or else fallback, and
+// renders again whenever the client reports a change. In server rendering
+// and hydration, it reads the values the client was constructed with for
+// the provider's context (see renderedValues), or else fallback.
 function useClientValue<T>(hook: string, read: (flags: EvaluatedFlags) => T, fallback: T): T {
   const { client, flags, rendered } = useRealm(hook);
   const subscribe = useCallback((onChange: () => void) => client.subscribe(onChange), [client]);
