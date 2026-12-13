@@ -259,6 +259,52 @@ describe('offline start', () => {
     expect(seen.every((t) => t === 'undefined beta=false')).toBe(true);
     realm.setHang(false);
   });
+
+  it('renders the values stored for a new context from its first render', async () => {
+    const realm = await setup();
+    const storage = localStorageAdapter();
+    localStorage.clear();
+    cleanup.push(() => localStorage.clear());
+    await seedStorage(realm.address, storage, { key: 'vip' });
+
+    const client = new BrowserClient({ address: realm.address, storage, onError: () => {} });
+    const seen: string[] = [];
+    const flags: object[] = [];
+    function Record() {
+      const beta = useBoolFlag('beta', false);
+      flags.push(useAllFlags());
+      const { ready, source } = useRealmStatus();
+      const text = `${ready ? 'ready' : 'loading'} ${source} beta=${beta}`;
+      seen.push(text);
+      return <p>{text}</p>;
+    }
+    // a provider above a sign-in gate: one component renders throughout,
+    // another mounts once the user has signed in
+    const tree = (context: EvaluationContext, signedIn: boolean) => (
+      <StrictMode>
+        <RealmProvider client={client} context={context}>
+          <Record />
+          {signedIn && <Record />}
+        </RealmProvider>
+      </StrictMode>
+    );
+    const view = render(tree({ key: 'u1' }, false));
+    await vi.waitFor(() => expect(view.text()).toBe('ready network beta=false'));
+
+    realm.setHang(true);
+    seen.length = 0;
+    flags.length = 0;
+    view.rerender(tree({ key: 'vip' }, true));
+    await vi.waitFor(() => expect(client.contextKey()).toBe(contextKeyOf({ key: 'vip' })));
+    await vi.waitFor(() => expect(view.text()).toBe('loading cache beta=true'.repeat(2)));
+    await new Promise((r) => setTimeout(r, 50));
+    // never the fallback, nor the previous context's values
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.filter((t) => t !== 'loading cache beta=true')).toEqual([]);
+    // the same object before and after the client switches
+    expect(new Set(flags).size).toBe(1);
+    realm.setHang(false);
+  });
 });
 
 describe('hooks', () => {

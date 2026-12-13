@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { BrowserClient, indexedDbAdapter, localStorageAdapter, type EvaluationContext, type StorageAdapter } from '../src/index.js';
+import { BrowserClient, contextKeyOf, indexedDbAdapter, localStorageAdapter, type EvaluationContext, type StorageAdapter } from '../src/index.js';
 import { decodeFlags, maxStoredContexts, recentKey, storageKey } from '../src/storage.js';
 import { fakeRealm, memoryStorage, seedStorage } from './fake-realm.js';
 
@@ -375,6 +375,102 @@ describe('BrowserClient storage', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(online.source()).toBe('network');
     expect(online.bool('beta', true)).toBe(false);
+  });
+});
+
+describe('BrowserClient startingValues', () => {
+  const betaFalse = { beta: { type: 'boolean' as const, value: false } };
+
+  it('are the values identify serves for a context, read without switching to it', async () => {
+    const realm = await setup();
+    const storage = memoryStorage();
+    await seed(realm.address, storage, { key: 'vip' });
+    const client = new BrowserClient({ address: realm.address, path: '/prod/web/', context: { key: 'u1' }, storage, fetch: offline, onError: () => {} });
+    const changed = vi.fn();
+    client.subscribe(changed);
+
+    const starting = client.startingValues({ key: 'vip' });
+    expect(starting).toEqual({ flags: betaTrue, source: 'cache' });
+    expect(client.startingValues({ key: 'u2' })).toBeUndefined();
+    // the client is still the other context's
+    expect(client.contextKey()).toBe(contextKeyOf({ key: 'u1' }));
+    expect(client.source()).toBeUndefined();
+    expect(changed).not.toHaveBeenCalled();
+
+    // the same object until what storage holds changes
+    expect(client.startingValues({ key: 'vip' })!.flags).toBe(starting!.flags);
+    storage.items.set(storageKey(`${realm.address}/v1/evaluate/prod/web/`, { key: 'vip' }), JSON.stringify({ flags: betaFalse }));
+    const changedValues = client.startingValues({ key: 'vip' });
+    expect(changedValues).toEqual({ flags: betaFalse, source: 'cache' });
+    expect(client.startingValues({ key: 'vip' })!.flags).toBe(changedValues!.flags);
+
+    // identify serves that very object
+    await client.identify({ key: 'vip' });
+    expect(client.source()).toBe('cache');
+    expect(client.allFlags()).toBe(changedValues!.flags);
+  });
+
+  it("share the client's own flags with a context evaluated alike", async () => {
+    const realm = await setup();
+    const storage = memoryStorage();
+    await seed(realm.address, storage, { key: 'u1' });
+    await seed(realm.address, storage, { key: 'u2' });
+    const client = new BrowserClient({ address: realm.address, path: '/prod/web/', context: { key: 'u1' }, storage, fetch: offline, onError: () => {} });
+    const own = client.allFlags();
+    expect(client.startingValues({ key: 'u2' })).toEqual({ flags: betaFalse, source: 'cache' });
+    expect(client.startingValues({ key: 'u2' })!.flags).toBe(own);
+    await client.identify({ key: 'u2' });
+    expect(client.allFlags()).toBe(own);
+  });
+
+  it('follow the order identify serves values in', async () => {
+    const realm = await setup();
+    const storage = memoryStorage();
+    await seed(realm.address, storage, { key: 'vip' });
+    const client = new BrowserClient({
+      address: realm.address,
+      path: '/prod/web/',
+      context: { key: 'u1' },
+      bootstrap: betaFalse,
+      initialState: { context: { key: 'vip' }, flags: betaFalse },
+      storage,
+      fetch: offline,
+      onError: () => {},
+    });
+
+    // a server render's values win over stored ones
+    expect(client.startingValues({ key: 'vip' })).toEqual({ flags: betaFalse, source: 'render' });
+    // bootstrap values apply to the context they were given for, when nothing is stored for it
+    expect(client.startingValues({ key: 'u1' })).toEqual({ flags: betaFalse, source: 'bootstrap' });
+    expect(client.startingValues({ key: 'u2' })).toBeUndefined();
+    // and stored values win over them
+    await seed(realm.address, storage, { key: 'u1' });
+    expect(client.startingValues({ key: 'u1' })).toEqual({ flags: betaFalse, source: 'cache' });
+  });
+
+  it('read asynchronous storage at most once, serving none of its values', async () => {
+    const realm = await setup();
+    const seeded = memoryStorage();
+    await seed(realm.address, seeded, { key: 'vip' });
+    const opts = { address: realm.address, path: '/prod/web/', fetch: offline, onError: () => {} };
+
+    // the client's own context was read when it was constructed
+    const first = asyncStorage(seeded.items);
+    const firstReads = vi.spyOn(first, 'getItem');
+    const client = new BrowserClient({ ...opts, context: { key: 'u1' }, storage: first });
+    expect(firstReads).toHaveBeenCalledTimes(1);
+    expect(client.startingValues({ key: 'vip' })).toBeUndefined();
+    expect(client.startingValues({ key: 'vip' })).toBeUndefined();
+    expect(firstReads).toHaveBeenCalledTimes(1);
+
+    // a server render's values kept it from reading
+    const second = asyncStorage(seeded.items);
+    const secondReads = vi.spyOn(second, 'getItem');
+    const rendered = new BrowserClient({ ...opts, initialState: { context: { key: 'u1' }, flags: betaFalse }, storage: second });
+    expect(secondReads).not.toHaveBeenCalled();
+    expect(rendered.startingValues({ key: 'vip' })).toBeUndefined();
+    expect(rendered.startingValues({ key: 'vip' })).toBeUndefined();
+    expect(secondReads).toHaveBeenCalledTimes(1);
   });
 });
 

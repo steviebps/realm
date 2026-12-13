@@ -426,8 +426,12 @@ is not evaluated again.
 | `useRealmStatus()` | `{ ready, source, error }`: whether the evaluation for the current context has arrived (or a server render's, from `initialState`), where the values came from, and why starting failed, if it did |
 | `useRealmClient()` | the provider's `BrowserClient` |
 
-Until the provider's context has values, hooks return their fallbacks, or
-the `bootstrap` or stored values for that context if you set those options;
+Until the server answers for the provider's context, hooks return the values
+`storage` holds for that context, else the `bootstrap` values if they are for
+it, else their fallbacks; never another context's values. They do from the
+first render with a context, such as the one right after sign-in; stored
+values, when storage answers synchronously, as `localStorageAdapter()` does.
+With `indexedDbAdapter()`, stored values appear once its read completes.
 `ready` stays `false` until the server answers. Hooks throw outside a
 `RealmProvider`.
 
@@ -787,6 +791,7 @@ Both clients take these options:
 | `isStarted()` | Whether the client is started. |
 | `contextKey()` | The current context's key; compare it with `contextKeyOf(context)`. |
 | `renderedValues(context?)` | The values a server render reads for `context` (its `initialState`, else `bootstrap`); the React provider uses it. |
+| `startingValues(context)` | The values `identify(context)` serves until the server answers (`initialState`, stored, or `bootstrap` values), read without switching to `context`; the React provider uses it. |
 | `isReady()` | Whether the values are the server's evaluation for the current context (or a server render's). |
 | `source()` | Where the current values came from: `'render'`, `'bootstrap'`, `'cache'`, `'network'`, or `undefined`. |
 | `bool(flag, fallback)` | A boolean flag's value. |
