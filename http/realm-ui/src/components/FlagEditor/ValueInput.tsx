@@ -17,11 +17,15 @@ type Props = {
 export const ValueInput = ({ id, type, value, onChange, onValidityChange, bounds = [] }: Props) => {
   const [json, setJSON] = useState(() => JSON.stringify(value, null, 2));
   const [jsonError, setJSONError] = useState('');
+  // A number field as typed while it holds no number: empty, or only "-" (which a browser reads as ''). It is shown
+  // as typed, not as 0, so that a number can be typed afresh, sign first, and it blocks review until it holds one.
+  const [numberText, setNumberText] = useState<string | null>(null);
 
   // Only resync when switching to a different flag/rule, not on every keystroke.
   const [synced, setSynced] = useState({ id, type });
   if (synced.id !== id || synced.type !== type) {
     setSynced({ id, type });
+    setNumberText(null);
     if (type === 'custom') {
       setJSON(JSON.stringify(value, null, 2));
     }
@@ -39,7 +43,16 @@ export const ValueInput = ({ id, type, value, onChange, onValidityChange, bounds
   const input = () => {
     switch (type) {
       case 'boolean':
-        return <ToggleSwitch id={id} checked={value === true} label={value ? 'true' : 'false'} onChange={onChange} />;
+        return (
+          <ToggleSwitch
+            id={id}
+            checked={value === true}
+            label={value ? 'true' : 'false'}
+            // Flowbite names the switch by its own "true" or "false"; the label that points at it names it instead
+            aria-labelledby={undefined}
+            onChange={onChange}
+          />
+        );
       case 'number': {
         const { min, max, step } = numberRange(schemas);
         return (
@@ -49,9 +62,20 @@ export const ValueInput = ({ id, type, value, onChange, onValidityChange, bounds
             min={min}
             max={max}
             step={step ?? 'any'}
-            value={value as number}
-            {...invalid}
-            onChange={(e) => onChange(e.target.value === '' ? 0 : Number(e.target.value))}
+            value={numberText ?? (value as number)}
+            {...(numberText === null
+              ? invalid
+              : { color: 'failure' as const, 'aria-invalid': true, 'aria-describedby': `${id}-empty` })}
+            onChange={(e) => {
+              if (e.target.value === '') {
+                setNumberText('');
+                onValidityChange?.(false);
+                return;
+              }
+              setNumberText(null);
+              onValidityChange?.(true);
+              onChange(Number(e.target.value));
+            }}
           />
         );
       }
@@ -111,6 +135,11 @@ export const ValueInput = ({ id, type, value, onChange, onValidityChange, bounds
   return (
     <div>
       {input()}
+      {numberText !== null && (
+        <HelperText id={`${id}-empty`} color="failure">
+          Enter a number.
+        </HelperText>
+      )}
       {refused && (
         <HelperText id={errorId} color="failure">
           Not allowed: {refused}.

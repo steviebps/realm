@@ -59,7 +59,15 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
   };
 
   return (
-    <Drawer open={open} onClose={close} position="right" className="w-full max-w-lg">
+    // Closed, Flowbite's drawer is only moved off-screen: inert keeps the keyboard and screen readers out of it.
+    <Drawer
+      open={open}
+      onClose={close}
+      position="right"
+      className="w-full max-w-lg"
+      aria-label="API keys"
+      inert={!open}
+    >
       <DrawerHeader title="API keys" titleIcon={HiKey} />
       <DrawerItems className="flex flex-col gap-5">
         <p className="text-sm text-gray-500 dark:text-gray-400">

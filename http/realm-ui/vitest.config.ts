@@ -8,6 +8,13 @@ import { reactPlugins } from './vite.config.ts';
 export default defineConfig({
   plugins: reactPlugins(),
   test: {
+    // each test starts with the page's own fetch, confirm, and so on (see FakeRealm.install)
+    unstubGlobals: true,
+    restoreMocks: true,
+    // A jsdom worker needs a few hundred MB: a test that runs away fails at the
+    // heap limit instead of taking the machine's memory, and few run at once.
+    execArgv: ['--max-old-space-size=768'],
+    maxWorkers: 4,
     projects: [
       {
         test: {

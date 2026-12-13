@@ -170,7 +170,7 @@ export const RuleEditor = ({
       </div>
 
       <div>
-        <Label>Serve</Label>
+        <Label htmlFor={`${attrListId}-value`}>Serve</Label>
         <ValueInput
           id={`${attrListId}-value`}
           type={type}
