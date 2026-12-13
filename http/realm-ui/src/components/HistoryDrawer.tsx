@@ -49,18 +49,7 @@ export const HistoryDrawer = ({ path, open, onClose, onRestore, error: restoreEr
               <div className="text-sm">
                 <div className="font-medium break-words">
                   #{rev.revision} {operationLabel[rev.operation] ?? rev.operation} by {rev.actor}
-                  {rev.onBehalfOf && (
-                    <>
-                      {' '}
-                      for{' '}
-                      <span
-                        className="font-semibold underline decoration-dotted underline-offset-2"
-                        title={unverifiedNote}
-                      >
-                        {rev.onBehalfOf}
-                      </span>
-                    </>
-                  )}
+                  {rev.onBehalfOf && ` for ${rev.onBehalfOf}`}
                   {i === 0 && <span className="ml-1 text-gray-500">(current)</span>}
                 </div>
                 {rev.onBehalfOf && <div className="text-xs text-gray-500 italic">{unverifiedNote}</div>}

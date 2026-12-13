@@ -136,12 +136,22 @@ func callWith(t *testing.T, client *http.Client, method, url, body, token string
 	return res.StatusCode, out
 }
 
-func lastActor(t *testing.T, client *http.Client, url, token string) string {
+// history returns the revisions url lists, newest first.
+func history(t *testing.T, client *http.Client, url, token string) []Revision {
 	t.Helper()
 	status, out := call(t, client, http.MethodGet, url, "", token)
 	var revs []Revision
-	if status != http.StatusOK || json.Unmarshal(out.Data, &revs) != nil || len(revs) == 0 {
+	if status != http.StatusOK || json.Unmarshal(out.Data, &revs) != nil {
 		t.Fatalf("history %s: %d %s", url, status, out.Data)
+	}
+	return revs
+}
+
+func lastActor(t *testing.T, client *http.Client, url, token string) string {
+	t.Helper()
+	revs := history(t, client, url, token)
+	if len(revs) == 0 {
+		t.Fatalf("history %s is empty", url)
 	}
 	return revs[0].Actor
 }

@@ -157,14 +157,15 @@ model.
   returns the history's ops (refusing an index left unread).
 - **Principal** (`auth/`) — the caller of a request: an API key (`Access`
   evaluate/read/write, `Path` scope, `Catalog`: may label catalog values,
-  `Delegate`: whether `OnBehalfOf` accepts the user a chamber write names,
-  which only delegate keys, or anyone with auth off, may), the config's
-  admin key (`KindAdminKey`,
-  `RoleAdmin`), a signed-in user (`Role` on every chamber, plus the higher
-  roles of `Paths`; `RoleAt(path)` combines them), or `auth.Anonymous`
+  `Delegate`: may name the user a chamber write is for, as only delegate
+  keys, or anyone with auth off, may; `auth.ParseNamedUser` checks the
+  name), the config's admin key (`KindAdminKey`, `RoleAdmin`), a
+  signed-in user (`Role` on every chamber, plus the higher roles of
+  `Paths`; `RoleAt(path)` combines them), or `auth.Anonymous`
   when the server has no `auth` config. Handlers read it with
   `auth.FromContext(ctx)` and check `CanEvaluate(path)` / `CanRead(path)` /
-  `CanWrite(path)` / `CanReadCatalog()` / `CanLabelCatalog()` / `IsAdmin()`;
+  `CanWrite(path)` / `CanReadCatalog()` / `CanLabelCatalog()` /
+  `CanNameUser()` / `IsAdmin()`;
   whoever may read a chamber may read its lineage (`?inherit=layers`),
   parents included. Keys are hashed under `/_realm/keys/`; sessions are encrypted
   cookies; roles are recomputed from config on every request

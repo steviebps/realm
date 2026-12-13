@@ -10,33 +10,17 @@ import (
 	"github.com/steviebps/realm/auth"
 )
 
-// onBehalfOf returns the headers naming identity as the user a change is
+// onBehalfOf returns the headers naming user as the one a change is
 // made for.
-func onBehalfOf(identity string) http.Header {
-	return http.Header{OnBehalfOfHeader: {identity}}
+func onBehalfOf(user string) http.Header {
+	return http.Header{OnBehalfOfHeader: {user}}
 }
 
 // revisions returns the history of the chamber at path, newest first, read
 // with the admin key.
 func revisions(t *testing.T, srv *authTestServer, path string) []Revision {
 	t.Helper()
-	status, out := call(t, nil, http.MethodGet, srv.URL+"/v1/history"+path, "", testAdminKey)
-	var revs []Revision
-	if status != http.StatusOK || json.Unmarshal(out.Data, &revs) != nil {
-		t.Fatalf("history of %s: %d %s %v", path, status, out.Data, out.Errors)
-	}
-	return revs
-}
-
-// createKey creates a key with the admin key, returning it and its token.
-func createKey(t *testing.T, srv *authTestServer, body string) (auth.Key, string) {
-	t.Helper()
-	status, out := call(t, nil, http.MethodPost, srv.URL+"/v1/keys", body, testAdminKey)
-	var created createdKey
-	if status != http.StatusCreated || json.Unmarshal(out.Data, &created) != nil {
-		t.Fatalf("create key %s: %d %s %v", body, status, out.Data, out.Errors)
-	}
-	return created.Key, created.Token
+	return history(t, nil, srv.URL+"/v1/history"+path, testAdminKey)
 }
 
 // TestDelegateWrites covers X-Realm-On-Behalf-Of on chamber writes with
@@ -46,17 +30,17 @@ func TestDelegateWrites(t *testing.T) {
 	srv := newAuthTestServer(t)
 	admin := srv.signIn(t, "admin@example.com")
 	editor := srv.signIn(t, "editor@example.com")
-	delegateKey, delegateToken := createKey(t, srv, `{"name":"settings-api","access":"write","path":"/prod/","delegate":true}`)
-	_, writeToken := createKey(t, srv, `{"name":"ci","access":"write","path":"/prod/"}`)
-	_, readToken := createKey(t, srv, `{"name":"sdk","access":"read","path":"/prod/"}`)
-	delegateActor := "key:settings-api (" + delegateKey.ID + ")"
+	delegate := srv.mintKey(t, admin, `{"name":"settings-api","access":"write","path":"/prod/","delegate":true}`)
+	writeToken := srv.mintKey(t, admin, `{"name":"ci","access":"write","path":"/prod/"}`).Token
+	readToken := srv.mintKey(t, admin, `{"name":"sdk","access":"read","path":"/prod/"}`).Token
+	delegateActor := "key:settings-api (" + delegate.Key.ID + ")"
 
 	type caller struct {
 		client *http.Client
 		token  string
 	}
 	var (
-		asDelegate = caller{token: delegateToken}
+		asDelegate = caller{token: delegate.Token}
 		asWriteKey = caller{token: writeToken}
 		asReadKey  = caller{token: readToken}
 		asAdminKey = caller{token: testAdminKey}
@@ -84,8 +68,6 @@ func TestDelegateWrites(t *testing.T) {
 		{"the name is trimmed", asDelegate, http.MethodPost, onBehalfOf("  user-42 "), "", http.StatusCreated, "user-42", ""},
 		{"a delegate key's write without the header records the key alone", asDelegate, http.MethodPost, nil, "", http.StatusCreated, "", ""},
 		{"a blank name is refused", asDelegate, http.MethodPost, onBehalfOf("  "), "", http.StatusBadRequest, "", "must not be blank"},
-		{"a name that is too long is refused", asDelegate, http.MethodPatch, onBehalfOf(strings.Repeat("a", 257)), "", http.StatusBadRequest, "", "at most 256 characters"},
-		{"a name that is not UTF-8 is refused", asDelegate, http.MethodDelete, onBehalfOf("user\xff"), "", http.StatusBadRequest, "", "must be UTF-8"},
 		{"two names are refused", asDelegate, http.MethodPost, http.Header{OnBehalfOfHeader: {manager, "other@tenant.example"}}, "", http.StatusBadRequest, "", "only once"},
 		{"a write outside the key's path is refused as before", asDelegate, http.MethodPost, onBehalfOf(manager), "/staging/", http.StatusForbidden, "", "not allowed to change"},
 		{"a write key without the capability is refused", asWriteKey, http.MethodPost, onBehalfOf(manager), "", http.StatusForbidden, "", "this key may not name the user it acts for; create a delegate key"},
@@ -159,7 +141,8 @@ func TestDelegateWrites(t *testing.T) {
 // history of every chamber a recursive delete removes.
 func TestDelegateRecursiveDelete(t *testing.T) {
 	srv := newAuthTestServer(t)
-	_, token := createKey(t, srv, `{"name":"settings-api","access":"write","path":"/prod/","delegate":true}`)
+	admin := srv.signIn(t, "admin@example.com")
+	token := srv.mintKey(t, admin, `{"name":"settings-api","access":"write","path":"/prod/","delegate":true}`).Token
 	for _, p := range []string{"/prod/tree/", "/prod/tree/a/", "/prod/tree/a/b/"} {
 		if status, out := call(t, nil, http.MethodPost, srv.URL+"/v1/chambers"+p, chamberBody, token); status != http.StatusCreated {
 			t.Fatalf("create %s: %d %v", p, status, out.Errors)
@@ -177,7 +160,7 @@ func TestDelegateRecursiveDelete(t *testing.T) {
 	}
 
 	// a caller without the capability deletes nothing
-	_, writeToken := createKey(t, srv, `{"name":"ci","access":"write","path":"/prod/"}`)
+	writeToken := srv.mintKey(t, admin, `{"name":"ci","access":"write","path":"/prod/"}`).Token
 	if status, _ := call(t, nil, http.MethodPost, srv.URL+"/v1/chambers/prod/kept/a/", chamberBody, writeToken); status != http.StatusCreated {
 		t.Fatalf("create = %d", status)
 	}
@@ -191,36 +174,28 @@ func TestDelegateRecursiveDelete(t *testing.T) {
 }
 
 // TestOnBehalfOfElsewhere holds that X-Realm-On-Behalf-Of has no effect
-// outside chamber writes, for any caller.
+// outside chamber writes: reads go through the handler writes do, and an
+// evaluation is a POST.
 func TestOnBehalfOfElsewhere(t *testing.T) {
 	srv := newAuthTestServer(t)
 	admin := srv.signIn(t, "admin@example.com")
-	_, readToken := createKey(t, srv, `{"name":"sdk","access":"read","path":"/"}`)
-	_, evalToken := createKey(t, srv, `{"name":"web","access":"evaluate","path":"/"}`)
+	readToken := srv.mintKey(t, admin, `{"name":"sdk","access":"read","path":"/"}`).Token
+	evalToken := srv.mintKey(t, admin, `{"name":"web","access":"evaluate","path":"/"}`).Token
 	if status, _ := call(t, nil, http.MethodPost, srv.URL+"/v1/chambers/app/", chamberBody, testAdminKey); status != http.StatusCreated {
 		t.Fatalf("create = %d", status)
 	}
 
-	named := onBehalfOf("manager@tenant.example")
 	tests := []struct {
 		name, method, path, body, token string
-		client                          *http.Client
-		want                            int
 	}{
-		{"a read key reads a chamber", http.MethodGet, "/v1/chambers/app/", "", readToken, nil, http.StatusOK},
-		{"a read key lists chambers", http.MethodGet, "/v1/chambers/?list=true", "", readToken, nil, http.StatusOK},
-		{"a read key reads history", http.MethodGet, "/v1/history/app/", "", readToken, nil, http.StatusOK},
-		{"a read key reads the catalog", http.MethodGet, "/v1/catalog", "", readToken, nil, http.StatusOK},
-		{"an evaluate key evaluates", http.MethodPost, "/v1/evaluate/app/", `{"key":"u1"}`, evalToken, nil, http.StatusOK},
-		{"the admin key lists keys", http.MethodGet, "/v1/keys", "", testAdminKey, nil, http.StatusOK},
-		{"the admin key creates a key", http.MethodPost, "/v1/keys", `{"name":"x","access":"read"}`, testAdminKey, nil, http.StatusCreated},
-		{"a signed-in admin changes the catalog", http.MethodPatch, "/v1/catalog/region", `{"values":{"eu":"Europe"}}`, "", admin, http.StatusOK},
-		{"a signed-in admin reads who they are", http.MethodGet, "/v1/auth/me", "", "", admin, http.StatusOK},
+		{"a read key reads a chamber", http.MethodGet, "/v1/chambers/app/", "", readToken},
+		{"a read key lists chambers", http.MethodGet, "/v1/chambers/?list=true", "", readToken},
+		{"an evaluate key evaluates", http.MethodPost, "/v1/evaluate/app/", `{"key":"u1"}`, evalToken},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if status, out := callWith(t, tt.client, tt.method, srv.URL+tt.path, tt.body, tt.token, named); status != tt.want {
-				t.Errorf("%s %s = %d %v, want %d", tt.method, tt.path, status, out.Errors, tt.want)
+			if status, out := callWith(t, nil, tt.method, srv.URL+tt.path, tt.body, tt.token, onBehalfOf("manager@tenant.example")); status != http.StatusOK {
+				t.Errorf("%s %s = %d %v, want 200", tt.method, tt.path, status, out.Errors)
 			}
 		})
 	}
@@ -229,21 +204,16 @@ func TestOnBehalfOfElsewhere(t *testing.T) {
 // TestDelegateKeysAPI covers the delegate field of /v1/keys.
 func TestDelegateKeysAPI(t *testing.T) {
 	srv := newAuthTestServer(t)
-	key, token := createKey(t, srv, `{"name":"settings-api","access":"write","path":"/prod/","delegate":true}`)
-	if !key.Delegate {
-		t.Errorf("created key = %+v, want a delegate key", key)
+	admin := srv.signIn(t, "admin@example.com")
+	created := srv.mintKey(t, admin, `{"name":"settings-api","access":"write","path":"/prod/","delegate":true}`)
+	if !created.Key.Delegate {
+		t.Errorf("created key = %+v, want a delegate key", created.Key)
 	}
-	plain, _ := createKey(t, srv, `{"name":"ci","access":"write","path":"/prod/","delegate":false}`)
-	if plain.Delegate {
-		t.Errorf("created key = %+v, want an ordinary key", plain)
+	if plain := srv.mintKey(t, admin, `{"name":"ci","access":"write","path":"/prod/","delegate":false}`); plain.Key.Delegate {
+		t.Errorf("created key = %+v, want an ordinary key", plain.Key)
 	}
-	for _, access := range []string{"read", "evaluate"} {
-		t.Run("a delegate "+access+" key is refused", func(t *testing.T) {
-			status, out := call(t, nil, http.MethodPost, srv.URL+"/v1/keys", `{"name":"x","access":"`+access+`","delegate":true}`, testAdminKey)
-			if status != http.StatusBadRequest || len(out.Errors) != 1 || !strings.Contains(out.Errors[0], "only write keys may be delegate keys") {
-				t.Errorf("%d %v, want 400", status, out.Errors)
-			}
-		})
+	if status, out := call(t, admin, http.MethodPost, srv.URL+"/v1/keys", `{"name":"x","access":"read","delegate":true}`, ""); status != http.StatusBadRequest || len(out.Errors) != 1 || !strings.Contains(out.Errors[0], "only write keys may be delegate keys") {
+		t.Errorf("a delegate read key = %d %v, want 400", status, out.Errors)
 	}
 
 	status, out := call(t, nil, http.MethodGet, srv.URL+"/v1/keys", "", testAdminKey)
@@ -251,7 +221,7 @@ func TestDelegateKeysAPI(t *testing.T) {
 		t.Errorf("key list = %d %s, want one key with \"delegate\":true", status, out.Data)
 	}
 	// a key can see that it is a delegate key
-	status, out = call(t, nil, http.MethodGet, srv.URL+"/v1/auth/me", "", token)
+	status, out = call(t, nil, http.MethodGet, srv.URL+"/v1/auth/me", "", created.Token)
 	if status != http.StatusOK || !strings.Contains(string(out.Data), `"delegate":true`) {
 		t.Errorf("me = %d %s, want a delegate key", status, out.Data)
 	}

@@ -570,62 +570,62 @@ func TestDelegateKeys(t *testing.T) {
 	}
 }
 
-func TestOnBehalfOf(t *testing.T) {
-	delegate := &Principal{Kind: KindKey, ID: "k1", Name: "settings-api", Access: AccessWrite, Path: "/prod/", Delegate: true}
-	writeKey := &Principal{Kind: KindKey, ID: "k2", Name: "ci", Access: AccessWrite, Path: "/prod/"}
-	editor := &Principal{Kind: KindUser, ID: "editor@example.com", Role: RoleEditor}
-	anonymous := &Principal{Kind: KindAnonymous, ID: "sam", Role: RoleAdmin}
-
+func TestCanNameUser(t *testing.T) {
 	tests := []struct {
 		name string
 		p    *Principal
-		user string
-		want string // the user recorded, when it is accepted
-		err  error  // what refuses it, otherwise
+		want bool
 	}{
-		{"a delegate key names a user", delegate, "manager@tenant.example", "manager@tenant.example", nil},
-		{"surrounding whitespace is trimmed", delegate, "  user-42\t", "user-42", nil},
-		{"any script is accepted", delegate, "Zoë 山田", "Zoë 山田", nil},
-		{"256 characters is the limit", delegate, strings.Repeat("é", 256), strings.Repeat("é", 256), nil},
-		{"without auth, any caller names a user", anonymous, "manager@tenant.example", "manager@tenant.example", nil},
-		{"blank", delegate, "", "", ErrInvalidOnBehalfOf},
-		{"only whitespace", delegate, "   ", "", ErrInvalidOnBehalfOf},
-		{"too long", delegate, strings.Repeat("a", 257), "", ErrInvalidOnBehalfOf},
-		{"invalid UTF-8", delegate, "user\xff", "", ErrInvalidOnBehalfOf},
-		{"a control character", delegate, "user\x00name", "", ErrInvalidOnBehalfOf},
-		{"a new line", delegate, "user\nforged log line", "", ErrInvalidOnBehalfOf},
-		{"a line separator", delegate, "user\u2028name", "", ErrInvalidOnBehalfOf},
-		{"a bidirectional override", delegate, "user\u202ename", "", ErrInvalidOnBehalfOf},
-		{"a bidirectional isolate", delegate, "user\u2066name", "", ErrInvalidOnBehalfOf},
-		{"a right-to-left mark is accepted", delegate, "\u05d3\u05e0\u05d4\u200f", "\u05d3\u05e0\u05d4\u200f", nil},
-		{"without auth, a blank one is still refused", anonymous, " ", "", ErrInvalidOnBehalfOf},
-		{"a write key without the capability", writeKey, "manager@tenant.example", "", ErrNotDelegate},
-		{"the admin key", &adminKeyPrincipal, "manager@tenant.example", "", ErrNotDelegate},
-		{"a signed-in user", editor, "manager@tenant.example", "", ErrNotDelegate},
-		{"no caller", nil, "manager@tenant.example", "", ErrNotDelegate},
-		// the capability is checked first: the fix is a delegate key
-		{"a write key without the capability, naming nobody", writeKey, "", "", ErrNotDelegate},
+		{"a delegate key", &Principal{Kind: KindKey, ID: "k1", Access: AccessWrite, Path: "/prod/", Delegate: true}, true},
+		{"without auth, any caller", &Principal{Kind: KindAnonymous, ID: "sam", Role: RoleAdmin}, true},
+		{"a write key without the capability", &Principal{Kind: KindKey, ID: "k2", Access: AccessWrite, Path: "/prod/"}, false},
+		// only write keys may be delegate keys, whatever was stored
+		{"a read key marked delegate", &Principal{Kind: KindKey, ID: "k3", Access: AccessRead, Path: "/", Delegate: true}, false},
+		{"the admin key", &adminKeyPrincipal, false},
+		{"a signed-in admin", &Principal{Kind: KindUser, ID: "admin@example.com", Role: RoleAdmin}, false},
+		{"no caller", nil, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := tt.p.OnBehalfOf(tt.user)
-			if !errors.Is(err, tt.err) || (tt.err == nil && err != nil) {
-				t.Fatalf("OnBehalfOf(%q) = %q, %v, want error %v", tt.user, got, err, tt.err)
-			}
-			if got != tt.want {
-				t.Errorf("OnBehalfOf(%q) = %q, want %q", tt.user, got, tt.want)
+			if got := tt.p.CanNameUser(); got != tt.want {
+				t.Errorf("CanNameUser() = %v, want %v", got, tt.want)
 			}
 		})
 	}
+}
 
-	// a key is told how to fix its refusal; other callers, that only keys may
-	_, err := writeKey.OnBehalfOf("manager@tenant.example")
-	if want := "this key may not name the user it acts for; create a delegate key"; err == nil || err.Error() != want {
-		t.Errorf("a write key is told %v, want %q", err, want)
+func TestParseNamedUser(t *testing.T) {
+	tests := []struct {
+		name string
+		user string
+		want string // the user recorded, when it is accepted
+		err  string // why it is refused, otherwise
+	}{
+		{"an email", "manager@tenant.example", "manager@tenant.example", ""},
+		{"surrounding whitespace is trimmed", "  user-42\t", "user-42", ""},
+		{"any script is accepted", "Zoë 山田", "Zoë 山田", ""},
+		{"256 characters is the limit", strings.Repeat("é", 256), strings.Repeat("é", 256), ""},
+		{"a right-to-left mark is accepted", "\u05d3\u05e0\u05d4\u200f", "\u05d3\u05e0\u05d4\u200f", ""},
+		{"blank", "", "", "must not be blank"},
+		{"only whitespace", "   ", "", "must not be blank"},
+		{"too long", strings.Repeat("a", 257), "", "must be at most 256 characters"},
+		{"invalid UTF-8", "user\xff", "", "must be UTF-8"},
+		{"a control character", "user\x00name", "", "control characters"},
+		{"a new line", "user\nforged log line", "", "control characters"},
+		{"a line separator", "user\u2028name", "", "control characters"},
+		{"a bidirectional override", "user\u202ename", "", "control characters"},
+		{"a bidirectional isolate", "user\u2066name", "", "control characters"},
 	}
-	_, err = editor.OnBehalfOf("manager@tenant.example")
-	if want := "only delegate keys may name the user they act for"; err == nil || err.Error() != want {
-		t.Errorf("a user is told %v, want %q", err, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseNamedUser(tt.user)
+			if tt.err == "" && err != nil || tt.err != "" && (!errors.Is(err, ErrInvalidNamedUser) || !strings.Contains(err.Error(), tt.err)) {
+				t.Fatalf("ParseNamedUser(%q) = %q, %v, want an error saying %q", tt.user, got, err, tt.err)
+			}
+			if got != tt.want {
+				t.Errorf("ParseNamedUser(%q) = %q, want %q", tt.user, got, tt.want)
+			}
+		})
 	}
 }
 

@@ -420,7 +420,7 @@ release notes must say:
 | `GET /v1/auth/login/<provider>?returnTo=/ui/…` | none | starts sign-in (`returnTo` must be a path under `/ui/`) |
 | `GET /v1/auth/callback/<provider>` | none | finishes sign-in, sets the session cookie |
 | `POST /v1/auth/logout` | none | clears the session cookie |
-| `/v1/chambers/…`, `/v1/history/…` | key or session | read: `CanRead(path)` (`?inherit=layers` too: the lineage of a chamber is the reader's), write: `CanWrite(path)`; for users, by their role on the path (`RoleAt`). A write may send `X-Realm-On-Behalf-Of` only from a delegate key (`Principal.OnBehalfOf`) |
+| `/v1/chambers/…`, `/v1/history/…` | key or session | read: `CanRead(path)` (`?inherit=layers` too: the lineage of a chamber is the reader's), write: `CanWrite(path)`; for users, by their role on the path (`RoleAt`). A write may send `X-Realm-On-Behalf-Of` only from a delegate key (`CanNameUser`; the name is checked by `ParseNamedUser`) |
 | `POST /v1/evaluate/…` | key or session | `CanEvaluate(path)`: any key covering the path, any signed-in user who may read it; only evaluate keys when the request has an `Origin` header; CORS-enabled for bearer tokens |
 | `/v1/catalog…` | key or session | read: `CanReadCatalog()`, so a signed-in user who may read every chamber, or a `read`/`write` key scoped to `/`; `PATCH`: `CanLabelCatalog()`, an admin or a key with the catalog capability; replace and delete: admin |
 | `/v1/keys…` | admin session or the admin key | key management |

@@ -35,8 +35,9 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
   const [labelsCatalog, setLabelsCatalog] = useState(false);
   // evaluate keys are public, so they cannot label the catalog
   const mayLabel = access !== 'evaluate';
-  // only write keys may be delegate keys: changing access to another clears it
   const [delegate, setDelegate] = useState(false);
+  // only writes record who they were made for
+  const mayDelegate = access === 'write';
   const [created, setCreated] = useState<CreatedKey | null>(null);
 
   const create = useMutation({
@@ -44,7 +45,6 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
     onSuccess: (result) => {
       setCreated(result);
       setName('');
-      setDelegate(false);
       void queryClient.invalidateQueries({ queryKey: ['keys'] });
     },
   });
@@ -92,7 +92,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
               access,
               path: scope,
               catalog: mayLabel && labelsCatalog,
-              ...(delegate ? { delegate: true } : {}),
+              delegate: mayDelegate && delegate,
             });
           }}
         >
@@ -110,15 +110,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
           <div className="grid grid-cols-[1fr_2fr] gap-3">
             <div>
               <Label htmlFor="key-access">Access</Label>
-              <Select
-                id="key-access"
-                value={access}
-                onChange={(e) => {
-                  const next = e.target.value as KeyAccess;
-                  setAccess(next);
-                  if (next !== 'write') setDelegate(false);
-                }}
-              >
+              <Select id="key-access" value={access} onChange={(e) => setAccess(e.target.value as KeyAccess)}>
                 <option value="evaluate">evaluate</option>
                 <option value="read">read</option>
                 <option value="write">write</option>
@@ -135,7 +127,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
               <Label htmlFor="key-catalog">May label catalog values</Label>
             </div>
           )}
-          {access === 'write' && (
+          {mayDelegate && (
             <div className="flex items-start gap-2">
               <Checkbox
                 id="key-delegate"

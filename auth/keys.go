@@ -51,7 +51,7 @@ type Key struct {
 	// have it.
 	Catalog bool `json:"catalog,omitempty"`
 	// Delegate lets a write key name, in each change it makes, the user it
-	// makes it for (see Principal.OnBehalfOf). It is fixed for the key's
+	// makes it for (see Principal.CanNameUser). It is fixed for the key's
 	// life; keys stored before it existed are not delegate keys.
 	Delegate  bool      `json:"delegate,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -109,7 +109,7 @@ func (r *NewKeyRequest) validate() error {
 	if r.Catalog && !r.Access.labelsCatalog() {
 		return fmt.Errorf("%s keys are public, so they cannot label the catalog: give a %q or %q key the catalog capability", r.Access, AccessRead, AccessWrite)
 	}
-	if r.Delegate && r.Access != AccessWrite {
+	if r.Delegate && !r.Access.delegates() {
 		return errors.New("only write keys may be delegate keys")
 	}
 	var err error

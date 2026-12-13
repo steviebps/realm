@@ -85,6 +85,12 @@ func (a Access) labelsCatalog() bool {
 	return a.atLeast(AccessRead)
 }
 
+// delegates reports whether keys with access a may be delegate keys (see
+// Key.Delegate): write keys, as only writes record who they were made for.
+func (a Access) delegates() bool {
+	return a == AccessWrite
+}
+
 // Kind identifies how a principal authenticated.
 type Kind string
 
@@ -242,80 +248,62 @@ func (p *Principal) Actor() string {
 	return p.ID
 }
 
-// maxOnBehalfOf is the most characters a user named by OnBehalfOf may have.
-const maxOnBehalfOf = 256
-
-var (
-	// ErrNotDelegate is matched (errors.Is) by the error refusing a caller
-	// that may not name the user it acts for: with authentication on,
-	// anyone but a delegate key.
-	ErrNotDelegate = errors.New("only delegate keys may name the user they act for")
-	// ErrInvalidOnBehalfOf is matched (errors.Is) by the error refusing a
-	// named user OnBehalfOf may not record, which says why.
-	ErrInvalidOnBehalfOf = errors.New("invalid named user")
-)
-
-// notDelegateError refuses a caller that may not name the user it acts for,
-// saying how to fix it.
-type notDelegateError struct{ msg string }
-
-func (e *notDelegateError) Error() string        { return e.msg }
-func (e *notDelegateError) Is(target error) bool { return target == ErrNotDelegate }
-
-// invalidOnBehalfOfError refuses a named user OnBehalfOf may not record.
-type invalidOnBehalfOfError struct{ reason string }
-
-func (e *invalidOnBehalfOfError) Error() string        { return "the user named " + e.reason }
-func (e *invalidOnBehalfOfError) Is(target error) bool { return target == ErrInvalidOnBehalfOf }
-
-// OnBehalfOf checks user, the user p says it makes a change for, and returns
-// it as history records it: trimmed of surrounding whitespace. realm records
-// the claim and verifies nothing: only a delegate key, which its holder's
-// own sign-in stands behind, may make one, or any caller when authentication
-// is off (as with the self-reported actor). Anyone else is refused with an
-// error matching ErrNotDelegate, before user is looked at. A user that is
-// blank, longer than 256 characters, not UTF-8, or holds a character that
-// could forge a log line or change how the text around it is shown (C0 and
-// C1 controls, line and paragraph separators, bidirectional embeddings,
-// overrides, and isolates) is refused with an error matching
-// ErrInvalidOnBehalfOf. The user grants p nothing: what p may write is
-// decided as before.
-func (p *Principal) OnBehalfOf(user string) (string, error) {
+// CanNameUser reports whether p may name, in the changes it makes, the user
+// it makes them for (see ParseNamedUser). realm records the name as p's
+// claim and verifies nothing, so only a delegate key, which its holder's
+// own sign-in stands behind, may name one, or any caller when
+// authentication is off (as with the self-reported actor). The name grants
+// p nothing: what p may write is decided as before.
+func (p *Principal) CanNameUser() bool {
 	switch {
 	case p == nil:
-		return "", ErrNotDelegate
-	case p.Kind == KindKey && !p.Delegate:
-		return "", &notDelegateError{msg: "this key may not name the user it acts for; create a delegate key"}
-	case p.Kind != KindKey && p.Kind != KindAnonymous:
-		return "", ErrNotDelegate
+		return false
+	case p.Kind == KindKey:
+		return p.Delegate && p.Access.delegates()
 	}
-	user = strings.TrimSpace(user)
-	invalid := func(reason string) (string, error) {
-		return "", &invalidOnBehalfOfError{reason: reason}
-	}
-	switch {
-	case !utf8.ValidString(user):
-		return invalid("must be UTF-8")
-	case user == "":
-		return invalid("must not be blank")
-	case utf8.RuneCountInString(user) > maxOnBehalfOf:
-		return invalid(fmt.Sprintf("must be at most %d characters", maxOnBehalfOf))
-	case strings.ContainsFunc(user, unprintable):
-		return invalid("must not hold control characters")
-	}
-	return user, nil
+	return p.Kind == KindAnonymous
 }
 
-// bidiFormatting holds the bidirectional embeddings, overrides, and isolates
-// (U+202A–U+202E, U+2066–U+2069), which reorder the text around them. The
-// marks (U+200E, U+200F, U+061C), which right-to-left names may hold, are
-// not among them.
-var bidiFormatting = &unicode.RangeTable{R16: []unicode.Range16{{Lo: 0x202a, Hi: 0x202e, Stride: 1}, {Lo: 0x2066, Hi: 0x2069, Stride: 1}}}
+// maxNamedUser is the most characters a user ParseNamedUser accepts may
+// have.
+const maxNamedUser = 256
+
+// ErrInvalidNamedUser is matched (errors.Is) by the error ParseNamedUser
+// refuses a user with, which says why.
+var ErrInvalidNamedUser = errors.New("invalid named user")
+
+// ParseNamedUser checks user, the user a caller says it makes a change for
+// (see CanNameUser), and returns it as history records it: trimmed of
+// surrounding whitespace. A user that is blank, longer than 256 characters,
+// not UTF-8, or holds a character that could forge a log line or change how
+// the text around it is shown (see unprintable) is refused with an error
+// matching ErrInvalidNamedUser.
+func ParseNamedUser(user string) (string, error) {
+	user = strings.TrimSpace(user)
+	var reason string
+	switch {
+	case !utf8.ValidString(user):
+		reason = "must be UTF-8"
+	case user == "":
+		reason = "must not be blank"
+	case utf8.RuneCountInString(user) > maxNamedUser:
+		reason = fmt.Sprintf("must be at most %d characters", maxNamedUser)
+	case strings.ContainsFunc(user, unprintable):
+		reason = "must not hold control characters"
+	default:
+		return user, nil
+	}
+	return "", fmt.Errorf("%w: %s", ErrInvalidNamedUser, reason)
+}
 
 // unprintable reports whether r could forge a log line or change how the
-// text around it is shown.
+// text around it is shown: C0 and C1 controls, the line and paragraph
+// separators (U+2028, U+2029), and the bidirectional embeddings and
+// overrides (U+202A–U+202E) and isolates (U+2066–U+2069), which reorder the
+// text around them. The bidirectional marks (U+200E, U+200F, U+061C), which
+// right-to-left names may hold, are allowed.
 func unprintable(r rune) bool {
-	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, bidiFormatting)
+	return unicode.IsControl(r) || (0x2028 <= r && r <= 0x202e) || (0x2066 <= r && r <= 0x2069)
 }
 
 // NormalizePath returns path with a leading and trailing slash, the form

@@ -21,7 +21,7 @@ const maxHistory = 200
 const ActorHeader = "X-Realm-Actor"
 
 // OnBehalfOfHeader names, on a chamber write, the user a delegate key makes
-// it for (see auth.Principal.OnBehalfOf). History records it beside the key
+// it for (see auth.Principal.CanNameUser). History records it beside the key
 // as the key's claim: realm verifies nothing. With authentication off, any
 // caller may send it.
 const OnBehalfOfHeader = "X-Realm-On-Behalf-Of"

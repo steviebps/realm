@@ -35,8 +35,13 @@ func runKeys(t *testing.T, addr, token string, args ...string) (string, string, 
 	return stdout.String(), stderr.String(), err
 }
 
-func TestClientKeys(t *testing.T) {
-	const adminKey = "admin-0123456789abcdef0123456789abcdef"
+// adminKey is the admin key of the servers keysServer starts.
+const adminKey = "admin-0123456789abcdef0123456789abcdef"
+
+// keysServer starts a realm server with authentication on and adminKey as
+// its admin key.
+func keysServer(t *testing.T) *httptest.Server {
+	t.Helper()
 	stg, err := storage.NewBigCacheStorage(map[string]string{})
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +52,12 @@ func TestClientKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(h)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestClientKeys(t *testing.T) {
+	srv := keysServer(t)
 
 	token, msg, err := runKeys(t, srv.URL, adminKey, "create", "--name", "ci", "--access", "write", "--path", "/prod/")
 	if err != nil {
@@ -81,7 +91,6 @@ func TestClientKeys(t *testing.T) {
 	}
 
 	// --catalog lets a key label catalog values
-	t.Cleanup(func() { _ = clientKeysCreate.Flags().Set("catalog", "false") })
 	if _, msg, err := runKeys(t, srv.URL, adminKey, "create", "--name", "onboarding", "--access", "write", "--path", "/prod/tenants/", "--catalog"); err != nil || !strings.Contains(msg, "may label catalog values") {
 		t.Fatalf("create --catalog: %q, %v", msg, err)
 	}
@@ -95,18 +104,7 @@ func TestClientKeys(t *testing.T) {
 }
 
 func TestClientKeysDelegate(t *testing.T) {
-	const adminKey = "admin-0123456789abcdef0123456789abcdef"
-	stg, err := storage.NewBigCacheStorage(map[string]string{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = stg.Close(context.Background()) })
-	h, err := realmhttp.NewHandler(context.Background(), realmhttp.HandlerConfig{Chambers: storage.NewChambers(stg, false), Auth: &auth.Config{AdminKey: adminKey}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(h)
-	defer srv.Close()
+	srv := keysServer(t)
 
 	if _, _, err := runKeys(t, srv.URL, adminKey, "create", "--name", "sdk", "--access", "read", "--delegate"); err == nil || !strings.Contains(err.Error(), "only write keys may be delegate keys") {
 		t.Errorf("create a delegate read key: err = %v, want refusal", err)

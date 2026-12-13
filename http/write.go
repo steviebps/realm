@@ -58,8 +58,14 @@ type writeRequest struct {
 	// Actor is recorded in the history as who made the change.
 	Actor string
 	// OnBehalfOf is recorded in the history as the user the actor said it
-	// made the change for (see auth.Principal.OnBehalfOf), or is empty.
+	// made the change for (see auth.Principal.CanNameUser), or is empty.
 	OnBehalfOf string
+}
+
+// revision returns the history entry of the change req makes at t, which
+// is op: who made it (and for whom) come from req alone.
+func (req writeRequest) revision(t time.Time, op Operation) Revision {
+	return Revision{Time: t, Actor: req.Actor, OnBehalfOf: req.OnBehalfOf, Operation: op}
 }
 
 // preconditions are a write's conditions on the ETag of the chamber as
@@ -198,7 +204,7 @@ func (cw *chamberWriter) write(ctx context.Context, req writeRequest) (writeResu
 			}
 		}
 
-		rev := Revision{Time: time.Now().UTC(), Actor: req.Actor, OnBehalfOf: req.OnBehalfOf, Operation: req.Operation}
+		rev := req.revision(time.Now().UTC(), req.Operation)
 		var value []byte
 		etag = ""
 		if next != nil {
@@ -255,7 +261,7 @@ func (cw *chamberWriter) deleteTree(ctx context.Context, req writeRequest) (writ
 			if cur[p] == nil {
 				continue // a path that only leads to chambers below it
 			}
-			history, err := recordRevision(cur, p, Revision{Time: now, Actor: req.Actor, OnBehalfOf: req.OnBehalfOf, Operation: DeleteOperation})
+			history, err := recordRevision(cur, p, req.revision(now, DeleteOperation))
 			if err != nil {
 				return nil, err
 			}

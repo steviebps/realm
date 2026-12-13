@@ -476,22 +476,25 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 	})
 }
 
-// actingFor returns the user a chamber write by p names as the one it is
-// made for (OnBehalfOfHeader), as p.OnBehalfOf accepts it, or "" when it
-// names none. A caller that may not name one is refused first, as its fix
-// is a delegate key; one that may must name one user, once.
+// actingFor returns the user a chamber write by p, a caller CanWrite let
+// write it, names as the one it is made for (OnBehalfOfHeader), as
+// auth.ParseNamedUser accepts it, or "" when it names none. A caller that
+// may not name one is refused first, as its fix is a delegate key; one that
+// may must name one user, once.
 func actingFor(r *http.Request, p *auth.Principal) (string, error) {
 	values := r.Header.Values(OnBehalfOfHeader)
-	if len(values) == 0 {
-		return "", nil
-	}
-	user, err := p.OnBehalfOf(values[0])
 	switch {
-	case errors.Is(err, auth.ErrNotDelegate):
-		return "", err
+	case len(values) == 0:
+		return "", nil
+	case !p.CanNameUser() && p.Kind == auth.KindKey:
+		return "", forbiddenf("this key may not name the user it acts for; create a delegate key")
+	case !p.CanNameUser():
+		return "", forbiddenf("only delegate keys may name the user they act for")
 	case len(values) > 1:
 		return "", withStatus(http.StatusBadRequest, fmt.Errorf("%s may be sent only once", OnBehalfOfHeader))
-	case err != nil:
+	}
+	user, err := auth.ParseNamedUser(values[0])
+	if err != nil {
 		return "", fmt.Errorf("%s: %w", OnBehalfOfHeader, err)
 	}
 	return user, nil
