@@ -89,6 +89,80 @@ jobs:
       - name: Test against etcd (race)
         run: go test -race -count=1 ./pkg/storage/... ./http/...
 
+  # The s3 backend against versitygw, an S3 gateway that checks request
+  # signatures as S3 does. Its settings come from the environment, as a
+  # service's must, and the bucket is created before the tests run.
+  s3:
+    runs-on: ubuntu-latest
+    services:
+      s3:
+        image: versity/versitygw:v1.12.0
+        env:
+          VGW_BACKEND: posix
+          VGW_BACKEND_ARG: /tmp/vgw
+          VGW_HEALTH: /health
+          ROOT_ACCESS_KEY_ID: realm
+          ROOT_SECRET_ACCESS_KEY: realm-test-secret
+        ports:
+          - 7070:7070
+        options: >-
+          --health-cmd "wget -q -O /dev/null http://127.0.0.1:7070/health"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      AWS_ACCESS_KEY_ID: realm
+      AWS_SECRET_ACCESS_KEY: realm-test-secret
+      AWS_REGION: us-east-1
+      REALM_S3_TEST_ENDPOINT: http://127.0.0.1:7070
+      REALM_S3_TEST_BUCKET: realm-test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Create the bucket
+        run: aws s3api create-bucket --bucket "$REALM_S3_TEST_BUCKET" --endpoint-url "$REALM_S3_TEST_ENDPOINT"
+      - name: Test against S3 (race)
+        run: go test -race -count=1 ./pkg/storage/...
+
+  # The gcs backend against fake-gcs-server, in memory and over plain HTTP,
+  # which the client uses when STORAGE_EMULATOR_HOST names no scheme. Its
+  # settings come from the environment, as a service's must, and the bucket
+  # is created before the tests run.
+  gcs:
+    runs-on: ubuntu-latest
+    services:
+      gcs:
+        image: fsouza/fake-gcs-server:1.56.1
+        env:
+          FAKE_GCS_SCHEME: http
+          FAKE_GCS_PORT: "4443"
+          FAKE_GCS_BACKEND: memory
+          FAKE_GCS_EXTERNAL_URL: http://127.0.0.1:4443
+        ports:
+          - 4443:4443
+        options: >-
+          --health-cmd "wget -q -O /dev/null http://127.0.0.1:4443/storage/v1/b"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      STORAGE_EMULATOR_HOST: 127.0.0.1:4443
+      REALM_GCS_TEST_BUCKET: realm-test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Create the bucket
+        run: >-
+          curl -sSf -X POST -H "Content-Type: application/json"
+          -d "{\"name\":\"$REALM_GCS_TEST_BUCKET\"}"
+          "http://$STORAGE_EMULATOR_HOST/storage/v1/b?project=realm"
+      - name: Test against GCS (race)
+        run: go test -race -count=1 ./pkg/storage/...
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -227,7 +301,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [go, postgres, etcd, lint, govulncheck, typescript-sdk, typescript-sdk-node18, ui, e2e]
+    needs: [go, postgres, etcd, s3, gcs, lint, govulncheck, typescript-sdk, typescript-sdk-node18, ui, e2e]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

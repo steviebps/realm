@@ -46,7 +46,9 @@ func TestGCSErrorMapsNotFound(t *testing.T) {
 //	fake-gcs-server -scheme http -port 4443 -data /tmp/gcs
 //	STORAGE_EMULATOR_HOST=localhost:4443 REALM_GCS_TEST_BUCKET=realm-test go test ./pkg/storage
 //
-// Each test writes under a fresh prefix and deletes what it wrote.
+// CI's gcs job runs the fsouza/fake-gcs-server image instead, in memory, and
+// creates the bucket through the JSON API. Each test writes under a fresh
+// prefix and deletes what it wrote.
 func TestGCSStorageIntegration(t *testing.T) {
 	testBucketStorage(t, "gcs")
 }
