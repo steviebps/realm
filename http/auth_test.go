@@ -32,8 +32,11 @@ func newAuthTestServer(t *testing.T) *authTestServer {
 	})
 }
 
+// testAdminKey is the admin key of the servers newAuthTestServerWith runs.
+const testAdminKey = "admin-0123456789abcdef0123456789abcdef"
+
 // newAuthTestServerWith runs a realm server with authentication whose users
-// get the roles access grants.
+// get the roles access grants, and whose admin key is testAdminKey.
 func newAuthTestServerWith(t *testing.T, access auth.AccessConfig) *authTestServer {
 	t.Helper()
 	issuer := authtest.NewIssuer(t, "admin@example.com")
@@ -49,6 +52,7 @@ func newAuthTestServerWith(t *testing.T, access auth.AccessConfig) *authTestServ
 	handler, err = NewHandler(context.Background(), HandlerConfig{Chambers: inh, Auth: &auth.Config{
 		ExternalURL:   srv.URL,
 		SessionSecret: "0123456789abcdef0123456789abcdef",
+		AdminKey:      testAdminKey,
 		Access:        access,
 		Providers:     []auth.ProviderConfig{{Name: "test", Type: auth.ProviderOIDC, Issuer: issuer.URL, ClientID: authtest.ClientID, ClientSecret: authtest.ClientSecret}},
 	}})
@@ -91,6 +95,12 @@ func (s *authTestServer) mintKey(t *testing.T, admin *http.Client, body string) 
 // optional bearer token.
 func call(t *testing.T, client *http.Client, method, url, body, token string) (int, api.HTTPErrorAndDataResponse) {
 	t.Helper()
+	return callWith(t, client, method, url, body, token, nil)
+}
+
+// callWith is call, sending headers too.
+func callWith(t *testing.T, client *http.Client, method, url, body, token string, headers http.Header) (int, api.HTTPErrorAndDataResponse) {
+	t.Helper()
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -107,6 +117,9 @@ func call(t *testing.T, client *http.Client, method, url, body, token string) (i
 	}
 	// clients cannot choose their recorded identity once authenticated
 	req.Header.Set(ActorHeader, "impostor")
+	for name, values := range headers {
+		req.Header[name] = values
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)

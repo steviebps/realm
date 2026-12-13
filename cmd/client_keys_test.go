@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/pflag"
 	"github.com/steviebps/realm/auth"
 	realmhttp "github.com/steviebps/realm/http"
 	"github.com/steviebps/realm/pkg/storage"
@@ -26,6 +27,11 @@ func runKeys(t *testing.T, addr, token string, args ...string) (string, string, 
 		_ = rootCmd.PersistentFlags().Set("token", "")
 	})
 	err := rootCmd.Execute()
+	// flags keep their values between runs of the same command
+	clientKeysCreate.Flags().VisitAll(func(f *pflag.Flag) {
+		_ = f.Value.Set(f.DefValue)
+		f.Changed = false
+	})
 	return stdout.String(), stderr.String(), err
 }
 
@@ -85,5 +91,51 @@ func TestClientKeys(t *testing.T) {
 	out, _, err = runKeys(t, srv.URL, adminKey, "list")
 	if err != nil || !regexp.MustCompile(`onboarding\s+write\s+/prod/tenants/\s.*\skey:admin\s+yes\s`).MatchString(out) {
 		t.Errorf("list = %q, %v; want the onboarding key labeling the catalog", out, err)
+	}
+}
+
+func TestClientKeysDelegate(t *testing.T) {
+	const adminKey = "admin-0123456789abcdef0123456789abcdef"
+	stg, err := storage.NewBigCacheStorage(map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stg.Close(context.Background()) })
+	h, err := realmhttp.NewHandler(context.Background(), realmhttp.HandlerConfig{Chambers: storage.NewChambers(stg, false), Auth: &auth.Config{AdminKey: adminKey}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	if _, _, err := runKeys(t, srv.URL, adminKey, "create", "--name", "sdk", "--access", "read", "--delegate"); err == nil || !strings.Contains(err.Error(), "only write keys may be delegate keys") {
+		t.Errorf("create a delegate read key: err = %v, want refusal", err)
+	}
+	_, msg, err := runKeys(t, srv.URL, adminKey, "create", "--name", "settings-api", "--access", "write", "--path", "/prod/", "--delegate")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if !strings.Contains(msg, "delegate write key") {
+		t.Errorf("create message %q does not say the key is a delegate key", msg)
+	}
+	if _, _, err := runKeys(t, srv.URL, adminKey, "create", "--name", "ci", "--access", "write"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	out, _, err := runKeys(t, srv.URL, adminKey, "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 || !strings.HasSuffix(strings.TrimSpace(lines[0]), "DELEGATE") {
+		t.Fatalf("list = %q, want a header ending in DELEGATE and two keys", out)
+	}
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		// the last column, so the others keep their places
+		got := fields[len(fields)-1]
+		if want := map[string]string{"settings-api": "yes", "ci": "no"}[fields[1]]; got != want {
+			t.Errorf("delegate of %s = %q, want %q (line %q)", fields[1], got, want, line)
+		}
 	}
 }

@@ -57,6 +57,9 @@ type writeRequest struct {
 	Preconditions preconditions
 	// Actor is recorded in the history as who made the change.
 	Actor string
+	// OnBehalfOf is recorded in the history as the user the actor said it
+	// made the change for (see auth.Principal.OnBehalfOf), or is empty.
+	OnBehalfOf string
 }
 
 // preconditions are a write's conditions on the ETag of the chamber as
@@ -195,7 +198,7 @@ func (cw *chamberWriter) write(ctx context.Context, req writeRequest) (writeResu
 			}
 		}
 
-		rev := Revision{Time: time.Now().UTC(), Actor: req.Actor, Operation: req.Operation}
+		rev := Revision{Time: time.Now().UTC(), Actor: req.Actor, OnBehalfOf: req.OnBehalfOf, Operation: req.Operation}
 		var value []byte
 		etag = ""
 		if next != nil {
@@ -252,7 +255,7 @@ func (cw *chamberWriter) deleteTree(ctx context.Context, req writeRequest) (writ
 			if cur[p] == nil {
 				continue // a path that only leads to chambers below it
 			}
-			history, err := recordRevision(cur, p, Revision{Time: now, Actor: req.Actor, Operation: DeleteOperation})
+			history, err := recordRevision(cur, p, Revision{Time: now, Actor: req.Actor, OnBehalfOf: req.OnBehalfOf, Operation: DeleteOperation})
 			if err != nil {
 				return nil, err
 			}

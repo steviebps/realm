@@ -177,6 +177,10 @@ _Avoid_: Public key, client-side key
 The one key declared in the server's configuration, with full access, for installs without sign-in.
 _Avoid_: Root key, master key
 
+**Delegate key**:
+A write key that may name, in each chamber write, the user it makes the write for, which history records beside it as the key's claim.
+_Avoid_: Impersonation key, service account
+
 **Role**:
 What a signed-in user may do: viewer, editor, or admin.
 
@@ -198,3 +202,7 @@ A write's condition on the chamber as currently stored, so that an editor does n
 **History**:
 The record of changes made to a chamber.
 _Avoid_: Audit log, changelog
+
+**Named user**:
+The user a delegate key says it made a change for (`onBehalfOf` in history): the key's claim, which realm records and does not verify.
+_Avoid_: Impersonated user, end user

@@ -35,7 +35,8 @@ var clientKeysCreate = &cobra.Command{
 		access, _ := flags.GetString("access")
 		path, _ := flags.GetString("path")
 		catalog, _ := flags.GetBool("catalog")
-		body, err := json.Marshal(auth.NewKeyRequest{Name: name, Access: auth.Access(access), Path: path, Catalog: catalog})
+		delegate, _ := flags.GetBool("delegate")
+		body, err := json.Marshal(auth.NewKeyRequest{Name: name, Access: auth.Access(access), Path: path, Catalog: catalog, Delegate: delegate})
 		if err != nil {
 			return err
 		}
@@ -50,11 +51,15 @@ var clientKeysCreate = &cobra.Command{
 					return err
 				}
 				k := created.Key
+				kind := string(k.Access)
+				if k.Delegate {
+					kind = "delegate " + kind
+				}
 				capability := ""
 				if k.Catalog {
 					capability = ", which may label catalog values"
 				}
-				cmd.PrintErrf("created %s key %q (%s) for %s%s — the token is shown only once:\n", k.Access, k.Name, k.ID, k.Path, capability)
+				cmd.PrintErrf("created %s key %q (%s) for %s%s — the token is shown only once:\n", kind, k.Name, k.ID, k.Path, capability)
 				_, err := fmt.Fprintln(cmd.OutOrStdout(), created.Token)
 				return err
 			},
@@ -76,19 +81,23 @@ var clientKeysList = &cobra.Command{
 					return err
 				}
 				w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-				// CATALOG comes last, so the columns before it stay where they were
-				_, _ = fmt.Fprintln(w, "ID\tNAME\tACCESS\tPATH\tCREATED\tBY\tCATALOG")
+				// the capabilities come last, so the columns before them stay where they were
+				_, _ = fmt.Fprintln(w, "ID\tNAME\tACCESS\tPATH\tCREATED\tBY\tCATALOG\tDELEGATE")
 				for _, k := range list {
-					catalog := "no"
-					if k.Catalog {
-						catalog = "yes"
-					}
-					_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.Name, k.Access, k.Path, k.CreatedAt.Format("2006-01-02 15:04"), k.CreatedBy, catalog)
+					_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.Name, k.Access, k.Path, k.CreatedAt.Format("2006-01-02 15:04"), k.CreatedBy, yesNo(k.Catalog), yesNo(k.Delegate))
 				}
 				return w.Flush()
 			},
 		})
 	},
+}
+
+// yesNo shows whether a key has a capability.
+func yesNo(has bool) string {
+	if has {
+		return "yes"
+	}
+	return "no"
 }
 
 var clientKeysRevoke = &cobra.Command{
@@ -111,6 +120,7 @@ func init() {
 	clientKeysCreate.Flags().String("access", string(auth.AccessRead), `"evaluate" for browsers, "read" for server SDKs, "write" for automation`)
 	clientKeysCreate.Flags().String("path", "/", "chamber path the key is limited to, including its children")
 	clientKeysCreate.Flags().Bool("catalog", false, `let a "read" or "write" key label values in the attribute catalog, whatever its path`)
+	clientKeysCreate.Flags().Bool("delegate", false, "let a write key name the user it acts for (X-Realm-On-Behalf-Of), which history records as the key's claim")
 	_ = clientKeysCreate.MarkFlagRequired("name")
 
 	clientKeys.AddCommand(clientKeysCreate, clientKeysList, clientKeysRevoke)

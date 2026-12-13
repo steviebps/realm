@@ -35,6 +35,8 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
   const [labelsCatalog, setLabelsCatalog] = useState(false);
   // evaluate keys are public, so they cannot label the catalog
   const mayLabel = access !== 'evaluate';
+  // only write keys may be delegate keys: changing access to another clears it
+  const [delegate, setDelegate] = useState(false);
   const [created, setCreated] = useState<CreatedKey | null>(null);
 
   const create = useMutation({
@@ -42,6 +44,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
     onSuccess: (result) => {
       setCreated(result);
       setName('');
+      setDelegate(false);
       void queryClient.invalidateQueries({ queryKey: ['keys'] });
     },
   });
@@ -89,6 +92,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
               access,
               path: scope,
               catalog: mayLabel && labelsCatalog,
+              ...(delegate ? { delegate: true } : {}),
             });
           }}
         >
@@ -106,7 +110,15 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
           <div className="grid grid-cols-[1fr_2fr] gap-3">
             <div>
               <Label htmlFor="key-access">Access</Label>
-              <Select id="key-access" value={access} onChange={(e) => setAccess(e.target.value as KeyAccess)}>
+              <Select
+                id="key-access"
+                value={access}
+                onChange={(e) => {
+                  const next = e.target.value as KeyAccess;
+                  setAccess(next);
+                  if (next !== 'write') setDelegate(false);
+                }}
+              >
                 <option value="evaluate">evaluate</option>
                 <option value="read">read</option>
                 <option value="write">write</option>
@@ -121,6 +133,25 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
             <div className="flex items-center gap-2">
               <Checkbox id="key-catalog" checked={labelsCatalog} onChange={(e) => setLabelsCatalog(e.target.checked)} />
               <Label htmlFor="key-catalog">May label catalog values</Label>
+            </div>
+          )}
+          {access === 'write' && (
+            <div className="flex items-start gap-2">
+              <Checkbox
+                id="key-delegate"
+                className="mt-0.5"
+                checked={delegate}
+                aria-describedby="key-delegate-help"
+                onChange={(e) => setDelegate(e.target.checked)}
+              />
+              <div>
+                <Label htmlFor="key-delegate">May name the user it acts for</Label>
+                <p id="key-delegate-help" className="text-xs text-gray-500 dark:text-gray-400">
+                  For a backend that changes flags for its own users: its writes may send{' '}
+                  <code>X-Realm-On-Behalf-Of</code>, and history shows that user beside the key. realm records the name
+                  as the key&apos;s claim and doesn&apos;t verify it.
+                </p>
+              </div>
             </div>
           )}
           {create.error instanceof Error && <Alert color="failure">{create.error.message}</Alert>}
@@ -146,6 +177,11 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
                     {key.access}
                   </Badge>
                   {key.catalog && <Badge color="purple">labels catalog</Badge>}
+                  {key.delegate && (
+                    <Badge color="purple" title="May name the user it acts for">
+                      delegate
+                    </Badge>
+                  )}
                   <code className="text-xs text-gray-500">{key.path}</code>
                 </div>
                 <div className="text-gray-500">

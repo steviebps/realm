@@ -77,13 +77,14 @@ func errorStatus(err error) int {
 		return http.StatusOK
 	case errors.As(err, &se):
 		return se.status
-	case errors.As(err, &fe):
+	case errors.As(err, &fe), errors.Is(err, auth.ErrNotDelegate):
 		return http.StatusForbidden
 	case errors.As(err, &pf):
 		return http.StatusPreconditionFailed
 	case errors.As(err, &sealed), errors.As(err, &ce),
 		errors.Is(err, errPatchMissing), errors.Is(err, errDeleteEverything),
-		errors.Is(err, storage.ErrInvalidPath), errors.Is(err, auth.ErrInvalidKeyRequest):
+		errors.Is(err, storage.ErrInvalidPath), errors.Is(err, auth.ErrInvalidKeyRequest),
+		errors.Is(err, auth.ErrInvalidOnBehalfOf):
 		return http.StatusBadRequest
 	case errors.Is(err, storage.ErrConflict):
 		return http.StatusConflict

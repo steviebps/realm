@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -500,6 +501,131 @@ func TestKeyCatalogCapability(t *testing.T) {
 		if p := got.Principal(); !p.Catalog {
 			t.Errorf("%s key acts as %+v, without the catalog capability", access, p)
 		}
+	}
+}
+
+func TestDelegateKeys(t *testing.T) {
+	ctx := context.Background()
+	strg := newStorage(t)
+	keys := NewKeyStore(strg)
+
+	tests := []struct {
+		name     string
+		req      NewKeyRequest
+		refused  string // part of the error, when the request is refused
+		delegate bool
+	}{
+		{"a write key may be a delegate key", NewKeyRequest{Name: "settings-api", Access: AccessWrite, Path: "/prod/tenants/", Delegate: true}, "", true},
+		{"a write key is not one by default", NewKeyRequest{Name: "ci", Access: AccessWrite}, "", false},
+		{"a read key may not be one", NewKeyRequest{Name: "sdk", Access: AccessRead, Delegate: true}, "only write keys may be delegate keys", false},
+		{"an evaluate key may not be one", NewKeyRequest{Name: "web", Access: AccessEvaluate, Delegate: true}, "only write keys may be delegate keys", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key, token, err := keys.Create(ctx, tt.req, "admin@example.com")
+			if tt.refused != "" {
+				if !errors.Is(err, ErrInvalidKeyRequest) || !strings.Contains(err.Error(), tt.refused) {
+					t.Fatalf("Create = %v, want ErrInvalidKeyRequest saying %q", err, tt.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if key.Delegate != tt.delegate {
+				t.Errorf("created key's Delegate = %v, want %v", key.Delegate, tt.delegate)
+			}
+			// another server process verifies the key with its capability
+			got, err := NewKeyStore(strg).Verify(ctx, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Delegate != tt.delegate || got.Principal().Delegate != tt.delegate {
+				t.Errorf("verified key's Delegate = %v (principal %v), want %v", got.Delegate, got.Principal().Delegate, tt.delegate)
+			}
+		})
+	}
+
+	// listings name the capability only on the keys that hold it
+	list, err := keys.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(b), `"delegate":true`); n != 1 || strings.Contains(string(b), `"delegate":false`) {
+		t.Errorf("List = %s, want one key with \"delegate\":true and no \"delegate\":false", b)
+	}
+
+	// a key stored before delegate keys existed is not one
+	stored := `{"0123456789abcdef":{"id":"0123456789abcdef","name":"old","access":"write","path":"/","hash":"` + hashSecret("s") + `"}}`
+	if err := strg.Put(ctx, storage.StorageEntry{Key: keysKey, Value: []byte(stored)}); err != nil {
+		t.Fatal(err)
+	}
+	old, err := NewKeyStore(strg).Verify(ctx, TokenPrefix+"0123456789abcdef_s")
+	if err != nil || old.Delegate {
+		t.Errorf("Verify(stored key without delegate) = %+v, %v, want an ordinary key", old, err)
+	}
+}
+
+func TestOnBehalfOf(t *testing.T) {
+	delegate := &Principal{Kind: KindKey, ID: "k1", Name: "settings-api", Access: AccessWrite, Path: "/prod/", Delegate: true}
+	writeKey := &Principal{Kind: KindKey, ID: "k2", Name: "ci", Access: AccessWrite, Path: "/prod/"}
+	editor := &Principal{Kind: KindUser, ID: "editor@example.com", Role: RoleEditor}
+	anonymous := &Principal{Kind: KindAnonymous, ID: "sam", Role: RoleAdmin}
+
+	tests := []struct {
+		name string
+		p    *Principal
+		user string
+		want string // the user recorded, when it is accepted
+		err  error  // what refuses it, otherwise
+	}{
+		{"a delegate key names a user", delegate, "manager@tenant.example", "manager@tenant.example", nil},
+		{"surrounding whitespace is trimmed", delegate, "  user-42\t", "user-42", nil},
+		{"any script is accepted", delegate, "Zoë 山田", "Zoë 山田", nil},
+		{"256 characters is the limit", delegate, strings.Repeat("é", 256), strings.Repeat("é", 256), nil},
+		{"without auth, any caller names a user", anonymous, "manager@tenant.example", "manager@tenant.example", nil},
+		{"blank", delegate, "", "", ErrInvalidOnBehalfOf},
+		{"only whitespace", delegate, "   ", "", ErrInvalidOnBehalfOf},
+		{"too long", delegate, strings.Repeat("a", 257), "", ErrInvalidOnBehalfOf},
+		{"invalid UTF-8", delegate, "user\xff", "", ErrInvalidOnBehalfOf},
+		{"a control character", delegate, "user\x00name", "", ErrInvalidOnBehalfOf},
+		{"a new line", delegate, "user\nforged log line", "", ErrInvalidOnBehalfOf},
+		{"a line separator", delegate, "user\u2028name", "", ErrInvalidOnBehalfOf},
+		{"a bidirectional override", delegate, "user\u202ename", "", ErrInvalidOnBehalfOf},
+		{"a bidirectional isolate", delegate, "user\u2066name", "", ErrInvalidOnBehalfOf},
+		{"a right-to-left mark is accepted", delegate, "\u05d3\u05e0\u05d4\u200f", "\u05d3\u05e0\u05d4\u200f", nil},
+		{"without auth, a blank one is still refused", anonymous, " ", "", ErrInvalidOnBehalfOf},
+		{"a write key without the capability", writeKey, "manager@tenant.example", "", ErrNotDelegate},
+		{"the admin key", &adminKeyPrincipal, "manager@tenant.example", "", ErrNotDelegate},
+		{"a signed-in user", editor, "manager@tenant.example", "", ErrNotDelegate},
+		{"no caller", nil, "manager@tenant.example", "", ErrNotDelegate},
+		// the capability is checked first: the fix is a delegate key
+		{"a write key without the capability, naming nobody", writeKey, "", "", ErrNotDelegate},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.p.OnBehalfOf(tt.user)
+			if !errors.Is(err, tt.err) || (tt.err == nil && err != nil) {
+				t.Fatalf("OnBehalfOf(%q) = %q, %v, want error %v", tt.user, got, err, tt.err)
+			}
+			if got != tt.want {
+				t.Errorf("OnBehalfOf(%q) = %q, want %q", tt.user, got, tt.want)
+			}
+		})
+	}
+
+	// a key is told how to fix its refusal; other callers, that only keys may
+	_, err := writeKey.OnBehalfOf("manager@tenant.example")
+	if want := "this key may not name the user it acts for; create a delegate key"; err == nil || err.Error() != want {
+		t.Errorf("a write key is told %v, want %q", err, want)
+	}
+	_, err = editor.OnBehalfOf("manager@tenant.example")
+	if want := "only delegate keys may name the user they act for"; err == nil || err.Error() != want {
+		t.Errorf("a user is told %v, want %q", err, want)
 	}
 }
 
