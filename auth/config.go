@@ -111,9 +111,6 @@ type Config struct {
 	// grants holds every grant of Access with its role, and its paths and
 	// groups in canonical form.
 	grants []roleGrant
-	// grantedGroups maps a provider's name to the groups of its sign-ins
-	// that some grant names.
-	grantedGroups map[string]map[string]bool
 	// signer signs the access log; nil without SigningKey.
 	signer *logSigner
 	// verifiers are the public keys of SigningKey and PreviousSigningKeys,
@@ -344,7 +341,6 @@ func (c *Config) validate() error {
 // RolesFor, highest role first. It needs the providers validated.
 func (c *Config) validateAccess() error {
 	c.grants = nil
-	c.grantedGroups = map[string]map[string]bool{}
 	for _, role := range []struct {
 		name   string
 		role   Role
@@ -362,17 +358,28 @@ func (c *Config) validateAccess() error {
 			if role.role == RoleAdmin && g.Paths != nil {
 				return fmt.Errorf("%s cannot have paths: administrators manage API keys and the attribute catalog, which belong to the whole realm; grant the editor role on those paths instead", where)
 			}
-			var err error
-			if g.Paths, err = grantPaths(g.Paths); err != nil {
-				return fmt.Errorf("%s: %w", where, err)
-			}
-			if g.Groups, err = c.grantGroups(g.Groups); err != nil {
+			g, err := c.normalizeGrant(g)
+			if err != nil {
 				return fmt.Errorf("%s: %w", where, err)
 			}
 			c.grants = append(c.grants, roleGrant{role: role.role, grant: g})
 		}
 	}
 	return nil
+}
+
+// normalizeGrant returns g as roles are worked out from it: its paths
+// canonical (grantPaths), and its groups checked, with GitHub teams
+// lowercased (grantGroups).
+func (c *Config) normalizeGrant(g Grant) (Grant, error) {
+	var err error
+	if g.Paths, err = grantPaths(g.Paths); err != nil {
+		return Grant{}, err
+	}
+	if g.Groups, err = c.grantGroups(g.Groups); err != nil {
+		return Grant{}, err
+	}
+	return g, nil
 }
 
 // grantPaths returns a grant's paths in canonical form (see scopePath), or
@@ -404,9 +411,9 @@ func grantPaths(paths []string) ([]string, error) {
 }
 
 // grantGroups checks a grant's groups, "<provider name>:<group>", and
-// returns them with GitHub teams lowercased, noting each in grantedGroups.
-// It refuses a group that could never match: one naming no provider, or a
-// provider that sends no groups, or a GitHub group that is not a team.
+// returns them with GitHub teams lowercased. It refuses a group that could
+// never match: one naming no provider, or a provider that sends no groups,
+// or a GitHub group that is not a team.
 func (c *Config) grantGroups(groups []string) ([]string, error) {
 	if groups == nil {
 		return nil, nil
@@ -439,10 +446,6 @@ func (c *Config) grantGroups(groups []string) ([]string, error) {
 			return nil, fmt.Errorf("groups: %q: provider %q has no groupsClaim, so its sign-ins have no groups", g, name)
 		}
 		out[i] = name + ":" + group
-		if c.grantedGroups[name] == nil {
-			c.grantedGroups[name] = map[string]bool{}
-		}
-		c.grantedGroups[name][group] = true
 	}
 	return out, nil
 }
@@ -483,23 +486,34 @@ func normalizeDomains(provider, field string, domains []string) ([]string, error
 //
 // The result depends only on the role each chamber gets, so two sets of
 // grants that give every chamber the same role return equal results.
+//
+// RolesFor counts the config's grants alone; a server also counts the
+// grants stored in its access log.
 func (c *Config) RolesFor(provider string, id Identity) (Role, []PathRole) {
+	return c.rolesFor(provider, id, nil)
+}
+
+// rolesFor is RolesFor counting stored, the grants stored in the access
+// log, highest role first, too.
+func (c *Config) rolesFor(provider string, id Identity, stored []roleGrant) (Role, []PathRole) {
 	vouched := id.Email != "" && c.vouchesFor(provider, id.Email)
 	var granted Principal
 	var onPaths []PathRole
-	for _, g := range c.grants {
-		if g.role <= granted.Role {
-			// grants come highest role first: none of the rest adds anything
-			break
-		}
-		if !g.grant.matches(provider, &id, vouched) {
-			continue
-		}
-		if g.grant.Paths == nil {
-			granted.Role = g.role
-		}
-		for _, p := range g.grant.Paths {
-			onPaths = append(onPaths, PathRole{Path: p, Role: g.role})
+	for _, grants := range [][]roleGrant{c.grants, stored} {
+		for _, g := range grants {
+			if g.role <= granted.Role {
+				// grants come highest role first: none of the rest adds anything
+				break
+			}
+			if !g.grant.matches(provider, &id, vouched) {
+				continue
+			}
+			if g.grant.Paths == nil {
+				granted.Role = g.role
+			}
+			for _, p := range g.grant.Paths {
+				onPaths = append(onPaths, PathRole{Path: p, Role: g.role})
+			}
 		}
 	}
 	// Sorted by path, highest role first, each entry comes after the entries
@@ -558,18 +572,28 @@ func (g *Grant) matches(provider string, id *Identity, vouched bool) bool {
 }
 
 // keptGroups returns the groups, of those a user who signed in through the
-// named provider has, that some grant names: all a session needs to keep,
-// since a group no grant names gives no role. It returns nil when there are
-// none.
-func (c *Config) keptGroups(provider string, groups []string) []string {
-	granted := c.grantedGroups[provider]
+// named provider has, that some grant of the config or of stored names: all
+// a session needs to keep, since a group no grant names gives no role. It
+// returns nil when there are none.
+func (c *Config) keptGroups(provider string, groups []string, stored []roleGrant) []string {
 	var out []string
 	for _, g := range groups {
-		if granted[g] && !slices.Contains(out, g) {
+		if !slices.Contains(out, g) && (namesGroup(c.grants, provider, g) || namesGroup(stored, provider, g)) {
 			out = append(out, g)
 		}
 	}
 	return out
+}
+
+// namesGroup reports whether one of grants names the group of the named
+// provider; any of its groups when group is "".
+func namesGroup(grants []roleGrant, provider, group string) bool {
+	return slices.ContainsFunc(grants, func(g roleGrant) bool {
+		return slices.ContainsFunc(g.grant.Groups, func(granted string) bool {
+			name, in, _ := strings.Cut(granted, ":")
+			return name == provider && (group == "" || in == group)
+		})
+	})
 }
 
 // parseSigningKeys reads SigningKey and PreviousSigningKeys, expanding

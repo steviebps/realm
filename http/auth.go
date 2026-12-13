@@ -181,6 +181,53 @@ func handleKeys(keys *auth.KeyStore) http.Handler {
 	})
 }
 
+// handleGrants serves the stored grants. Register it behind requireAdmin:
+//
+//	GET    /v1/grants       → the stored grants, then the config's
+//	POST   /v1/grants       → stores a grant
+//	DELETE /v1/grants/<id>  → removes a stored grant
+func handleGrants(grants *auth.GrantStore) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		ctx := r.Context()
+		fail := func(err error) { respondErr(ctx, w, err) }
+
+		id := routeParam(r, "/v1/grants")
+		switch {
+		case r.Method == http.MethodGet && id == "":
+			list, err := grants.List(ctx)
+			if err != nil {
+				fail(err)
+				return
+			}
+			handleOkJSON(ctx, w, list)
+
+		case r.Method == http.MethodPost && id == "":
+			var req auth.NewGrantRequest
+			if err := utils.ReadInterfaceWith(r.Body, &req); err != nil {
+				fail(bodyError(err))
+				return
+			}
+			g, err := grants.Add(ctx, req, auth.FromContext(ctx).Actor())
+			if err != nil {
+				fail(err)
+				return
+			}
+			handleJSON(ctx, w, http.StatusCreated, g)
+
+		case r.Method == http.MethodDelete && id != "":
+			if err := grants.Remove(ctx, id, auth.FromContext(ctx).Actor()); err != nil {
+				fail(err)
+				return
+			}
+			handleOk(w, nil)
+
+		default:
+			fail(errMethodNotAllowed)
+		}
+	})
+}
+
 // handleAccess serves the access log. Register it behind requireAdmin:
 //
 //	GET  /v1/access?before=<seq>&limit=<n>  → a page of the log, newest first

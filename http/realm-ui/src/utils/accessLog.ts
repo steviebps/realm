@@ -18,6 +18,10 @@ export const describeEntry = (entry: AccessLogEntry): string => {
       return `Created API key “${entry.key?.name ?? ''}”`;
     case 'keyRevoked':
       return `Revoked API key “${entry.key?.name ?? ''}”`;
+    case 'grantAdded':
+      return `Granted ${entry.grant?.role ?? ''} to ${describeGrant(entry.grant ?? {})}`;
+    case 'grantRemoved':
+      return `Removed the ${entry.grant?.role ?? ''} grant to ${describeGrant(entry.grant ?? {})}`;
     case 'configLoaded':
       return 'Loaded a config with new access settings';
     case 'missing':
@@ -34,8 +38,10 @@ export const describeEntry = (entry: AccessLogEntry): string => {
           return 'Signed a checkpoint with a new signing key';
         case 'repaired':
           return `Repaired the log, discarding ${entries(entry.discarded)}`;
-        default:
-          return `Checkpoint of ${keys}`;
+        default: {
+          const grants = Object.keys(entry.state?.grants ?? {}).length;
+          return `Checkpoint of ${keys}${grants > 0 ? ` and ${plural(grants, 'grant')}` : ''}`;
+        }
       }
     default:
       // a kind a newer server writes

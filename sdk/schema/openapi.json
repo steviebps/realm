@@ -1269,6 +1269,150 @@
         }
       }
     },
+    "/v1/grants": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "listGrants",
+        "summary": "List grants",
+        "description": "Admins only. The stored grants, oldest first, then the config's, highest role first. A server without a signing key lists the config's alone.",
+        "responses": {
+          "200": {
+            "description": "The grants.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ListedGrant"
+                      }
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "addGrant",
+        "summary": "Store a grant",
+        "description": "Admins only, signed in or with the admin key, on a server with a signing key. The grant adds to the config's: a user's role on a chamber is the highest any matching grant gives, and a user who matches only stored grants may sign in. Every replica counts it within about 5 seconds. Recorded in the access log (`grantAdded`).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewGrant"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The stored grant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/StoredGrant"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "408": {
+            "$ref": "#/components/responses/Timeout"
+          },
+          "409": {
+            "$ref": "#/components/responses/GrantsConflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/v1/grants/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "A stored grant's id.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "removeGrant",
+        "summary": "Remove a stored grant",
+        "description": "Admins only, on a server with a signing key. Every replica stops counting it within about 5 seconds. Recorded in the access log (`grantRemoved`).",
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/GrantsConflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
     "/v1/access": {
       "get": {
         "tags": [
@@ -2214,6 +2358,8 @@
             "enum": [
               "keyCreated",
               "keyRevoked",
+              "grantAdded",
+              "grantRemoved",
               "configLoaded",
               "checkpoint",
               "missing",
@@ -2230,6 +2376,9 @@
           },
           "key": {
             "$ref": "#/components/schemas/Key"
+          },
+          "grant": {
+            "$ref": "#/components/schemas/StoredGrant"
           },
           "config": {
             "$ref": "#/components/schemas/AccessSettings"
@@ -2252,6 +2401,13 @@
                 "type": "object",
                 "additionalProperties": {
                   "$ref": "#/components/schemas/Key"
+                }
+              },
+              "grants": {
+                "description": "The stored grants, by id. Absent when there are none.",
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/StoredGrant"
                 }
               },
               "config": {
@@ -2528,6 +2684,195 @@
           "data"
         ],
         "additionalProperties": false
+      },
+      "NewGrant": {
+        "description": "A grant to store: a role, and whom and where it gives it, as a grant of the config says. It must name someone (`emails`, `domains`, `githubOrgs`, or `groups`), with no empty values, and each group must name a provider of the server's config that sends groups (otherwise 400).",
+        "type": "object",
+        "properties": {
+          "role": {
+            "description": "The role the grant gives. The admin role comes only from the config.",
+            "enum": [
+              "editor",
+              "viewer"
+            ]
+          },
+          "emails": {
+            "description": "Users by verified email address.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "domains": {
+            "description": "Users by email domain.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "githubOrgs": {
+            "description": "GitHub sign-ins by organization.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "groups": {
+            "description": "Sign-ins by group, `<provider name>:<group>`, as a grant of the config names them (GitHub teams lowercased).",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "paths": {
+            "description": "Limits the grant to the chambers at and beneath these paths; `/` covers every chamber, as leaving it out does. Not empty when present.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "additionalProperties": false
+      },
+      "StoredGrant": {
+        "description": "A grant stored in the access log, which administrators add and remove.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "editor",
+              "viewer"
+            ]
+          },
+          "emails": {
+            "description": "Users by verified email address.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "domains": {
+            "description": "Users by email domain.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "githubOrgs": {
+            "description": "GitHub sign-ins by organization.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "groups": {
+            "description": "Sign-ins by group, `<provider name>:<group>`, as a grant of the config names them (GitHub teams lowercased).",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "paths": {
+            "description": "The chambers the grant covers: those at and beneath each path. Absent when it covers every chamber.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChamberPath"
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "role",
+          "createdAt",
+          "createdBy"
+        ],
+        "additionalProperties": false
+      },
+      "ListedGrant": {
+        "description": "A grant that gives roles to signed-in users: a stored grant, or one of the config's, which only the config changes and which has no `id` or creation.",
+        "type": "object",
+        "properties": {
+          "source": {
+            "description": "Where the grant comes from: `stored` in the access log, or the `config`.",
+            "enum": [
+              "stored",
+              "config"
+            ]
+          },
+          "id": {
+            "description": "A stored grant's id.",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "admin",
+              "editor",
+              "viewer"
+            ]
+          },
+          "emails": {
+            "description": "Users by verified email address.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "domains": {
+            "description": "Users by email domain.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "githubOrgs": {
+            "description": "GitHub sign-ins by organization.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "groups": {
+            "description": "Sign-ins by group, `<provider name>:<group>`, as a grant of the config names them (GitHub teams lowercased).",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "paths": {
+            "description": "The chambers the grant covers: those at and beneath each path. Absent when it covers every chamber.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChamberPath"
+            }
+          },
+          "createdAt": {
+            "description": "When a stored grant was added.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "description": "Who added a stored grant.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "role"
+        ],
+        "additionalProperties": false
       }
     },
     "parameters": {
@@ -2792,6 +3137,16 @@
       },
       "AccessLogConflict": {
         "description": "The access log passes its checks, so there is nothing to repair; or it was rolled back, which only restarting every server clears.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Errors"
+            }
+          }
+        }
+      },
+      "GrantsConflict": {
+        "description": "This server has no signing key (`auth.signingKey`), without which it stores no grants; or the grants kept changing under the write, so try again; or the access log failed its checks, which refuses access changes until an admin repairs it (`POST /v1/access/repair`).",
         "content": {
           "application/json": {
             "schema": {

@@ -203,7 +203,8 @@ unclaimed domains still match through any provider, so existing configs keep
 working. Organization and group grants are unaffected.
 
 The session stores who signed in and through which provider, not their
-roles. Roles are recomputed from the config on every request, so removing
+roles. Roles are recomputed from the config (and the
+[stored grants](#stored-grants)) on every request, so removing
 someone's grant, or changing its paths, and restarting the server takes
 effect immediately. So does removing a provider (its sessions end) or adding
 `hostedDomains` to one (its sessions from other domains end).
@@ -244,7 +245,7 @@ from:
   grant names a team. An organization that restricts OAuth apps, and hasn't
   approved realm's, may hide its teams.
 - **Google:** its ID tokens carry no groups, so Google sign-ins rely on
-  email and domain grants (and, once they are built, stored grants).
+  email and domain grants, stored grants included.
 
 How group grants match:
 
@@ -280,9 +281,8 @@ so upgrade every replica before using them. A session that holds groups
 loses them on an older replica, so its user gets fewer rights there, never
 more.
 
-Grants are otherwise written only in the config today.
-[Stored grants and the access log](#groups-stored-grants-and-the-access-log)
-describes how they are to come from realm itself as well.
+Grants may also be stored in realm itself: see
+[Stored grants](#stored-grants).
 
 ## API keys
 
@@ -608,10 +608,11 @@ to realm, and limit and watch it:
 
 ## Groups, stored grants, and the access log
 
-Status: **groups, the access log, its signing key, and the Access page's
-log are built** (described in [Groups](#groups),
-[The access log](#the-access-log), and [The signing key](#the-signing-key));
-stored grants, and the Access page's grants, are **designed, not built**. It
+Status: **groups, the access log, its signing key, stored grants, and the
+Access page's log are built** (described in [Groups](#groups),
+[The access log](#the-access-log), [The signing key](#the-signing-key), and
+[Stored grants](#stored-grants)); the Access page's grants are **designed,
+not built**. It
 changes one earlier decision: that roles are granted only in the config.
 
 Two problems with grants in the config:
@@ -764,9 +765,11 @@ same way.
 
 A stored grant has a role and the fields of a grant in the config
 (`emails`, `domains`, `githubOrgs`, `groups`, `paths`), and is checked the
-same way. Its role is `editor` or `viewer`. The admin role comes only from
-the config, so an abused admin session, or a leaked signing key, can grant
-at most editor and can never take over keys and grants.
+same way: its paths are made canonical, and each of its groups must name a
+provider of the running config that sends groups. Its role is `editor` or
+`viewer`. The admin role comes only from the config, so an abused admin
+session, or a leaked signing key, can grant at most editor and can never
+take over keys and grants.
 
 ```text
 GET    /v1/grants          stored and config grants (config grants read-only, "source": "config")
@@ -774,14 +777,36 @@ POST   /v1/grants          {"role": "editor", "groups": ["okta:release-engineers
 DELETE /v1/grants/<id>     remove
 ```
 
+Each grant `GET` lists has a `role` and a `source`: `stored`, with its
+`id`, `createdAt`, and `createdBy`, or `config`. `POST` answers `201` with
+the stored grant, its values trimmed, and refuses (`400`) the admin role, a field a grant does
+not have, an empty value, and a grant that names nobody. `DELETE` answers
+`204`, or `404` for an `id` no stored grant has.
+
 - **Who manages them:** only administrators, signed in or with the admin
-  key, and only when a signing key is configured.
+  key, and only when a signing key is configured. Without one, `POST` and
+  `DELETE` answer `409`, and realm ignores the stored grants it finds in the
+  log, since anyone who can write the storage could have written them. With
+  auth off, `/v1/grants` answers `404`.
 - **No editing:** remove a grant and add another, as with keys.
 - **They add to the config's grants:** a user's role on a chamber is the
   highest that any matching grant gives. A user who matches only stored
-  grants may sign in.
-- **Propagation:** replicas pick up changes as they do keys: new grants
-  within 5 seconds, removals within 30.
+  grants may sign in. A stored grant on a group reaches users already
+  signed in when they next sign in, as a group granted in the config does
+  (see [Groups](#groups)).
+- **In the access log:** adding a grant is a `grantAdded` entry, removing
+  one a `grantRemoved` entry, and checkpoints hold the grants
+  (`state.grants`). Like keys, they are refused while the log fails its
+  checks, and a repair keeps the grants of the last good entry.
+- **Propagation:** a replica reads the log again for a signed-in user's
+  request when it last read it more than 5 seconds ago, one request at a
+  time (the others go on with what it read last, or wait for that read
+  when it is 30 seconds old), and before signing anyone
+  in, as it does for an unknown API key. So grants added and removed reach
+  every replica within about 5 seconds of a request. A replica that has not
+  read the log for 30 seconds, because storage fails, ignores stored grants,
+  so users keep their config grants, until it reads the log again; after a
+  failed read, it waits 5 seconds before the next.
 
 The **Access page** (`/ui/_realm/access`: under `/_realm/`, which no
 chamber's path can be) is for admins only. It lists:
@@ -794,8 +819,7 @@ chamber's path can be) is for admins only. It lists:
   rollback); every other page shows admins a banner, from
   `accessLogProblem` in `/v1/auth/me`.
 
-It never shows key hashes. The log is built; the grants come with stored
-grants.
+It never shows key hashes. The log is built; the grants come next.
 
 ### Upgrading
 
@@ -1088,6 +1112,8 @@ design that exist for unsigned logs go:
 - the import of `/_realm/keys/`, and the copy kept current for older
   servers
 - `previousSigningKeys`, which `fallbackSecrets` replaces
+- the `409` that `/v1/grants` answers without a signing key, and the stored
+  grants realm ignores without one: with auth on, stored grants always work
 
 A config entry of the access log records a fingerprint of each admin key
 hash (`adminKeys`), and of the signing keys derived from `secret` and
@@ -1136,7 +1162,7 @@ signing always on. In addition:
 
 ## Not yet built
 
-- Stored grants, and the Access page's grants: see
+- The Access page's grants: see
   [Groups, stored grants, and the access log](#groups-stored-grants-and-the-access-log).
 - One injected secret per install, admin key hashes, and the new credential
   formats: see [Secrets](#secrets).
