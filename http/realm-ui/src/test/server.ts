@@ -173,17 +173,17 @@ export class FakeRealm {
       const problem = this.me.authEnabled && this.me.isAdmin ? this.accessLogProblem : undefined;
       return reply(200, problem ? { ...this.me, accessLogProblem: problem } : this.me);
     }
-    // the access log is kept only with sign-in, and only admins read it
-    if (path === '/v1/access' || path.startsWith('/v1/access/')) {
+    // the access log and stored grants are kept only with sign-in, and only admins read them
+    if (['/v1/access', '/v1/grants'].some((route) => path === route || path.startsWith(route + '/'))) {
       if (!this.me.authEnabled) return failure(404, 'not found');
       if (!this.me.isAdmin) return failure(403, 'only administrators may do this');
+    }
+    if (path === '/v1/access' || path.startsWith('/v1/access/')) {
       if (path === '/v1/access' && method === 'GET') return this.readAccessLog(call.query);
       if (path === '/v1/access/repair' && method === 'POST') return this.repairAccessLog();
     }
-    // so are stored grants, which also need a signing key
+    // stored grants also need a signing key
     if (path === '/v1/grants' || path.startsWith('/v1/grants/')) {
-      if (!this.me.authEnabled) return failure(404, 'not found');
-      if (!this.me.isAdmin) return failure(403, 'only administrators may do this');
       if (path === '/v1/grants' && method === 'GET') {
         const stored = this.signed ? this.storedGrants.map((g): ListedGrant => ({ source: 'stored', ...g })) : [];
         return reply(200, [...stored, ...this.configGrants]);

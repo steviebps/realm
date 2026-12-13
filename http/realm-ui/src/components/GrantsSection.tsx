@@ -2,25 +2,18 @@ import { useState } from 'react';
 import { Alert, Button, Label, Select, Spinner, TextInput } from 'flowbite-react';
 import { HiTrash } from 'react-icons/hi';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { accessKeys, invalidateAccess, useAccessLogSigned } from '../accessQueries';
 import { addGrant, listGrants, removeGrant } from '../api';
 import type { ListedGrant, NewGrant } from '../models/response';
 import { describeGrant } from '../utils/accessLog';
-
-type Props = {
-  /** Whether the server signs its access log, without which it keeps no stored grants; undefined until known. */
-  signed?: boolean;
-};
+import { Notice } from './Notice';
 
 /** The grants that give signed-in users their roles: administrators add and remove the stored ones. */
-export const GrantsSection = ({ signed }: Props) => {
+export const GrantsSection = () => {
   const queryClient = useQueryClient();
-  const grants = useQuery({ queryKey: ['grants'], queryFn: listGrants });
-  // a grant change is an entry of the access log, and one refused may be refused because of it
-  const settled = () => {
-    void queryClient.invalidateQueries({ queryKey: ['grants'] });
-    void queryClient.invalidateQueries({ queryKey: ['access'] });
-  };
-  const remove = useMutation({ mutationFn: removeGrant, onSettled: settled });
+  const signed = useAccessLogSigned();
+  const grants = useQuery({ queryKey: accessKeys.grants, queryFn: listGrants });
+  const remove = useMutation({ mutationFn: removeGrant, onSettled: () => invalidateAccess(queryClient) });
 
   return (
     <section aria-labelledby="grants-heading" className="flex flex-col gap-3">
@@ -34,12 +27,12 @@ export const GrantsSection = ({ signed }: Props) => {
         grant reaches users already signed in at their next sign-in.
       </p>
       {signed === false && (
-        <p className="max-w-3xl rounded-lg border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-800 dark:border-yellow-800 dark:bg-gray-800 dark:text-yellow-300">
+        <Notice>
           Stored grants need a signing key, without which anyone who can write realm&apos;s storage could add one. Set{' '}
           <code>auth.signingKey</code> in the config; until then, only the config grants roles.
-        </p>
+        </Notice>
       )}
-      {signed && <AddGrantForm onSettled={settled} />}
+      {signed && <AddGrantForm />}
       {grants.error instanceof Error && (
         <Alert color="failure">Could not read the grants: {grants.error.message}</Alert>
       )}
@@ -118,13 +111,14 @@ const valuesOf = (text: string) =>
     .filter(Boolean);
 
 /** Stores a grant: a role, whom it gives it (one of them at least), and the chambers it gives it on. */
-const AddGrantForm = ({ onSettled }: { onSettled: () => void }) => {
+const AddGrantForm = () => {
+  const queryClient = useQueryClient();
   const [role, setRole] = useState<NewGrant['role']>('viewer');
   const [values, setValues] = useState(noValues);
   const add = useMutation({
     mutationFn: addGrant,
     onSuccess: () => setValues(noValues),
-    onSettled,
+    onSettled: () => invalidateAccess(queryClient),
   });
   const grant: NewGrant = { role };
   for (const { name } of fields) {

@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { Alert, Badge, Button, Modal, ModalBody, ModalFooter, ModalHeader, Spinner } from 'flowbite-react';
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { getAccessLog, repairAccessLog } from '../api';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { invalidateAccess, useAccessLog } from '../accessQueries';
+import { repairAccessLog } from '../api';
 import type { AccessLogEntry, AccessLogProblem, AccessSettings } from '../models/response';
 import { useSession } from '../session';
 import { describeEntry, describeGrant, describeProvider } from '../utils/accessLog';
 import { GrantsSection } from './GrantsSection';
 import { KeyBadges } from './KeyBadges';
+import { Notice } from './Notice';
 
 /** The Access page: the grants and the access log, for administrators of a server with sign-in. */
 export const AccessPage = () => {
@@ -19,37 +21,20 @@ export const AccessPage = () => {
   return (
     <div className="flex flex-col gap-4">
       <h1 className="text-2xl font-medium tracking-tight sm:text-3xl">Access</h1>
-      {notice ? <p className="text-gray-600 dark:text-gray-400">{notice}</p> : <AdminAccess />}
+      {notice ? (
+        <p className="text-gray-600 dark:text-gray-400">{notice}</p>
+      ) : (
+        <>
+          <GrantsSection />
+          <section aria-labelledby="access-log-heading" className="flex flex-col gap-4">
+            <h2 id="access-log-heading" className="text-xl font-medium">
+              Access log
+            </h2>
+            <AccessLog />
+          </section>
+        </>
+      )}
     </div>
-  );
-};
-
-/** The access log, newest first, a page at a time; every caller shares one query. */
-const useAccessLog = () =>
-  useInfiniteQuery({
-    queryKey: ['access'],
-    queryFn: ({ pageParam }) => getAccessLog(pageParam),
-    initialPageParam: 0,
-    // a page holds the entries before the oldest one shown, until the first
-    getNextPageParam: (last) => {
-      const oldest = last.entries.length > 0 ? last.entries[last.entries.length - 1].seq : 0;
-      return oldest > 1 ? oldest : undefined;
-    },
-  });
-
-/** What an admin sees: the grants, which stored ones need a log that is signed, then the log. */
-const AdminAccess = () => {
-  const signed = useAccessLog().data?.pages[0].signed;
-  return (
-    <>
-      <GrantsSection signed={signed} />
-      <section aria-labelledby="access-log-heading" className="flex flex-col gap-4">
-        <h2 id="access-log-heading" className="text-xl font-medium">
-          Access log
-        </h2>
-        <AccessLog />
-      </section>
-    </>
   );
 };
 
@@ -74,10 +59,10 @@ const AccessLog = () => {
         an entry that fails its signature or its place in the log, and every entry after it.
       </p>
       {!first.signed && (
-        <p className="max-w-3xl rounded-lg border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-800 dark:border-yellow-800 dark:bg-gray-800 dark:text-yellow-300">
+        <Notice>
           This server does not sign the access log, so anyone who can write realm&apos;s storage can add an API key, and
           it keeps no stored grants. Set <code>auth.signingKey</code> in its config.
-        </p>
+        </Notice>
       )}
       {first.problem && <ProblemAlert problem={first.problem} />}
       {first.newest.seq > 0 && (
@@ -151,9 +136,8 @@ const RepairButton = ({ problem }: { problem: AccessLogProblem }) => {
     mutationFn: repairAccessLog,
     onSuccess: () => {
       setConfirming(false);
-      void queryClient.invalidateQueries({ queryKey: ['access'] });
-      // grants the discarded entries added no longer count
-      void queryClient.invalidateQueries({ queryKey: ['grants'] });
+      // the keys and grants the discarded entries changed are as they were
+      invalidateAccess(queryClient);
       // the banner reads the problem from who is signed in
       void queryClient.invalidateQueries({ queryKey: ['me'] });
     },
