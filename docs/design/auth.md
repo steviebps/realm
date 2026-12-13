@@ -711,6 +711,8 @@ It never shows key hashes.
 
 ### Phase 2
 
+Issue #253.
+
 - **KMS signing keys:** Google Cloud KMS, AWS KMS, Azure Key Vault, and
   Vault Transit. The key never leaves the KMS, and each signature leaves a
   record in the KMS's audit log, as long as that log is on. Google Cloud KMS
