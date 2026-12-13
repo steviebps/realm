@@ -334,7 +334,6 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 
 - Standard library `testing` only (no testify/mock). **Table-driven** is the
   norm; use `t.Run(name, …)` for subtests.
-- Run with `-race` before finishing (`make test-race`) — it is CI's gate.
 - Add `RunParallel` benchmarks for hot evaluation paths (see `pkg/rule_test.go`,
   `pkg/targeting_test.go`); evaluation is allocation-free — keep it that way.
 - The S3 integration test runs only when `REALM_S3_TEST_ENDPOINT` and
@@ -353,9 +352,41 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   (`http/replicas_test.go`) run against whichever of the two is set.
 - Test data is inlined as literals; there is no `testdata/` fixture convention.
 
-## Verifying changes
+## How a change is made
 
-For anything touching evaluation or the server, don't stop at unit tests — drive
-it end to end: `make run`, `PUT` a chamber via `realm client put -f <file>` or curl, `GET`
-it back, and exercise the SDK path. See the verification section of any change
-plan and `docs/ARCHITECTURE.md`.
+**The contract** is what realm promises: the cases in `sdk/conformance/`,
+`realm.schema.json` and `openapi.json` in `sdk/schema/`, the shared contract
+tests in `pkg/storage/conformance_test.go`, and the behavior `docs/design/`
+describes. Code moves to meet the contract. Adding to it is ordinary work;
+changing or removing what it already says is the user's call, so ask, with
+the reason, before that edit.
+
+1. **Size it.** *Small* is a bug fix, a dependency bump, or a change a recipe
+   covers: go on. *Medium* is anything else the current design holds: plan
+   in chat (the files, the order, how you will verify it), and go on once the
+   user approves. *Large* is a new concept, or a change to the wire format or
+   to what a design doc says: write or amend the doc in `docs/design/`, and
+   go on once the user approves it.
+2. **Red first.** A bug fix starts from a test that goes red on the bug. New
+   behavior the contract covers starts from its new cases (conformance
+   cases, schema, `openapi.json` operations), red before the code exists in
+   every suite that runs them (see `sdk/conformance/` in the architecture
+   map).
+3. **Code until green.** When the code shows the plan is wrong, amend the
+   plan: change only what the evidence (a file:line, a failing test)
+   disproves, and keep going while the scope and the contract stand; when
+   either would change, ask. When the same failure survives two fixes, stop
+   and bring the user what each attempt showed.
+4. **Verify.** `make test-race` (CI's gate), plus the TypeScript suites the
+   change reaches (`make sdk-test`; `npm test` in `http/realm-ui`). For
+   anything touching evaluation or the server, also run it end to end:
+   `make e2e` (the CLI, the API, and both SDKs against a real server), and
+   drive the change itself: `make run`, `PUT` a chamber via
+   `realm client put -f <file>` or curl, `GET` it back, and exercise the SDK
+   path. After a hot-path change, run the `alloc-guard` agent. Done when
+   each one passes.
+5. **Review** a medium or large change with `/code-review`, and fix each
+   finding or say in the PR why not.
+6. **Describe the PR**: what changed and how it was verified; each existing
+   test or contract case it changed, and why; and, for a medium or large
+   change, *Changed from the plan*: each amendment with its evidence.
