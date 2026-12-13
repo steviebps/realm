@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/steviebps/realm/helper/logging"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/github"
 )
@@ -23,6 +24,11 @@ type Identity struct {
 	Name  string
 	// GitHubOrgs lists the user's GitHub organizations (GitHub sign-ins only).
 	GitHubOrgs []string
+	// Groups lists the user's groups as the provider sent them: an OIDC
+	// provider's groupsClaim, or a GitHub user's teams, "<org>/<team-slug>"
+	// lowercased (read only when a grant names a team). It is empty when
+	// the provider could not send every group.
+	Groups []string
 	// HostedDomain is the ID token's "hd" claim (OIDC sign-ins only).
 	HostedDomain string
 }
@@ -48,9 +54,11 @@ func (p *oidcProvider) allowsHostedDomain(hd string) bool {
 // allowsHostedDomain allows everyone: GitHub has no hosted domains.
 func (p *githubProvider) allowsHostedDomain(string) bool { return true }
 
-func newProvider(c *ProviderConfig, client *http.Client) provider {
+// newProvider returns the provider c configures. readTeams says whether a
+// GitHub provider reads its users' teams: whether some grant names one.
+func newProvider(c *ProviderConfig, client *http.Client, readTeams bool) provider {
 	if c.Type == ProviderGitHub {
-		return &githubProvider{cfg: c, client: client, endpoint: github.Endpoint, apiURL: "https://api.github.com"}
+		return &githubProvider{cfg: c, client: client, endpoint: github.Endpoint, apiURL: "https://api.github.com", readTeams: readTeams}
 	}
 	return &oidcProvider{cfg: c, client: client}
 }
@@ -148,7 +156,51 @@ func (p *oidcProvider) identify(ctx context.Context, redirectURL, code, verifier
 	if !p.allowsHostedDomain(claims.HostedDomain) {
 		return nil, fmt.Errorf("%s is not an account of an allowed organization domain", claims.Email)
 	}
-	return &Identity{Email: claims.Email, Name: claims.Name, HostedDomain: claims.HostedDomain}, nil
+	id := &Identity{Email: claims.Email, Name: claims.Name, HostedDomain: claims.HostedDomain}
+	if p.cfg.GroupsClaim != "" {
+		var all map[string]json.RawMessage
+		if err := idToken.Claims(&all); err != nil {
+			return nil, fmt.Errorf("invalid ID token claims: %w", err)
+		}
+		var why string
+		if id.Groups, why = groupsIn(all, p.cfg.GroupsClaim); why != "" {
+			logging.Ctx(ctx).WarnCtx(ctx).Str("provider", p.cfg.Name).Str("email", id.Email).Str("claim", p.cfg.GroupsClaim).
+				Msg("signing in without groups: " + why)
+		}
+	}
+	return id, nil
+}
+
+// groupsIn returns the groups the ID token's claims list under name: a list
+// of strings, or a string naming one group. When the token does not carry
+// every group, or the claim is neither, it returns none, and why. A token
+// without the claim has no groups.
+func groupsIn(claims map[string]json.RawMessage, name string) ([]string, string) {
+	// OpenID Connect's distributed claims say where to fetch a claim rather
+	// than carry it. Entra ID sends groups so past 200 of them; any groups
+	// beside them are not all of the user's.
+	var elsewhere map[string]json.RawMessage
+	if raw, ok := claims["_claim_names"]; ok && json.Unmarshal(raw, &elsewhere) == nil {
+		if _, ok := elsewhere[name]; ok {
+			return nil, "the ID token refers to the groups claim elsewhere (_claim_names) rather than carrying it, as Entra ID does past 200 groups"
+		}
+	}
+	raw, ok := claims[name]
+	if !ok || string(raw) == "null" {
+		return nil, ""
+	}
+	var groups []string
+	if json.Unmarshal(raw, &groups) == nil {
+		return groups, ""
+	}
+	var group string
+	if json.Unmarshal(raw, &group) == nil {
+		if group == "" {
+			return nil, ""
+		}
+		return []string{group}, ""
+	}
+	return nil, "the groups claim is neither a list of strings nor a string"
 }
 
 // githubProvider signs users in with GitHub OAuth, which is not OpenID
@@ -158,7 +210,13 @@ type githubProvider struct {
 	client   *http.Client
 	endpoint oauth2.Endpoint
 	apiURL   string
+	// readTeams says whether to read the user's teams, their groups: only
+	// when some grant names one, which saves an API call per page of teams.
+	readTeams bool
 }
+
+// maxTeamPages bounds the pages of teams read at sign-in, of 100 teams each.
+const maxTeamPages = 10
 
 func (p *githubProvider) oauth(redirectURL string) *oauth2.Config {
 	scopes := p.cfg.Scopes
@@ -225,23 +283,92 @@ func (p *githubProvider) identify(ctx context.Context, redirectURL, code, verifi
 	for _, o := range orgs {
 		id.GitHubOrgs = append(id.GitHubOrgs, o.Login)
 	}
+
+	if p.readTeams {
+		if id.Groups, err = p.teams(ctx, api, id.Email); err != nil {
+			return nil, err
+		}
+	}
 	return id, nil
 }
 
+// teams returns the user's teams as "<org>/<team-slug>", lowercased since
+// GitHub names ignore case, reading every page. Past maxTeamPages it returns
+// none rather than some, and logs why.
+func (p *githubProvider) teams(ctx context.Context, api *http.Client, email string) ([]string, error) {
+	var teams []string
+	next := p.apiURL + "/user/teams?per_page=100"
+	for range maxTeamPages {
+		var page []struct {
+			Slug         string `json:"slug"`
+			Organization struct {
+				Login string `json:"login"`
+			} `json:"organization"`
+		}
+		var err error
+		if next, err = p.getURL(ctx, api, next, &page); err != nil {
+			return nil, err
+		}
+		for _, t := range page {
+			teams = append(teams, strings.ToLower(t.Organization.Login+"/"+t.Slug))
+		}
+		if next == "" {
+			return teams, nil
+		}
+	}
+	logging.Ctx(ctx).WarnCtx(ctx).Str("provider", p.cfg.Name).Str("email", email).
+		Msgf("signing in without groups: the user is in more than %d GitHub teams, more than realm reads", maxTeamPages*100)
+	return nil, nil
+}
+
 func (p *githubProvider) get(ctx context.Context, client *http.Client, path string, v any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.apiURL+path, nil)
+	_, err := p.getURL(ctx, client, p.apiURL+path, v)
+	return err
+}
+
+// getURL reads the GitHub API resource at target into v, and returns the
+// URL of its next page, if any, from the Link header. The token goes only to
+// the API: a next page elsewhere is an error.
+func (p *githubProvider) getURL(ctx context.Context, client *http.Client, target string, v any) (string, error) {
+	path := strings.TrimPrefix(target, p.apiURL)
+	if path == target || !strings.HasPrefix(path, "/") {
+		return "", fmt.Errorf("GitHub API: refusing to request %q, outside %s", target, p.apiURL)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	res, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("GitHub API %s: %w", path, err)
+		return "", fmt.Errorf("GitHub API %s: %w", path, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-		return fmt.Errorf("GitHub API %s: %s: %s", path, res.Status, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("GitHub API %s: %s: %s", path, res.Status, strings.TrimSpace(string(body)))
 	}
-	return json.NewDecoder(res.Body).Decode(v)
+	if err := json.NewDecoder(res.Body).Decode(v); err != nil {
+		return "", fmt.Errorf("GitHub API %s: %w", path, err)
+	}
+	return nextLink(res.Header.Get("Link")), nil
+}
+
+// nextLink returns the URL of the link with rel="next" in a Link header,
+// such as `<https://api.github.com/user/teams?page=2>; rel="next"`, or ""
+// when there is none.
+func nextLink(header string) string {
+	for link := range strings.SplitSeq(header, ",") {
+		target, params, ok := strings.Cut(link, ";")
+		target = strings.TrimSpace(target)
+		if !ok || !strings.HasPrefix(target, "<") || !strings.HasSuffix(target, ">") {
+			continue
+		}
+		for param := range strings.SplitSeq(params, ";") {
+			if key, value, _ := strings.Cut(strings.TrimSpace(param), "="); key == "rel" && slices.Contains(strings.Fields(strings.Trim(value, `"`)), "next") {
+				return target[1 : len(target)-1]
+			}
+		}
+	}
+	return ""
 }

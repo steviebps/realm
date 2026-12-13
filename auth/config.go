@@ -16,9 +16,14 @@ import (
 // DefaultSessionTTL is how long a UI sign-in lasts.
 const DefaultSessionTTL = 12 * time.Hour
 
-// DefaultGitHubOrgsTTL is how long GitHub organization memberships read at
-// sign-in are trusted.
-const DefaultGitHubOrgsTTL = time.Hour
+// DefaultGroupsTTL is how long the groups, GitHub teams, and GitHub
+// organizations read at sign-in are trusted.
+const DefaultGroupsTTL = time.Hour
+
+// DefaultGitHubOrgsTTL is the old name of DefaultGroupsTTL.
+//
+// Deprecated: use DefaultGroupsTTL.
+const DefaultGitHubOrgsTTL = DefaultGroupsTTL
 
 // Config enables authentication on the server. Without it every request is
 // allowed. Secrets may reference environment variables as ${NAME}.
@@ -35,6 +40,7 @@ const DefaultGitHubOrgsTTL = time.Hour
 //	    "admins":  {"emails": ["owner@example.com"]},
 //	    "editors": [
 //	      {"githubOrgs": ["example-org"]},
+//	      {"groups": ["okta:release-engineers"], "paths": ["/prod/"]},
 //	      {"domains": ["example.com"], "paths": ["/prod/tenants/"]}
 //	    ],
 //	    "viewers": {"domains": ["example.com"]}
@@ -43,6 +49,8 @@ const DefaultGitHubOrgsTTL = time.Hour
 //	    {"name": "google", "type": "oidc", "issuer": "https://accounts.google.com",
 //	     "clientId": "…", "clientSecret": "${GOOGLE_CLIENT_SECRET}",
 //	     "hostedDomains": ["example.com"], "authoritativeDomains": ["example.com"]},
+//	    {"name": "okta", "type": "oidc", "issuer": "https://example.okta.com",
+//	     "clientId": "…", "clientSecret": "${OKTA_CLIENT_SECRET}", "groupsClaim": "groups"},
 //	    {"name": "github", "type": "github", "clientId": "…", "clientSecret": "${GITHUB_CLIENT_SECRET}"}
 //	  ]
 //	}
@@ -64,25 +72,31 @@ type Config struct {
 	SessionSecret string `json:"sessionSecret,omitempty"`
 	// SessionTTL is a Go duration such as "12h"; DefaultSessionTTL if empty.
 	SessionTTL string `json:"sessionTTL,omitempty"`
-	// GitHubOrgsTTL is a Go duration bounding how long the GitHub
-	// organization memberships read at sign-in are trusted;
-	// DefaultGitHubOrgsTTL if empty. After it, a user whose role depends on
-	// an organization grant must sign in again, which reads them afresh.
+	// GroupsTTL is a Go duration bounding how long the groups, GitHub
+	// teams, and GitHub organizations read at sign-in are trusted;
+	// DefaultGroupsTTL if empty. After it, a user who owes a role to one of
+	// them must sign in again, which reads them afresh.
+	GroupsTTL string `json:"groupsTTL,omitempty"`
+	// GitHubOrgsTTL is the old name of GroupsTTL, still accepted. Setting
+	// both is refused.
 	GitHubOrgsTTL string           `json:"githubOrgsTTL,omitempty"`
 	Access        AccessConfig     `json:"access"`
 	Providers     []ProviderConfig `json:"providers"`
 
 	// adminKeyHash is the SHA-256 of AdminKey, or "" without one.
-	adminKeyHash  string
-	sessionTTL    time.Duration
-	githubOrgsTTL time.Duration
-	external      *url.URL
+	adminKeyHash string
+	sessionTTL   time.Duration
+	groupsTTL    time.Duration
+	external     *url.URL
 	// domainOwners maps a lowercased email domain to the names of the
 	// providers authoritative for it.
 	domainOwners map[string][]string
-	// grants holds every grant of Access with its role and its paths in
-	// canonical form.
+	// grants holds every grant of Access with its role, and its paths and
+	// groups in canonical form.
 	grants []roleGrant
+	// grantedGroups maps a provider's name to the groups of its sign-ins
+	// that some grant names.
+	grantedGroups map[string]map[string]bool
 }
 
 // AccessConfig grants roles to signed-in users. Each role takes one grant or
@@ -95,16 +109,24 @@ type AccessConfig struct {
 	Viewers Grants `json:"viewers"`
 }
 
-// Grant matches users by verified email address, email domain, or GitHub
-// organization membership (GitHub sign-ins only), and gives them its role on
-// the chambers at and beneath Paths. Email and domain entries for a domain
-// that a provider is authoritative for (see
+// Grant matches users by verified email address, email domain, GitHub
+// organization membership (GitHub sign-ins only), or group, and gives them
+// its role on the chambers at and beneath Paths. Email and domain entries
+// for a domain that a provider is authoritative for (see
 // ProviderConfig.AuthoritativeDomains) match only users who signed in
 // through such a provider.
 type Grant struct {
 	Emails     []string `json:"emails,omitempty"`
 	Domains    []string `json:"domains,omitempty"`
 	GitHubOrgs []string `json:"githubOrgs,omitempty"`
+	// Groups names groups as "<provider name>:<group>". A group matches only
+	// the sign-ins of the provider it names, so nobody can sign in through
+	// another provider with a group of the same name. An OIDC provider's
+	// groups come from its GroupsClaim and are written exactly as the
+	// provider sends them (Entra ID sends object IDs, Keycloak full paths
+	// such as "/eng/release"). A GitHub sign-in's groups are its teams,
+	// "<org>/<team-slug>", in any case, as GitHub names are.
+	Groups []string `json:"groups,omitempty"`
 	// Paths limits the grant to the chambers at and beneath these paths, as
 	// it limits an API key: "/prod/" covers "/prod/" and "/prod/checkout/",
 	// but not "/production/". Without Paths the grant covers every chamber.
@@ -143,7 +165,7 @@ func (g *Grants) UnmarshalJSON(b []byte) error {
 }
 
 // roleGrant is a grant with its role. Its paths are canonical, and nil when
-// it covers every chamber.
+// it covers every chamber; its GitHub teams are lowercased.
 type roleGrant struct {
 	role  Role
 	grant Grant
@@ -173,6 +195,13 @@ type ProviderConfig struct {
 	// in through a provider claiming it. Without it, every provider can vouch
 	// for every address, including GitHub, which accepts any verified email.
 	AuthoritativeDomains []string `json:"authoritativeDomains,omitempty"`
+	// GroupsClaim (OIDC only) names the claim of the ID token that lists the
+	// user's groups, for grants' Groups. It can have any name; Auth0, for
+	// one, needs a URL-shaped name for custom claims. When the token does
+	// not carry every group (Entra ID, past 200, says where to look them up
+	// instead), the user has none. Without it, the provider's sign-ins have
+	// no groups. GitHub sign-ins have their teams as groups.
+	GroupsClaim string `json:"groupsClaim,omitempty"`
 }
 
 const (
@@ -197,12 +226,12 @@ func (c *Config) validate() error {
 		c.adminKeyHash = hashSecret(key)
 		c.AdminKey = ""
 	}
-	// Without providers nobody signs in and access is unused, but a broken
-	// grant is still a mistake to report.
-	if err := c.validateAccess(); err != nil {
-		return err
-	}
 	if len(c.Providers) == 0 {
+		// Nobody signs in and access is unused, but a broken grant is still
+		// a mistake to report.
+		if err := c.validateAccess(); err != nil {
+			return err
+		}
 		if c.adminKeyHash == "" {
 			return errors.New("auth needs at least one sign-in provider (auth.providers) or an auth.adminKey")
 		}
@@ -223,7 +252,15 @@ func (c *Config) validate() error {
 	if c.sessionTTL, err = parseTTL("sessionTTL", c.SessionTTL, DefaultSessionTTL); err != nil {
 		return err
 	}
-	if c.githubOrgsTTL, err = parseTTL("githubOrgsTTL", c.GitHubOrgsTTL, DefaultGitHubOrgsTTL); err != nil {
+	switch {
+	case c.GroupsTTL != "" && c.GitHubOrgsTTL != "":
+		return errors.New("auth.githubOrgsTTL is the old name of auth.groupsTTL: set only groupsTTL")
+	case c.GitHubOrgsTTL != "":
+		c.groupsTTL, err = parseTTL("githubOrgsTTL", c.GitHubOrgsTTL, DefaultGroupsTTL)
+	default:
+		c.groupsTTL, err = parseTTL("groupsTTL", c.GroupsTTL, DefaultGroupsTTL)
+	}
+	if err != nil {
 		return err
 	}
 
@@ -256,6 +293,10 @@ func (c *Config) validate() error {
 			if len(p.HostedDomains) > 0 || len(p.AuthoritativeDomains) > 0 {
 				return fmt.Errorf("auth provider %q: hostedDomains and authoritativeDomains apply only to %q providers", p.Name, ProviderOIDC)
 			}
+			// Its groups are its teams, read from the GitHub API.
+			if p.GroupsClaim != "" {
+				return fmt.Errorf("auth provider %q: groupsClaim applies only to %q providers; a GitHub sign-in's groups are its teams", p.Name, ProviderOIDC)
+			}
 		default:
 			return fmt.Errorf("auth provider %q has unknown type %q (want %q or %q)", p.Name, p.Type, ProviderOIDC, ProviderGitHub)
 		}
@@ -269,13 +310,15 @@ func (c *Config) validate() error {
 			c.domainOwners[d] = append(c.domainOwners[d], p.Name)
 		}
 	}
-	return nil
+	return c.validateAccess()
 }
 
-// validateAccess checks the paths of the grants, and keeps every grant with
-// its role and its paths in canonical form for RolesFor, highest role first.
+// validateAccess checks the paths and groups of the grants, and keeps every
+// grant with its role, and its paths and groups in canonical form, for
+// RolesFor, highest role first. It needs the providers validated.
 func (c *Config) validateAccess() error {
 	c.grants = nil
+	c.grantedGroups = map[string]map[string]bool{}
 	for _, role := range []struct {
 		name   string
 		role   Role
@@ -295,6 +338,9 @@ func (c *Config) validateAccess() error {
 			}
 			var err error
 			if g.Paths, err = grantPaths(g.Paths); err != nil {
+				return fmt.Errorf("%s: %w", where, err)
+			}
+			if g.Groups, err = c.grantGroups(g.Groups); err != nil {
 				return fmt.Errorf("%s: %w", where, err)
 			}
 			c.grants = append(c.grants, roleGrant{role: role.role, grant: g})
@@ -331,6 +377,44 @@ func grantPaths(paths []string) ([]string, error) {
 	return out, nil
 }
 
+// grantGroups checks a grant's groups, "<provider name>:<group>", and
+// returns them with GitHub teams lowercased, noting each in grantedGroups.
+// It refuses a group that could never match: one naming no provider, or a
+// provider that sends no groups, or a GitHub group that is not a team.
+func (c *Config) grantGroups(groups []string) ([]string, error) {
+	if groups == nil {
+		return nil, nil
+	}
+	out := make([]string, len(groups))
+	for i, g := range groups {
+		name, group, _ := strings.Cut(g, ":")
+		if name == "" || group == "" {
+			return nil, fmt.Errorf("groups: %q is not \"<provider name>:<group>\"", g)
+		}
+		at := slices.IndexFunc(c.Providers, func(p ProviderConfig) bool { return p.Name == name })
+		switch {
+		case at < 0:
+			return nil, fmt.Errorf("groups: %q names no provider in auth.providers", g)
+		case c.Providers[at].Type == ProviderGitHub:
+			org, team, _ := strings.Cut(group, "/")
+			if org == "" || team == "" || strings.Contains(team, "/") {
+				return nil, fmt.Errorf("groups: %q is not a GitHub team: write %q", g, name+":<org>/<team-slug>")
+			}
+			// GitHub names ignore case; teams are read lowercased (see
+			// githubProvider.teams).
+			group = strings.ToLower(group)
+		case c.Providers[at].GroupsClaim == "":
+			return nil, fmt.Errorf("groups: %q: provider %q has no groupsClaim, so its sign-ins have no groups", g, name)
+		}
+		out[i] = name + ":" + group
+		if c.grantedGroups[name] == nil {
+			c.grantedGroups[name] = map[string]bool{}
+		}
+		c.grantedGroups[name][group] = true
+	}
+	return out, nil
+}
+
 // parseTTL parses the positive duration value of the named setting, or
 // returns def when value is empty.
 func parseTTL(name, value string, def time.Duration) (time.Duration, error) {
@@ -357,8 +441,9 @@ func normalizeDomains(provider, field string, domains []string) ([]string, error
 	return out, nil
 }
 
-// RolesFor returns the roles granted to a user who signed in through the
-// named provider: their role on every chamber, from the matching grants
+// RolesFor returns the roles granted to id, a user who signed in through the
+// named provider, by their email, GitHub organizations, and groups (as the
+// provider sent them, without its name): their role on every chamber, from the matching grants
 // without paths, and the higher roles that matching grants with paths give
 // them on the chambers at and beneath those paths, in the form
 // Principal.Paths describes. The user may not sign in when they have neither:
@@ -366,8 +451,8 @@ func normalizeDomains(provider, field string, domains []string) ([]string, error
 //
 // The result depends only on the role each chamber gets, so two sets of
 // grants that give every chamber the same role return equal results.
-func (c *Config) RolesFor(provider, email string, githubOrgs []string) (Role, []PathRole) {
-	vouched := email != "" && c.vouchesFor(provider, email)
+func (c *Config) RolesFor(provider string, id Identity) (Role, []PathRole) {
+	vouched := id.Email != "" && c.vouchesFor(provider, id.Email)
 	var granted Principal
 	var onPaths []PathRole
 	for _, g := range c.grants {
@@ -375,7 +460,7 @@ func (c *Config) RolesFor(provider, email string, githubOrgs []string) (Role, []
 			// grants come highest role first: none of the rest adds anything
 			break
 		}
-		if !g.grant.matches(email, vouched, githubOrgs) {
+		if !g.grant.matches(provider, &id, vouched) {
 			continue
 		}
 		if g.grant.Paths == nil {
@@ -413,21 +498,44 @@ func emailDomain(email string) string {
 	return ""
 }
 
-// matches reports whether g grants a user: by email or domain when the
-// user's provider vouches for their email, or by GitHub organization.
-func (g *Grant) matches(email string, vouched bool, githubOrgs []string) bool {
+// matches reports whether g grants id, who signed in through provider: by
+// email or domain when the provider vouches for their email, by GitHub
+// organization, or by one of the provider's groups.
+func (g *Grant) matches(provider string, id *Identity, vouched bool) bool {
 	if vouched {
-		if slices.ContainsFunc(g.Emails, func(e string) bool { return strings.EqualFold(e, email) }) {
+		if slices.ContainsFunc(g.Emails, func(e string) bool { return strings.EqualFold(e, id.Email) }) {
 			return true
 		}
-		domain := emailDomain(email)
+		domain := emailDomain(id.Email)
 		if domain != "" && slices.ContainsFunc(g.Domains, func(d string) bool {
 			return strings.EqualFold(strings.TrimPrefix(d, "@"), domain)
 		}) {
 			return true
 		}
 	}
-	return slices.ContainsFunc(g.GitHubOrgs, func(org string) bool {
-		return slices.ContainsFunc(githubOrgs, func(member string) bool { return strings.EqualFold(org, member) })
+	if slices.ContainsFunc(g.GitHubOrgs, func(org string) bool {
+		return slices.ContainsFunc(id.GitHubOrgs, func(member string) bool { return strings.EqualFold(org, member) })
+	}) {
+		return true
+	}
+	// grantGroups checked that each is "<provider name>:<group>"
+	return slices.ContainsFunc(g.Groups, func(granted string) bool {
+		name, group, _ := strings.Cut(granted, ":")
+		return name == provider && slices.Contains(id.Groups, group)
 	})
+}
+
+// keptGroups returns the groups, of those a user who signed in through the
+// named provider has, that some grant names: all a session needs to keep,
+// since a group no grant names gives no role. It returns nil when there are
+// none.
+func (c *Config) keptGroups(provider string, groups []string) []string {
+	granted := c.grantedGroups[provider]
+	var out []string
+	for _, g := range groups {
+		if granted[g] && !slices.Contains(out, g) {
+			out = append(out, g)
+		}
+	}
+	return out
 }
