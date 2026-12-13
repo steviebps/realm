@@ -495,7 +495,7 @@ func TestAccessLogRollback(t *testing.T) {
 func TestAccessLogRotation(t *testing.T) {
 	ctx := context.Background()
 	key1, pub1 := testSigningKey(t)
-	key2, _ := testSigningKey(t)
+	key2, pub2 := testSigningKey(t)
 	strg := newStorage(t)
 	a := startServer(t, strg, Config{SigningKey: key1})
 	_, token, err := a.Keys().Create(ctx, NewKeyRequest{Name: "sdk", Access: AccessRead}, "admin@example.com")
@@ -508,8 +508,13 @@ func TestAccessLogRotation(t *testing.T) {
 		t.Errorf("Problem with only the new key = %+v, want a signature failure at entry 1", p)
 	}
 
-	// With the old public key listed, realm checks with both, and signs a
-	// checkpoint with the new key.
+	// A rolling rotation first has every server accept the new key while
+	// still signing with the old one ...
+	rolling := startServer(t, strg, Config{SigningKey: key1, PreviousSigningKeys: []string{pub2}})
+
+	// ... then signs with the new key, the old one listed: realm checks
+	// with both, and signs a checkpoint with the new key, which the servers
+	// still signing with the old key accept.
 	b := startServer(t, strg, Config{SigningKey: key2, PreviousSigningKeys: []string{pub1}})
 	if p := b.AccessLog().Problem(); p != nil {
 		t.Fatalf("Problem while rotating = %+v", p)
@@ -523,7 +528,17 @@ func TestAccessLogRotation(t *testing.T) {
 		t.Errorf("the checkpoint is signed by %q, the newest entry by %q, the first by %q", cp.SignedBy, newKey, page.Entries[len(page.Entries)-1].SignedBy)
 	}
 
-	// Then the old key can go.
+	if p := refreshed(t, rolling).Problem(); p != nil {
+		t.Errorf("a server still signing with the old key: Problem = %+v", p)
+	}
+	if _, _, err := rolling.Keys().Create(ctx, NewKeyRequest{Name: "mid-rotation", Access: AccessRead}, "admin@example.com"); err != nil {
+		t.Errorf("Create on a server still signing with the old key: %v", err)
+	}
+
+	// Once every server signs with the new key, one more start with the old
+	// key still listed signs a checkpoint over what the old key signed
+	// last; then the old key can go.
+	startServer(t, strg, Config{SigningKey: key2, PreviousSigningKeys: []string{pub1}})
 	c := startServer(t, strg, Config{SigningKey: key2})
 	if p := c.AccessLog().Problem(); p != nil {
 		t.Errorf("Problem after the old key is gone = %+v", p)
@@ -599,6 +614,11 @@ func TestAccessLogUpgrade(t *testing.T) {
 		}
 		if _, err := a.Keys().Verify(ctx, token); err == nil {
 			t.Error("an unsigned key is accepted")
+		}
+		// a refused change points to adoptUnsigned, and says a repair discards
+		if _, _, err := a.Keys().Create(ctx, NewKeyRequest{Name: "x", Access: AccessRead}, "admin@example.com"); err == nil ||
+			!strings.Contains(err.Error(), "adoptUnsigned") || !strings.Contains(err.Error(), "Otherwise, an admin must repair") || !strings.Contains(err.Error(), "discards") {
+			t.Errorf("Create = %v, want it refused, pointing to adoptUnsigned before a repair", err)
 		}
 
 		b := startServer(t, strg, Config{SigningKey: signing, AdoptUnsigned: true})

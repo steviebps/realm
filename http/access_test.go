@@ -20,11 +20,9 @@ import (
 	"github.com/steviebps/realm/pkg/storage"
 )
 
-// TestAccessLogAPI checks /v1/access: admins read the access log, newest
-// first and without keys' hashes, and repair it once an entry fails its
-// checks, which until then refuses access changes.
-func TestAccessLogAPI(t *testing.T) {
-	ctx := context.Background()
+// testSigningKeyPEM returns a new signing key, as auth.signingKey takes it.
+func testSigningKeyPEM(t *testing.T) string {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +31,15 @@ func TestAccessLogAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signing := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
+
+// TestAccessLogAPI checks /v1/access: admins read the access log, newest
+// first and without keys' hashes, and repair it once an entry fails its
+// checks, which until then refuses access changes.
+func TestAccessLogAPI(t *testing.T) {
+	ctx := context.Background()
+	signing := testSigningKeyPEM(t)
 	stg, err := storage.NewBigCacheStorage(map[string]string{})
 	if err != nil {
 		t.Fatal(err)

@@ -742,10 +742,17 @@ same way.
   no key.
 - **With one,** realm ignores unsigned entries, and entries whose signature
   fails.
-- **Rotating it:** set the new key, and list the old key's public key (PEM,
-  from `openssl pkey -pubout`) under `previousSigningKeys`. realm checks the
-  log with both, and at startup writes a checkpoint signed with the new key;
-  then remove the old public key.
+- **Rotating it:** a server rejects entries signed by a key it doesn't
+  know, so rotate in steps, each rolled out to every server before the next
+  (public keys are PEM, from `openssl pkey -pubout`):
+  1. Keep signing with the old key, and list the new key's public key under
+     `previousSigningKeys`, so every server accepts what the new key signs.
+  2. Sign with the new key, and list the old key's public key instead. A
+     server starting with a log the old key signed since its newest
+     checkpoint writes a checkpoint signed with the new key.
+  3. Once every server signs with the new key, restart one of them, still
+     with step 2's config, so its checkpoint covers what the old key signed
+     last. Then remove the old public key.
   Entries name the key that signed them. If the old key leaked, entries
   forged with it are in the log already, so review the log when rotating.
 
@@ -787,18 +794,23 @@ It never shows key hashes.
   version to start writes them as the log's first entry, an unsigned
   checkpoint (`imported`). After that, realm never reads `/_realm/keys/`.
 - **Adding a signing key to an install with keys.** Its existing keys are
-  unsigned, so realm would refuse them all. Start once with
+  unsigned, so realm would refuse them all. Start one server once with
   `"adoptUnsigned": true`: realm writes a signed checkpoint adopting the
   current keys, listing each one, so SDKs keep working. Until then, realm
   serves none of them, and its startup log, and `problem` in
-  `GET /v1/access`, name `adoptUnsigned`. Once a signed
-  checkpoint exists, realm refuses to start while the flag is set, so it
-  can't be left on. Left on, someone who deleted the signed entries could
-  get keys they had planted adopted at the next restart.
+  `GET /v1/access`, name `adoptUnsigned`; a repair would discard them. Once
+  a signed checkpoint exists, realm refuses to start while the flag is set,
+  so it can't be left on. Left on, someone who deleted the signed entries
+  could get keys they had planted adopted at the next restart.
+  - With several servers, give the flag to one, and start the others after
+    it, with the signing key and without the flag: a server started with
+    the flag after the adoption refuses to start.
+  - Add the key to every server before anyone changes keys. A server
+    without it writes unsigned entries, which the servers with it reject.
 - **Older replicas** read today's keys document, not the log. For one
   release, realm keeps that document current on every key change (it
-  never reads it after the upgrade), so an older replica sees new keys and revocations during a
-  rolling upgrade or a rollback. The release after removes it.
+  never reads it after the upgrade), so an older replica sees new keys and
+  revocations during a rolling upgrade or a rollback. The release after removes it.
   - Keys created or revoked on an older replica never reach newer ones, so
     manage keys only once every replica runs the new version.
   - Older replicas ignore groups and stored grants, so users get fewer

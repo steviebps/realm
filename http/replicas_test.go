@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/pkg/storage/etcdtest"
 	"github.com/steviebps/realm/pkg/storage/pgtest"
@@ -222,5 +223,61 @@ func testReplicasKeepCompleteHistory(t *testing.T, a, b *httptest.Server) {
 	}
 	if len(catalog.Values) != 2*perServer {
 		t.Fatalf("catalog has %d values, want %d", len(catalog.Values), 2*perServer)
+	}
+}
+
+// TestReplicasShareTheAccessLog has two servers sharing a backend create
+// keys at once: the log's version-checked head lets each entry be written
+// once, so every key is in a chain that both servers check and accept.
+func TestReplicasShareTheAccessLog(t *testing.T) {
+	ctx := context.Background()
+	signing := testSigningKeyPEM(t)
+	for name, prepare := range sharedBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			open := prepare(t)
+			servers := make([]*auth.Authenticator, 2)
+			for i := range servers {
+				strg, err := open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = strg.Close(ctx) })
+				if servers[i], err = auth.New(ctx, auth.Config{AdminKey: testAdminKey, SigningKey: signing}, strg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const each = 5
+			tokens := make(chan string, 2*each)
+			var wg sync.WaitGroup
+			for _, srv := range servers {
+				for i := range each {
+					wg.Go(func() {
+						_, token, err := srv.Keys().Create(ctx, auth.NewKeyRequest{Name: fmt.Sprint("k", i), Access: auth.AccessRead}, "admin@example.com")
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						tokens <- token
+					})
+				}
+			}
+			wg.Wait()
+			close(tokens)
+			for i, srv := range servers {
+				if list, err := srv.Keys().List(ctx); err != nil || len(list) != 2*each {
+					t.Errorf("server %d lists %d keys, %v; want %d", i, len(list), err, 2*each)
+				}
+				if p := srv.AccessLog().Problem(); p != nil {
+					t.Errorf("server %d: Problem = %+v", i, p)
+				}
+			}
+			for token := range tokens {
+				for i, srv := range servers {
+					if _, err := srv.Keys().Verify(ctx, token); err != nil {
+						t.Errorf("server %d: %v", i, err)
+					}
+				}
+			}
+		})
 	}
 }

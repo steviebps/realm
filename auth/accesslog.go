@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"golang.org/x/sync/errgroup"
 )
 
 // The access log records every change to who may do what: an API key
@@ -178,6 +179,10 @@ type LogProblem struct {
 	// entry this server had read.
 	Seq     uint64 `json:"seq"`
 	Message string `json:"message"`
+	// unsigned reports an entry that has no signature, which may have been
+	// written before the signing key was set: adoptUnsigned keeps what it
+	// says, where a repair would discard it.
+	unsigned bool
 }
 
 var (
@@ -503,7 +508,9 @@ func (l *AccessLog) check(seq uint64, prev string, r *record, acceptUnsigned boo
 		if acceptUnsigned {
 			return nil
 		}
-		return signature("entry %d is not signed. If it was written before auth.signingKey was set, start realm once with auth.adoptUnsigned", seq)
+		p := signature("entry %d is not signed. If it was written before auth.signingKey was set, start one server once with auth.adoptUnsigned, which keeps what it says", seq)
+		p.unsigned = true
+		return p
 	}
 	pub := l.verifiers[r.entry.SignedBy]
 	if pub == nil {
@@ -606,6 +613,10 @@ func (l *AccessLog) replay(ctx context.Context, v *accessView, head *logHead, ac
 		} else if r == nil || r.entry == nil {
 			logging.Ctx(ctx).WarnCtx(ctx).Uint64("seq", seq).Msg("skipping an entry of the access log that cannot be read")
 			n.seq, n.hash = seq, ""
+			if seq == head.Seq {
+				// so that the next refresh does not take the view for behind
+				n.hash = head.Hash
+			}
 			continue
 		}
 		n.apply(r.entry, hashBody(r.body), current)
@@ -788,7 +799,10 @@ func refused(p *LogProblem) error {
 	if p.Reason == problemRollback {
 		return fmt.Errorf("%w: %s", ErrAccessChangesRefused, p.Message)
 	}
-	return fmt.Errorf("%w: %s. An admin must repair the access log (POST /v1/access/repair)", ErrAccessChangesRefused, p.Message)
+	if p.unsigned {
+		return fmt.Errorf("%w: %s. Otherwise, an admin must repair the access log (POST /v1/access/repair), which discards it and every entry after it", ErrAccessChangesRefused, p.Message)
+	}
+	return fmt.Errorf("%w: %s. An admin must repair the access log (POST /v1/access/repair), which discards it and every entry after it", ErrAccessChangesRefused, p.Message)
 }
 
 // AccessLogPage is a page of the access log, newest first.
@@ -840,6 +854,9 @@ const (
 	MaxLogPage     = 200
 )
 
+// pageReads is how many entries of a page are read at once.
+const pageReads = 10
+
 // Entries returns up to limit entries (DefaultLogPage when it is not
 // positive, at most MaxLogPage) before the entry numbered before, or from
 // the newest when it is 0, newest first.
@@ -867,11 +884,21 @@ func (l *AccessLog) Entries(ctx context.Context, before uint64, limit int) (Acce
 	v := l.view.Load()
 	page := AccessLogPage{Entries: []LoggedEntry{}, Newest: LogPosition{Seq: v.seq, Hash: v.hash}, Signed: l.signer != nil, Problem: v.problem}
 	broken := v.problem != nil && v.problem.Reason != problemRollback
-	for seq := before - 1; seq >= 1 && len(page.Entries) < limit; seq-- {
-		r, err := l.readRecord(ctx, seq)
-		if err != nil {
-			return AccessLogPage{}, err
-		}
+	n := min(uint64(limit), before-1)
+	records := make([]*record, n)
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(pageReads)
+	for i := range n {
+		g.Go(func() (err error) {
+			records[i], err = l.readRecord(gctx, before-1-i)
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return AccessLogPage{}, err
+	}
+	for i, r := range records {
+		seq := before - 1 - uint64(i)
 		var e LoggedEntry
 		switch {
 		case r == nil:
