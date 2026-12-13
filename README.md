@@ -1101,9 +1101,11 @@ only API keys work, which suits a container that only serves SDKs.
 Sign-in needs `providers` (OIDC issuers or GitHub, each with a client ID and
 secret), an `externalURL` whose `/v1/auth/callback/<provider name>` you
 register with each provider, a `sessionSecret` that every replica shares, and
-`access`, whose grants give roles by email, email domain, or GitHub
-organization. A user who matches no grant cannot sign in. Refer to
-[docs/design/auth.md](docs/design/auth.md#configuration).
+`access`, whose grants give roles by email, email domain, GitHub
+organization, or group (an OIDC provider's groups claim, or GitHub teams).
+A user who matches no grant cannot sign in. Refer to
+[docs/design/auth.md](docs/design/auth.md#configuration) and
+[Groups](docs/design/auth.md#groups).
 
 ### Make the first API key
 
