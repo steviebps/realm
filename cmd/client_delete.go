@@ -17,7 +17,10 @@ var clientDelete = &cobra.Command{
 	Long: `delete the chamber at the specified path.
 
 Chambers below the path are kept unless --recursive is given, which deletes
-the chamber and every chamber below it.`,
+the chamber and every chamber below it.
+
+With --on-behalf-of, history records the user the change is made for beside
+the key, as the key's claim; with auth on, only a delegate key may name one.`,
 	SilenceUsage: true,
 	Args:         chamberPathArg,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -31,7 +34,7 @@ the chamber and every chamber below it.`,
 				Deleted []string `json:"deleted"`
 			}
 			err := runChamberRequest(cmd, chamberRequest{
-				verb: "delete", method: "DELETE", path: path, query: "recursive=true",
+				verb: "delete", method: "DELETE", path: path, query: "recursive=true", onBehalfOf: onBehalfOf(cmd),
 				handle: func(data json.RawMessage) error { return json.Unmarshal(data, &result) },
 			})
 			if err != nil {
@@ -44,7 +47,7 @@ the chamber and every chamber below it.`,
 			return nil
 		}
 
-		if err := runChamberRequest(cmd, chamberRequest{verb: "delete", method: "DELETE", path: path}); err != nil {
+		if err := runChamberRequest(cmd, chamberRequest{verb: "delete", method: "DELETE", path: path, onBehalfOf: onBehalfOf(cmd)}); err != nil {
 			return err
 		}
 		logger.InfoCtx(ctx).Msgf("successfully deleted %q", path)
@@ -74,5 +77,6 @@ func listChildren(cmd *cobra.Command, path string) []string {
 
 func init() {
 	clientDelete.Flags().BoolP("recursive", "r", false, "also delete every chamber below the path")
+	addOnBehalfOfFlag(clientDelete)
 	clientCmd.AddCommand(clientDelete)
 }
