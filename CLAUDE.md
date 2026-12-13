@@ -418,15 +418,18 @@ reason.
    changes the scope, ask first. When the same failure survives two fixes,
    stop and bring the user what each attempt showed.
 4. **Review** a medium or large change with `/code-review`, and fix each
-   finding or say in the PR why not.
-5. **Verify**, after the review's fixes: `make test-race` and `make lint`
-   for a Go change; `make sdk-test` or `make ui-test` when the change
-   reaches the TypeScript SDK or the UI; `make e2e` for a change to
-   evaluation, the HTTP API, the CLI, or an SDK, and when it does not
-   exercise the new behavior, exercise that by hand against `make run`.
-   `make sdk-test` and `make e2e` each reinstall `sdk/typescript`'s
-   modules, so run them one after the other. After a hot-path change, run
-   the `alloc-guard` agent last, on its own.
-6. **Describe the PR**: what changed and how it was verified; each existing
+   finding, with a test when the fix changes behavior, or say in the PR
+   why not.
+5. **Simplify** every change, of any size, with `/simplify`, after the
+   review's fixes.
+6. **Verify**, after the review's fixes and the simplify pass:
+   `make test-race` and `make lint` for a Go change; `make sdk-test` or
+   `make ui-test` when the change reaches the TypeScript SDK or the UI;
+   `make e2e` for a change to evaluation, the HTTP API, the CLI, or an
+   SDK, and when it does not exercise the new behavior, exercise that by
+   hand against `make run`. `make sdk-test` and `make e2e` each reinstall
+   `sdk/typescript`'s modules, so run them one after the other. After a
+   hot-path change, run the `alloc-guard` agent last, on its own.
+7. **Describe the PR**: what changed and how it was verified; each existing
    test or contract case it changed, and why; and, for a medium or large
    change, *Changed from the plan*: each amendment with its evidence.
