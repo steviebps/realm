@@ -36,6 +36,7 @@ type BigCacheStorage struct {
 
 var (
 	_ Storage = (*BigCacheStorage)(nil)
+	_ Scanner = (*BigCacheStorage)(nil)
 )
 
 const (
@@ -331,9 +332,6 @@ func (f *BigCacheStorage) Close(ctx context.Context) error {
 	return f.underlying.Close()
 }
 
-// expandPath splits a logical key into its directory and entry name. Keys are
-// logical, slash-separated paths (not OS file paths), so they are built with
-// the path package to stay identical across platforms.
 // Scan yields the entry at prefix and every entry below it, in key order (see
 // Scanner), from one pass over the cache, which List makes for each level.
 // Like boltdb, it copies the entries out before yielding any.
@@ -405,6 +403,9 @@ func (f *BigCacheStorage) entriesBelow(ctx context.Context, name, prefix string,
 	return entries, nil
 }
 
+// expandPath splits a logical key into its directory and entry name. Keys are
+// logical, slash-separated paths (not OS file paths), so they are built with
+// the path package to stay identical across platforms.
 func (f *BigCacheStorage) expandPath(k string) (string, string) {
 	return path.Dir(k), "_" + path.Base(k)
 }

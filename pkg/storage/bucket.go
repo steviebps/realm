@@ -6,6 +6,10 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/steviebps/realm/helper/logging"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // objectEntryKey names the object holding the entry at a logical path in
@@ -88,33 +92,40 @@ func rangePrefix(start, end string) string {
 	return start[:n]
 }
 
-// scanKeys yields the keys of the entries at and below prefix (see Scanner),
-// from one listing of the objects under it.
-func (l bucketLayout) scanKeys(ctx context.Context, prefix string, list bucketLister) iter.Seq2[string, error] {
-	return func(yield func(string, error) bool) {
-		keys, err := l.listKeys(ctx, prefix, list)
-		if err != nil {
-			yield("", err)
-			return
-		}
-		for _, key := range keys {
-			if !yield(key, nil) {
-				return
-			}
-		}
-	}
-}
-
-// scan yields the entries at and below prefix (see Scanner): one listing of
-// the objects under it, then a get of each entry, scanFetchWindow at a time.
-func (l bucketLayout) scan(ctx context.Context, prefix string, list bucketLister, get func(context.Context, string) (*StorageEntry, error)) iter.Seq2[*StorageEntry, error] {
+// scan yields the entries at and below prefix (see Scanner), in a span named
+// name: one listing of the objects under it, then a get of each entry,
+// scanFetchWindow at a time. With get nil it yields the listed keys alone,
+// without values, as ScanKeys does.
+func (l bucketLayout) scan(ctx context.Context, tracer trace.Tracer, name, prefix string, list bucketLister, get func(context.Context, string) (*StorageEntry, error)) iter.Seq2[*StorageEntry, error] {
 	return func(yield func(*StorageEntry, error) bool) {
+		ctx, span := tracer.Start(ctx, name, trace.WithAttributes(attribute.String("realm.bucket.prefix", prefix)))
+		defer span.End()
+
+		logging.Ctx(ctx).DebugCtx(ctx).Str("prefix", prefix).Msg("scan operation")
+
 		keys, err := l.listKeys(ctx, prefix, list)
 		if err != nil {
+			recordError(span, err)
 			yield(nil, err)
 			return
 		}
-		getInOrder(ctx, keys, get)(yield)
+		span.SetAttributes(attribute.Int("realm.bucket.entries", len(keys)))
+		if get == nil {
+			for _, key := range keys {
+				if !yield(&StorageEntry{Key: key}, nil) {
+					return
+				}
+			}
+			return
+		}
+		for e, err := range getInOrder(ctx, keys, get) {
+			if err != nil {
+				recordError(span, err)
+			}
+			if !yield(e, err) {
+				return
+			}
+		}
 	}
 }
 

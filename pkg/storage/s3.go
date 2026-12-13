@@ -30,6 +30,7 @@ type S3Storage struct {
 
 var (
 	_ Storage = (*S3Storage)(nil)
+	_ Scanner = (*S3Storage)(nil)
 )
 
 // NewS3Storage creates S3-backed storage. Options:
@@ -211,12 +212,12 @@ func (s *S3Storage) List(ctx context.Context, prefix string) ([]string, error) {
 // Scanner): one listing of the objects under it, then a Get of each entry,
 // scanFetchWindow at a time.
 func (s *S3Storage) Scan(ctx context.Context, prefix string) iter.Seq2[*StorageEntry, error] {
-	return s.scan(ctx, prefix, s.listRange, s.Get)
+	return s.scan(ctx, s.tracer, "S3Storage Scan", prefix, s.listRange, s.Get)
 }
 
 // ScanKeys yields the keys Scan would yield, from the listing alone.
 func (s *S3Storage) ScanKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
-	return s.scanKeys(ctx, prefix, s.listRange)
+	return scanKeysOf(s.scan(ctx, s.tracer, "S3Storage ScanKeys", prefix, s.listRange, nil))
 }
 
 // listRange lists the object keys after start and before end (see

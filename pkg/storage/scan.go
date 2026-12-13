@@ -120,15 +120,16 @@ func getInOrder(ctx context.Context, keys []string, get func(context.Context, st
 		}
 		for i := range keys {
 			r := <-slots[i%len(slots)]
+			if r.err != nil && !isNotFoundErr(r.err) {
+				yield(nil, r.err)
+				return
+			}
 			if next := i + len(slots); next < len(keys) {
 				read(next)
 			}
-			if isNotFoundErr(r.err) {
-				continue
-			}
 			if r.err != nil {
-				yield(nil, r.err)
-				return
+				// not found: deleted after it was listed
+				continue
 			}
 			if !yield(r.entry, nil) {
 				return

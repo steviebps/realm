@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel"
 )
 
 func TestBucketLayout(t *testing.T) {
@@ -114,11 +116,7 @@ type memBucket struct {
 	objects map[string][]byte
 }
 
-var (
-	_ Scanner = (*memBucket)(nil)
-	_ Scanner = (*GCSStorage)(nil)
-	_ Scanner = (*S3Storage)(nil)
-)
+var _ Scanner = (*memBucket)(nil)
 
 func newMemBucket(prefix string) *memBucket {
 	return &memBucket{bucketLayout: newBucketLayout(prefix), objects: map[string][]byte{}}
@@ -220,11 +218,11 @@ func (b *memBucket) list(_ context.Context, start, end string, add func(string))
 }
 
 func (b *memBucket) Scan(ctx context.Context, prefix string) iter.Seq2[*StorageEntry, error] {
-	return b.scan(ctx, prefix, b.list, b.Get)
+	return b.scan(ctx, otel.Tracer("memBucket"), "memBucket Scan", prefix, b.list, b.Get)
 }
 
 func (b *memBucket) ScanKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
-	return b.scanKeys(ctx, prefix, b.list)
+	return scanKeysOf(b.scan(ctx, otel.Tracer("memBucket"), "memBucket ScanKeys", prefix, b.list, nil))
 }
 
 func (b *memBucket) Close(context.Context) error { return nil }

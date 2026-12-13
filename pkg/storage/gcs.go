@@ -28,6 +28,7 @@ type GCSStorage struct {
 
 var (
 	_ Storage = (*GCSStorage)(nil)
+	_ Scanner = (*GCSStorage)(nil)
 )
 
 // NewGCSStorage creates Google Cloud Storage-backed storage. Options:
@@ -203,12 +204,12 @@ func (s *GCSStorage) List(ctx context.Context, prefix string) ([]string, error) 
 // Scanner): one listing of the objects under it, then a Get of each entry,
 // scanFetchWindow at a time.
 func (s *GCSStorage) Scan(ctx context.Context, prefix string) iter.Seq2[*StorageEntry, error] {
-	return s.scan(ctx, prefix, s.listRange, s.Get)
+	return s.scan(ctx, s.tracer, "GCSStorage Scan", prefix, s.listRange, s.Get)
 }
 
 // ScanKeys yields the keys Scan would yield, from the listing alone.
 func (s *GCSStorage) ScanKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
-	return s.scanKeys(ctx, prefix, s.listRange)
+	return scanKeysOf(s.scan(ctx, s.tracer, "GCSStorage ScanKeys", prefix, s.listRange, nil))
 }
 
 // listRange lists the object keys from start and before end (see
