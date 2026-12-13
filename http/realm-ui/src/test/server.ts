@@ -1,6 +1,6 @@
 // A fake realm server for component tests: it answers the requests the UI
-// sends (see api.ts) from chambers, history, keys, a catalog, and an access
-// log held in memory, as realm's API does (sdk/schema/openapi.json), and records each
+// sends (see api.ts) from chambers, history, keys, grants, a catalog, and an
+// access log held in memory, as realm's API does (sdk/schema/openapi.json), and records each
 // request. A test seeds what it needs, and answers a request differently
 // with on().
 import { vi } from 'vitest';
@@ -14,10 +14,13 @@ import type {
   Flag,
   Layer,
   Lineage,
+  ListedGrant,
   Me,
+  NewGrant,
   NewKey,
   Principal,
   Revision,
+  StoredGrant,
   WireChamber,
 } from '../models/response.ts';
 
@@ -78,10 +81,14 @@ export class FakeRealm {
   readonly history = new Map<string, Revision[]>();
   me: Me = anonymous;
   keys: ApiKey[] = [];
+  /** The grants stored in the access log, oldest first. */
+  storedGrants: StoredGrant[] = [];
+  /** The config's grants, as GET /v1/grants lists them. */
+  configGrants: ListedGrant[] = [];
   catalog: Catalog = {};
   /** The access log, oldest first, as a server with sign-in keeps it. */
   accessLog: AccessLogEntry[] = [];
-  /** Whether the server signs the access log. */
+  /** Whether the server signs the access log, without which it keeps no stored grants. */
   signed = true;
   /** Why the access log failed its checks, if it did: admins see it in /v1/auth/me. */
   accessLogProblem?: AccessLogProblem;
@@ -166,12 +173,30 @@ export class FakeRealm {
       const problem = this.me.authEnabled && this.me.isAdmin ? this.accessLogProblem : undefined;
       return reply(200, problem ? { ...this.me, accessLogProblem: problem } : this.me);
     }
-    // the access log is kept only with sign-in, and only admins read it
-    if (path === '/v1/access' || path.startsWith('/v1/access/')) {
+    // the access log and stored grants are kept only with sign-in, and only admins read them
+    if (['/v1/access', '/v1/grants'].some((route) => path === route || path.startsWith(route + '/'))) {
       if (!this.me.authEnabled) return failure(404, 'not found');
       if (!this.me.isAdmin) return failure(403, 'only administrators may do this');
+    }
+    if (path === '/v1/access' || path.startsWith('/v1/access/')) {
       if (path === '/v1/access' && method === 'GET') return this.readAccessLog(call.query);
       if (path === '/v1/access/repair' && method === 'POST') return this.repairAccessLog();
+    }
+    // stored grants also need a signing key
+    if (path === '/v1/grants' || path.startsWith('/v1/grants/')) {
+      if (path === '/v1/grants' && method === 'GET') {
+        const stored = this.signed ? this.storedGrants.map((g): ListedGrant => ({ source: 'stored', ...g })) : [];
+        return reply(200, [...stored, ...this.configGrants]);
+      }
+      if (method === 'POST' || method === 'DELETE') {
+        const id = path.slice('/v1/grants/'.length);
+        if ((method === 'POST') !== (path === '/v1/grants')) return failure(405, 'method not allowed');
+        const refused =
+          (this.signed ? undefined : failure(409, 'stored grants need a signing key (auth.signingKey)')) ??
+          this.refusesChanges();
+        if (refused) return refused;
+        return method === 'POST' ? this.addGrant(call.body as NewGrant) : this.removeGrant(id);
+      }
     }
     if (path === '/v1/auth/logout' && method === 'POST') {
       this.me = { ...this.me, user: null };
@@ -354,6 +379,33 @@ export class FakeRealm {
     });
     this.accessLogProblem = undefined;
     return reply(200, repair);
+  }
+
+  private addGrant(req: NewGrant): Response {
+    if (req.role !== 'editor' && req.role !== 'viewer') {
+      return failure(400, 'invalid grant: role must be "editor" or "viewer"');
+    }
+    const named = [req.emails, req.domains, req.githubOrgs, req.groups].some((values) => values?.length);
+    if (!named)
+      return failure(400, 'invalid grant: the grant names nobody: list emails, domains, githubOrgs, or groups');
+    const grant: StoredGrant = {
+      ...req,
+      ...(req.paths ? { paths: req.paths.map(ensureSlash) } : {}),
+      id: `g${this.storedGrants.length + 1}`,
+      createdAt: '2026-01-02T00:00:00Z',
+      createdBy: this.me.user?.id ?? 'anonymous',
+    };
+    this.storedGrants = [...this.storedGrants, grant];
+    this.logged({ kind: 'grantAdded', grant });
+    return reply(201, grant);
+  }
+
+  private removeGrant(id: string): Response {
+    const removed = this.storedGrants.find((g) => g.id === id);
+    if (!removed) return failure(404, `no grant ${id}`);
+    this.storedGrants = this.storedGrants.filter((g) => g !== removed);
+    this.logged({ kind: 'grantRemoved', grant: removed });
+    return reply(204);
   }
 
   private createKey(key: NewKey): Response {
