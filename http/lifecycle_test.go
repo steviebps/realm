@@ -105,6 +105,91 @@ func TestStalledStreamReaderLosesStream(t *testing.T) {
 	}
 }
 
+// TestStalledStreamReaderLosesStreamOverHTTP2 verifies that write deadlines
+// still bound each write of an HTTP/2 stream: a client that stops reading
+// (its flow-control window runs out) loses the stream.
+func TestStalledStreamReaderLosesStreamOverHTTP2(t *testing.T) {
+	old := streamWriteTimeout
+	streamWriteTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { streamWriteTimeout = old })
+
+	brk := newBroker(0)
+	payloads := [2][]byte{bytes.Repeat([]byte("x"), 1<<20), bytes.Repeat([]byte("y"), 1<<20)}
+	var sent atomic.Int64
+	ended := make(chan struct{})
+	srv := httptest.NewUnstartedServer(withLifecycle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(ended)
+		streamEvents(w, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
+			n := sent.Add(1)
+			return streamPayload{data: payloads[n%2], changesAt: time.Now()}, nil
+		})
+	}), logging.New(io.Discard), time.Second))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	resp, err := srv.Client().Get(srv.URL + "/v1/chambers/a/?watch=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close() // never read
+	if resp.ProtoMajor != 2 {
+		t.Fatalf("served over %s, want HTTP/2", resp.Proto)
+	}
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the stream outlived a client that stopped reading (%d events produced)", sent.Load())
+	}
+}
+
+// TestIdleStreamOutlivesWriteTimeout verifies that a watch stream with nothing
+// new to send stays open past streamWriteTimeout, which bounds each write, not
+// the time between writes. Over HTTP/2 a write deadline resets the stream
+// when it passes, whether or not a write is under way, so one left set after
+// a write would end every quiet stream.
+func TestIdleStreamOutlivesWriteTimeout(t *testing.T) {
+	oldTimeout, oldHeartbeat := streamWriteTimeout, heartbeatInterval
+	streamWriteTimeout = 50 * time.Millisecond
+	heartbeatInterval = 200 * time.Millisecond
+	t.Cleanup(func() { streamWriteTimeout, heartbeatInterval = oldTimeout, oldHeartbeat })
+
+	for _, proto := range []int{1, 2} {
+		t.Run(fmt.Sprintf("HTTP/%d", proto), func(t *testing.T) {
+			brk := newBroker(0)
+			srv := httptest.NewUnstartedServer(withLifecycle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				streamEvents(w, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
+					return streamPayload{data: []byte(`{"rules":{}}`)}, nil
+				})
+			}), logging.New(io.Discard), time.Second))
+			srv.EnableHTTP2 = proto == 2
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+
+			resp, err := srv.Client().Get(srv.URL + "/v1/chambers/a/?watch=true")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.ProtoMajor != proto {
+				t.Fatalf("served over %s, want HTTP/%d", resp.Proto, proto)
+			}
+			// the event, then two heartbeats, each long after the write
+			// before it
+			scanner := bufio.NewScanner(resp.Body)
+			pings := 0
+			for pings < 2 && scanner.Scan() {
+				if scanner.Text() == ": ping" {
+					pings++
+				}
+			}
+			if pings < 2 {
+				t.Fatalf("the stream ended after %d heartbeats: %v", pings, scanner.Err())
+			}
+		})
+	}
+}
+
 func TestRequestIDs(t *testing.T) {
 	srv := httptest.NewServer(newTestHandler(t))
 	t.Cleanup(srv.Close)
