@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -832,4 +833,39 @@ type failingGets struct {
 func (f *failingGets) Get(context.Context, string) (*storage.StorageEntry, error) {
 	f.gets.Add(1)
 	return nil, errors.New("storage is down")
+}
+
+// TestAccessLogWaitersShareAFailedRead: requests that wait for a read of
+// the log that fails are told of its failure, rather than each reading the
+// failing storage again in turn.
+func TestAccessLogWaitersShareAFailedRead(t *testing.T) {
+	ctx := context.Background()
+	private, _ := testSigningKey(t)
+	strg := newStorage(t)
+	l := startServer(t, strg, Config{SigningKey: private}).AccessLog()
+	failing := &failingGets{Storage: strg}
+	l.strg = failing
+	age(l, time.Hour)
+
+	l.mu.Lock()
+	errs := make(chan error, 3)
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			_, err := l.refreshIfOlder(ctx, keyRefreshInterval, true)
+			errs <- err
+		})
+	}
+	time.Sleep(50 * time.Millisecond) // until each waits for the lock
+	l.mu.Unlock()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err == nil {
+			t.Error("a waiter read a failing log without an error")
+		}
+	}
+	if n := failing.gets.Load(); n != 1 {
+		t.Errorf("reads of the failing log = %d, want 1", n)
+	}
 }

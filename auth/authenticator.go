@@ -72,12 +72,7 @@ func New(ctx context.Context, cfg Config, strg storage.Storage) (*Authenticator,
 	client := &http.Client{Timeout: 15 * time.Second}
 	for i := range cfg.Providers {
 		p := &cfg.Providers[i]
-		// whether a grant of the config, or a stored one as of the view the
-		// sign-in has just read, names one of the provider's teams
-		readTeams := func() bool {
-			return len(cfg.grantedGroups[p.Name]) > 0 || namesGroup(log.storedGrants(log.view.Load()), p.Name, "")
-		}
-		a.providers[p.Name] = newProvider(p, client, readTeams)
+		a.providers[p.Name] = newProvider(p, client)
 	}
 	return a, nil
 }
@@ -185,7 +180,7 @@ func (a *Authenticator) Authenticate(r *http.Request) (*Principal, error) {
 	if !safeMethod(r.Method) && !a.sameOrigin(r) {
 		return nil, ErrCrossOrigin
 	}
-	stored := a.log.sessionGrants(r.Context())
+	stored := a.log.storedGrants(r.Context(), false)
 	role, paths := a.cfg.rolesFor(s.Provider, Identity{Email: s.Email, GitHubOrgs: s.GitHubOrgs, Groups: s.Groups}, stored)
 	// Organizations and groups are a snapshot from sign-in. Once they are
 	// older than groupsTTL, a user who owes any of their roles to one must
@@ -342,8 +337,9 @@ func (a *Authenticator) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stored := a.log.signInGrants(ctx)
-	id, err := p.identify(ctx, a.redirectURL(name), q.Get("code"), login.Verifier, login.Nonce)
+	stored := a.log.storedGrants(ctx, true)
+	readGroups := namesGroup(a.cfg.grants, name, "") || namesGroup(stored, name, "")
+	id, err := p.identify(ctx, a.redirectURL(name), q.Get("code"), login.Verifier, login.Nonce, readGroups)
 	if err != nil {
 		logger.ErrorCtx(ctx).Str("provider", name).Msg(err.Error())
 		a.signInFailed(w, http.StatusUnauthorized, "Sign-in failed: "+err.Error())

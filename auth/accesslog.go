@@ -217,9 +217,15 @@ type AccessLog struct {
 	mu sync.Mutex
 	// view is what this server knows; immutable once stored.
 	view atomic.Pointer[accessView]
-	// readFailedAt is when a read of recent last failed (Unix nanoseconds),
-	// so that it is not tried again at once.
-	readFailedAt atomic.Int64
+	// failed is the last read of refreshIfOlder that failed, so that it is
+	// not tried again at once.
+	failed atomic.Pointer[readFailure]
+}
+
+// readFailure is a read of the log that failed, and when.
+type readFailure struct {
+	at  time.Time
+	err error
 }
 
 // accessView is what one server knows of the access log.
@@ -239,6 +245,13 @@ type accessView struct {
 	// grants are the state's stored grants, highest role first, as roles
 	// are worked out from them; set when the view is stored.
 	grants []roleGrant
+}
+
+// stale reports whether v was read longer ago than keyCacheTTL: too long
+// for the stored grants it holds to count, or for a key it holds to keep
+// working without a read.
+func (v *accessView) stale() bool {
+	return time.Since(v.loadedAt) >= keyCacheTTL
 }
 
 func emptyView() *accessView {
@@ -439,65 +452,49 @@ func (l *AccessLog) CurrentProblem(ctx context.Context) *LogProblem {
 	if l.signer == nil {
 		return nil
 	}
-	return l.recent(ctx).problem
+	return l.recent(ctx, false).problem
 }
 
 // recent returns this server's view, read again first when it is older
 // than keyRefreshInterval, unless a read failed less than
 // keyRefreshInterval ago. While a request is reading or writing the log,
-// it returns the view as it is, but waits for that request when the view
-// is older than keyCacheTTL, past which stored grants count for nothing. A
-// failed read is logged, and the view returned as it is.
-func (l *AccessLog) recent(ctx context.Context) *accessView {
-	if time.Since(time.Unix(0, l.readFailedAt.Load())) >= keyRefreshInterval {
-		wait := time.Since(l.view.Load().loadedAt) >= keyCacheTTL
-		if _, err := l.refreshIfOlder(ctx, keyRefreshInterval, wait); err != nil {
-			l.readFailedAt.Store(time.Now().UnixNano())
+// it returns the view as it is, unless wait is set or the view is stale,
+// when it waits for that request. A failed read is logged, and the view
+// returned as it is.
+func (l *AccessLog) recent(ctx context.Context, wait bool) *accessView {
+	if f := l.failed.Load(); f == nil || time.Since(f.at) >= keyRefreshInterval {
+		if _, err := l.refreshIfOlder(ctx, keyRefreshInterval, wait || l.view.Load().stale()); err != nil {
 			logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not read the access log")
 		}
 	}
 	return l.view.Load()
 }
 
-// storedGrants returns the stored grants of v that roles count: none
-// without a signing key, since anyone who can write the storage can then
-// write the log, and none once v is older than keyCacheTTL, when this
-// server could not read the log for that long.
-func (l *AccessLog) storedGrants(v *accessView) []roleGrant {
-	if l.signer == nil || time.Since(v.loadedAt) >= keyCacheTTL {
-		return nil
-	}
-	return v.grants
-}
-
-// sessionGrants returns the stored grants a signed-in user's request
-// counts, as of a recent view (see recent).
-func (l *AccessLog) sessionGrants(ctx context.Context) []roleGrant {
+// storedGrants returns the stored grants that roles count, highest role
+// first, as of a recent view (see recent). A sign-in waits for the read,
+// as an API key this server does not know does, so that a grant just
+// stored lets its user in. There are none without a signing key, since
+// anyone who can write the storage can then write the log, nor from a
+// stale view, when this server could not read the log for that long.
+func (l *AccessLog) storedGrants(ctx context.Context, signIn bool) []roleGrant {
 	if l.signer == nil {
 		return nil
 	}
-	return l.storedGrants(l.recent(ctx))
-}
-
-// signInGrants returns the stored grants a sign-in counts. Like an API key
-// this server does not know, a sign-in waits for the log to be read again
-// when this server last read it more than keyRefreshInterval ago, so that
-// a grant just stored lets its user in.
-func (l *AccessLog) signInGrants(ctx context.Context) []roleGrant {
-	if l.signer == nil {
-		return nil
+	if v := l.recent(ctx, signIn); !v.stale() {
+		return v.grants
 	}
-	if _, err := l.refreshIfOlder(ctx, keyRefreshInterval, true); err != nil {
-		logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not read the access log")
-	}
-	return l.storedGrants(l.view.Load())
+	return nil
 }
 
 // refreshIfOlder returns this server's view, read again from storage first
 // when it is older than maxAge. With wait, it waits for a read or write in
 // progress, and reads unless that one left a view young enough; without,
 // it returns the view as it is while another is in progress.
+//
+// A read that fails while it waits fails it too, so that requests waiting
+// on failing storage do not each read it in turn.
 func (l *AccessLog) refreshIfOlder(ctx context.Context, maxAge time.Duration, wait bool) (*accessView, error) {
+	asked := time.Now()
 	if v := l.view.Load(); time.Since(v.loadedAt) < maxAge {
 		return v, nil
 	}
@@ -510,7 +507,11 @@ func (l *AccessLog) refreshIfOlder(ctx context.Context, maxAge time.Duration, wa
 	if v := l.view.Load(); time.Since(v.loadedAt) < maxAge {
 		return v, nil
 	}
+	if f := l.failed.Load(); f != nil && f.at.After(asked) {
+		return nil, f.err
+	}
 	if err := l.refreshLocked(ctx); err != nil {
+		l.failed.Store(&readFailure{at: time.Now(), err: err})
 		return nil, err
 	}
 	return l.view.Load(), nil
@@ -764,10 +765,14 @@ func (l *AccessLog) signerID() string {
 func (l *AccessLog) store(ctx context.Context, v *accessView) {
 	n := *v
 	n.loadedAt = time.Now()
-	// the same entry gives the same state
-	if old := l.view.Load(); old.seq == n.seq && old.hash == n.hash {
+	// stored grants give nothing without a signing key; and the same entry
+	// gives the same state
+	switch old := l.view.Load(); {
+	case l.signer == nil:
+		n.grants = nil
+	case old.seq == n.seq && old.hash == n.hash:
 		n.grants = old.grants
-	} else {
+	default:
 		n.grants = roleGrantsOf(n.state.Grants)
 	}
 	old := l.view.Swap(&n)

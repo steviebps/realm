@@ -39,7 +39,10 @@ type provider interface {
 	// authURL returns where to send the browser to sign in.
 	authURL(ctx context.Context, redirectURL, state, verifier, nonce string) (string, error)
 	// identify exchanges the callback's code for the user's identity.
-	identify(ctx context.Context, redirectURL, code, verifier, nonce string) (*Identity, error)
+	// identify finishes a sign-in. readGroups says whether some grant
+	// names one of the provider's groups, without which a provider that
+	// must ask for them (GitHub, for teams) does not.
+	identify(ctx context.Context, redirectURL, code, verifier, nonce string, readGroups bool) (*Identity, error)
 	// allowsHostedDomain reports whether a user whose sign-in carried the
 	// hosted domain hd ("" when none) may still be signed in.
 	allowsHostedDomain(hd string) bool
@@ -54,12 +57,10 @@ func (p *oidcProvider) allowsHostedDomain(hd string) bool {
 // allowsHostedDomain allows everyone: GitHub has no hosted domains.
 func (p *githubProvider) allowsHostedDomain(string) bool { return true }
 
-// newProvider returns the provider c configures. readTeams says, at each
-// sign-in, whether a GitHub provider reads the user's teams: whether some
-// grant names one.
-func newProvider(c *ProviderConfig, client *http.Client, readTeams func() bool) provider {
+// newProvider returns the provider c configures.
+func newProvider(c *ProviderConfig, client *http.Client) provider {
 	if c.Type == ProviderGitHub {
-		return &githubProvider{cfg: c, client: client, endpoint: github.Endpoint, apiURL: "https://api.github.com", readTeams: readTeams}
+		return &githubProvider{cfg: c, client: client, endpoint: github.Endpoint, apiURL: "https://api.github.com"}
 	}
 	return &oidcProvider{cfg: c, client: client}
 }
@@ -119,7 +120,7 @@ func (p *oidcProvider) authURL(ctx context.Context, redirectURL, state, verifier
 	return conf.AuthCodeURL(state, opts...), nil
 }
 
-func (p *oidcProvider) identify(ctx context.Context, redirectURL, code, verifier, nonce string) (*Identity, error) {
+func (p *oidcProvider) identify(ctx context.Context, redirectURL, code, verifier, nonce string, _ bool) (*Identity, error) {
 	conf, discovered, err := p.oauth(ctx, redirectURL)
 	if err != nil {
 		return nil, err
@@ -215,9 +216,6 @@ type githubProvider struct {
 	client   *http.Client
 	endpoint oauth2.Endpoint
 	apiURL   string
-	// readTeams says whether to read the user's teams, their groups: only
-	// when some grant names one, which saves an API call per page of teams.
-	readTeams func() bool
 }
 
 // maxTeamPages bounds the pages of teams read at sign-in, of 100 teams each.
@@ -241,7 +239,9 @@ func (p *githubProvider) authURL(_ context.Context, redirectURL, state, verifier
 	return p.oauth(redirectURL).AuthCodeURL(state, oauth2.S256ChallengeOption(verifier)), nil
 }
 
-func (p *githubProvider) identify(ctx context.Context, redirectURL, code, verifier, _ string) (*Identity, error) {
+// identify reads the user's teams, their groups, only with readGroups,
+// which saves an API call per page of teams.
+func (p *githubProvider) identify(ctx context.Context, redirectURL, code, verifier, _ string, readGroups bool) (*Identity, error) {
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, p.client)
 	conf := p.oauth(redirectURL)
 	token, err := conf.Exchange(ctx, code, oauth2.VerifierOption(verifier))
@@ -289,7 +289,7 @@ func (p *githubProvider) identify(ctx context.Context, redirectURL, code, verifi
 		id.GitHubOrgs = append(id.GitHubOrgs, o.Login)
 	}
 
-	if p.readTeams() {
+	if readGroups {
 		if id.Groups, err = p.teams(ctx, api, id.Email); err != nil {
 			return nil, err
 		}

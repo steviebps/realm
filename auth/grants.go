@@ -129,14 +129,7 @@ func (s *GrantStore) check(req NewGrantRequest) (Grant, error) {
 	if len(g.Emails)+len(g.Domains)+len(g.GitHubOrgs)+len(g.Groups) == 0 {
 		return Grant{}, errors.New("the grant names nobody: list emails, domains, githubOrgs, or groups")
 	}
-	var err error
-	if g.Paths, err = grantPaths(g.Paths); err != nil {
-		return Grant{}, err
-	}
-	if g.Groups, err = s.cfg.grantGroups(g.Groups); err != nil {
-		return Grant{}, err
-	}
-	return g, nil
+	return s.cfg.normalizeGrant(g)
 }
 
 // Remove removes the stored grant with the given ID, as removedBy.
@@ -156,7 +149,7 @@ func (s *GrantStore) Remove(ctx context.Context, id, removedBy string) error {
 
 // List returns the stored grants, oldest first, then the config's, highest
 // role first. A server without a signing key has no stored grants, and none
-// lists a stored grant of a role realm never stores, which gives nothing.
+// lists a stored grant that gives nothing (see counts).
 func (s *GrantStore) List(ctx context.Context) ([]ListedGrant, error) {
 	list := []ListedGrant{}
 	if s.log.signer != nil {
@@ -167,7 +160,7 @@ func (s *GrantStore) List(ctx context.Context) ([]ListedGrant, error) {
 			return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
 		})
 		for _, g := range stored {
-			if _, ok := storedRoles[g.Role]; !ok {
+			if _, ok := g.counts(); !ok {
 				continue
 			}
 			list = append(list, ListedGrant{Source: GrantStored, ID: g.ID, Role: g.Role, Grant: g.Grant, CreatedAt: g.CreatedAt, CreatedBy: g.CreatedBy})
@@ -179,20 +172,28 @@ func (s *GrantStore) List(ctx context.Context) ([]ListedGrant, error) {
 	return list, nil
 }
 
-// roleGrantsOf returns the stored grants that give roles, highest role
-// first: those of a role a stored grant may give, whose paths are
-// canonical.
+// counts returns g as roles count it, unless g gives nothing: a grant of a
+// role realm never stores, or with paths not in canonical form, which realm
+// never writes either.
+func (g StoredGrant) counts() (roleGrant, bool) {
+	role, ok := storedRoles[g.Role]
+	if !ok {
+		return roleGrant{}, false
+	}
+	if paths, err := grantPaths(g.Paths); err != nil || !slices.Equal(paths, g.Paths) {
+		return roleGrant{}, false
+	}
+	return roleGrant{role: role, grant: g.Grant}, true
+}
+
+// roleGrantsOf returns the stored grants that count (see counts), highest
+// role first.
 func roleGrantsOf(grants map[string]StoredGrant) []roleGrant {
 	var out []roleGrant
 	for _, g := range grants {
-		role, ok := storedRoles[g.Role]
-		if !ok {
-			continue
+		if rg, ok := g.counts(); ok {
+			out = append(out, rg)
 		}
-		if paths, err := grantPaths(g.Paths); err != nil || !slices.Equal(paths, g.Paths) {
-			continue
-		}
-		out = append(out, roleGrant{role: role, grant: g.Grant})
 	}
 	slices.SortFunc(out, func(a, b roleGrant) int { return cmp.Compare(b.role, a.role) })
 	return out
