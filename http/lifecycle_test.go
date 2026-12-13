@@ -60,11 +60,20 @@ func TestStalledStreamReaderLosesStream(t *testing.T) {
 	t.Cleanup(func() { streamWriteTimeout = old })
 
 	brk := newBroker(0)
-	// large enough to fill the socket buffers of a client that does not read
-	payload := bytes.Repeat([]byte("x"), 32<<20)
+	// The stream keeps writing until a write blocks, however much the socket
+	// buffers of a client that does not read take (Windows has taken 32 MiB
+	// of loopback writes without blocking): each payload differs from the one
+	// before and changes at once, so the stream sends event after event.
+	payloads := [2][]byte{bytes.Repeat([]byte("x"), 1<<20), bytes.Repeat([]byte("y"), 1<<20)}
+	var sent atomic.Int64
+	streamed := make(chan struct{})
 	srv := httptest.NewServer(withLifecycle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		streamEvents(w, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
-			return streamPayload{data: payload}, nil
+			n := sent.Add(1)
+			if n == 1 {
+				close(streamed) // subscribed, and producing what it sends
+			}
+			return streamPayload{data: payloads[n%2], changesAt: time.Now()}, nil
 		})
 	}), logging.New(io.Discard), time.Second))
 	t.Cleanup(srv.Close)
@@ -76,23 +85,24 @@ func TestStalledStreamReaderLosesStream(t *testing.T) {
 	defer conn.Close()
 	fmt.Fprint(conn, "GET /v1/chambers/a/?watch=true HTTP/1.1\r\nHost: realm\r\n\r\n")
 
+	deadline := time.After(10 * time.Second)
+	select {
+	case <-streamed:
+	case <-deadline:
+		t.Fatal("the stream never opened")
+	}
 	open := func() int {
 		brk.mu.Lock()
 		defer brk.mu.Unlock()
 		return len(brk.subs)
 	}
-	waitFor := func(what string, cond func() bool) {
-		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for !cond() {
-			if time.Now().After(deadline) {
-				t.Fatal(what)
-			}
-			time.Sleep(10 * time.Millisecond)
+	for open() != 0 {
+		select {
+		case <-deadline:
+			t.Fatalf("the stream outlived a client that stopped reading (%d events produced)", sent.Load())
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	waitFor("the stream never opened", func() bool { return open() == 1 })
-	waitFor("the stream outlived a client that stopped reading", func() bool { return open() == 0 })
 }
 
 func TestRequestIDs(t *testing.T) {
