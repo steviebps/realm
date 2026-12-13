@@ -188,10 +188,10 @@ echo "== admin key"
 auth_port=$((port + 1))
 auth_addr="http://127.0.0.1:${auth_port}"
 export REALM_ADDRESS=$auth_addr
-# The config refers to the key by environment variable, as deployments do.
+# The config refers to the keys by environment variable, as deployments do.
 cat >"$work/auth.json" <<EOF
 {"server":{"storage":"bigcache","options":{},"port":"${auth_port}","inheritable":true,
-  "auth":{"adminKey":"\${REALM_ADMIN_KEY}"}}}
+  "auth":{"adminKey":"\${REALM_ADMIN_KEY}","signingKey":"\${REALM_SIGNING_KEY}"}}}
 EOF
 
 # An unset key must stop the server, not quietly turn auth off.
@@ -205,7 +205,8 @@ if wait "$badpid"; then fail "server exited 0 with an empty admin key"; fi
 grep -q 'adminKey' "$work/bad.log" || fail "empty admin key refused without naming adminKey: $(cat "$work/bad.log")"
 
 admin=$(openssl rand -hex 32)
-REALM_ADMIN_KEY=$admin "$bin" server --config "$work/auth.json" >>"$log" 2>&1 &
+signing=$(openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256)
+REALM_ADMIN_KEY=$admin REALM_SIGNING_KEY=$signing "$bin" server --config "$work/auth.json" >>"$log" 2>&1 &
 pid=$!
 wait_ready "$auth_addr"
 

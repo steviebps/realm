@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -38,19 +39,29 @@ var ErrCrossOrigin = errors.New("cross-origin request refused")
 type Authenticator struct {
 	cfg  *Config
 	keys *KeyStore
+	log  *AccessLog
 	// sealer protects session and login cookies; nil without providers,
 	// when nobody can sign in.
 	sealer    *sealer
 	providers map[string]provider
 }
 
-// New returns an Authenticator for cfg whose API keys live in strg, which
-// must be the raw storage beneath any inheritance wrapper.
-func New(cfg Config, strg storage.Storage) (*Authenticator, error) {
+// New returns an Authenticator for cfg whose access log, which keeps its
+// API keys, lives in strg, which must be the raw storage beneath any
+// inheritance wrapper. It opens the log as a server starting does (see
+// openAccessLog).
+func New(ctx context.Context, cfg Config, strg storage.Storage) (*Authenticator, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	a := &Authenticator{cfg: &cfg, keys: NewKeyStore(strg), providers: map[string]provider{}}
+	if cfg.signer == nil {
+		logging.Ctx(ctx).WarnCtx(ctx).Msg("auth.signingKey is not set: the access log is unsigned, so whoever can write realm's storage can add an API key")
+	}
+	log, err := openAccessLog(ctx, strg, &cfg)
+	if err != nil {
+		return nil, err
+	}
+	a := &Authenticator{cfg: &cfg, keys: &KeyStore{log: log}, log: log, providers: map[string]provider{}}
 	if len(cfg.Providers) > 0 {
 		var err error
 		if a.sealer, err = newSealer(cfg.SessionSecret); err != nil {
@@ -67,6 +78,9 @@ func New(cfg Config, strg storage.Storage) (*Authenticator, error) {
 
 // Keys returns the store of API keys.
 func (a *Authenticator) Keys() *KeyStore { return a.keys }
+
+// AccessLog returns the access log.
+func (a *Authenticator) AccessLog() *AccessLog { return a.log }
 
 // ProviderInfo describes a sign-in option for the UI.
 type ProviderInfo struct {

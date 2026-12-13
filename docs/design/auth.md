@@ -24,6 +24,7 @@ The code lives in `auth/` (keys, sessions, providers, roles) and
     "options": { "bucket": "my-realm" },
     "auth": {
       "adminKey": "${REALM_ADMIN_KEY}",
+      "signingKey": "${REALM_SIGNING_KEY}",
       "externalURL": "https://realm.example.com",
       "sessionSecret": "${REALM_SESSION_SECRET}",
       "sessionTTL": "12h",
@@ -527,6 +528,7 @@ release notes must say:
 | `POST /v1/evaluate/…` | key or session | `CanEvaluate(path)`: any key covering the path, any signed-in user who may read it; only evaluate keys when the request has an `Origin` header; CORS-enabled for bearer tokens |
 | `/v1/catalog…` | key or session | read: `CanReadCatalog()`, so a signed-in user who may read every chamber, or a `read`/`write` key scoped to `/`; `PATCH`: `CanLabelCatalog()`, an admin or a key with the catalog capability; replace and delete: admin |
 | `/v1/keys…` | admin session or the admin key | key management |
+| `GET /v1/access?before=&limit=`, `POST /v1/access/repair` | admin session or the admin key | the [access log](#the-access-log), and its repair |
 | `/ui/` | none | static assets; the app shows the sign-in screen |
 
 Routes are private by default: only `/healthz`, `/ui/`, and `/v1/auth/` are
@@ -565,9 +567,9 @@ which history records beside it as the key's claim: see
 ### Hardening storage
 
 realm trusts its storage. Whoever can write to it can do what an
-administrator can, without signing in: add an API key under `/_realm/keys/`
-(realm accepts any key whose hash it finds there), change chambers directly,
-and rewrite their history. Treat write access to the storage as admin access
+administrator can, without signing in: change chambers directly, rewrite
+their history, and, unless realm has a [signing key](#the-signing-key), add
+an API key to the access log under `/_realm/access/`. Treat write access to the storage as admin access
 to realm, and limit and watch it:
 
 - **Only realm writes.** Give write access to realm's own identity alone:
@@ -593,7 +595,8 @@ to realm, and limit and watch it:
   - Postgres: turn on point-in-time recovery.
   - etcd, and the files of `file` and `boltdb`: back them up.
 - **Keep secrets out of reach.** `sessionSecret` forges any user's session,
-  and `adminKey` is an administrator. Keep them, and each provider's
+  `adminKey` is an administrator, and `signingKey` forges entries of the
+  access log. Keep them, and each provider's
   `clientSecret`, in a secret manager, reference them as `${NAME}`, and let
   only realm's identity read them.
 - **Review the config.** Whoever can change the config chooses the
@@ -601,8 +604,10 @@ to realm, and limit and watch it:
 
 ## Groups, stored grants, and the access log
 
-Status: **groups are built** (described in [Groups](#groups)); the access
-log, the signing key, and stored grants are **designed, not built**. It
+Status: **groups, the access log, and its signing key are built**
+(described in [Groups](#groups), [The access log](#the-access-log), and
+[The signing key](#the-signing-key)); the Access page and stored grants are
+**designed, not built**. It
 changes one earlier decision: that roles are granted only in the config.
 
 Two problems with grants in the config:
@@ -666,9 +671,17 @@ Each entry holds:
 
 realm's API keys and stored grants are whatever the log says. Signed
 checkpoints of the whole state let a server start from the latest checkpoint
-rather than the first entry. The log is kept in full, and admins read it on
-the Access page. `/v1/keys` works as before; only where keys are stored
-changes.
+rather than the first entry: realm writes one every 100 entries. The log is
+kept in full, and admins read it on the Access page, or with
+`GET /v1/access`, newest first, a page at a time (`?before=<seq>&limit=<n>`,
+50 entries by default, at most 200), which never shows keys' hashes.
+`/v1/keys` works as before; only where keys are stored changes.
+
+Each entry is stored at `/_realm/access/<seq>/` as its body, exactly as
+signed, and the body's signature (ECDSA over its SHA-256, ASN.1, base64); its
+hash is the SHA-256 of the body. `/_realm/access/` holds the newest entry's
+number and hash, and the newest checkpoint's number. An entry and that head
+are written in one `storage.Update`, version-checked on Postgres and etcd.
 
 **Rollbacks.** Changing or deleting an entry breaks the chain. Restoring an
 older copy of the log (to bring back a revoked key, say) is caught by every
@@ -677,17 +690,23 @@ replica keeps that newer state, refuses access changes, and raises the alarm
 described below. After restoring a backup on purpose, restart every replica.
 
 realm logs the newest entry's number and hash at startup and on each change,
-and returns them with the log, so monitoring can compare. A rollback while
+and returns them with the log (`newest`), so monitoring can compare. A rollback while
 every replica is down goes unnoticed until phase 2.
 
 **When an entry fails its signature or breaks the chain,** realm:
 
 - uses keys and grants as of the last good entry, and ignores the rest
-- logs an error, counts the failure in a metric, and shows admins a banner
-- refuses access changes until an admin repairs the log
+  (marked `ignored` in `GET /v1/access`)
+- logs an error, counts the failure in the OpenTelemetry counter
+  `realm.access.log.failures`, by `reason` (`signature`, `chain`, or
+  `rollback`), returns it as `problem` with the log, and shows admins a
+  banner
+- refuses access changes, with `409`, until an admin repairs the log
 
 A repair (`POST /v1/access/repair`) writes a signed checkpoint of the good
-state and records what it discarded.
+state and records what it discarded (`discarded`). Every replica moves past
+the failure once it reads that checkpoint. A log that passes its checks has
+nothing to repair, and neither does a rollback: both answer `409`.
 
 realm does not refuse to start; otherwise anyone who can write the storage
 could stop realm by changing one byte. Administrators in the config and the
@@ -710,7 +729,10 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256
 ```
 
 realm checks signatures itself, with the public key, so no request waits on
-signing; it signs only when access changes. P-256 is the one algorithm every
+signing; it signs only when access changes. It signs through Go's
+`crypto.Signer` (public key, sign), which a KMS key also offers. Entries,
+and the config it records, name a key by its fingerprint: the first 16 hex
+digits of the SHA-256 of its public key (PKIX DER). P-256 is the one algorithm every
 KMS supports, hardware keys included, so phase 2's KMS keys are checked the
 same way.
 
@@ -720,9 +742,10 @@ same way.
   no key.
 - **With one,** realm ignores unsigned entries, and entries whose signature
   fails.
-- **Rotating it:** set the new key, and list the old key's public key under
-  `previousSigningKeys`. realm checks the log with both, and writes a
-  checkpoint signed with the new key; then remove the old public key.
+- **Rotating it:** set the new key, and list the old key's public key (PEM,
+  from `openssl pkey -pubout`) under `previousSigningKeys`. realm checks the
+  log with both, and at startup writes a checkpoint signed with the new key;
+  then remove the old public key.
   Entries name the key that signed them. If the old key leaked, entries
   forged with it are in the log already, so review the log when rotating.
 
@@ -760,17 +783,21 @@ It never shows key hashes.
 
 ### Upgrading
 
-- **API keys move into the log** on upgrade.
+- **API keys move into the log** on upgrade: the first server of this
+  version to start writes them as the log's first entry, an unsigned
+  checkpoint (`imported`). After that, realm never reads `/_realm/keys/`.
 - **Adding a signing key to an install with keys.** Its existing keys are
   unsigned, so realm would refuse them all. Start once with
   `"adoptUnsigned": true`: realm writes a signed checkpoint adopting the
-  current keys, listing each one, so SDKs keep working. Once a signed
+  current keys, listing each one, so SDKs keep working. Until then, realm
+  serves none of them, and its startup log, and `problem` in
+  `GET /v1/access`, name `adoptUnsigned`. Once a signed
   checkpoint exists, realm refuses to start while the flag is set, so it
   can't be left on. Left on, someone who deleted the signed entries could
   get keys they had planted adopted at the next restart.
 - **Older replicas** read today's keys document, not the log. For one
-  release, realm keeps that document current on every key change (it never
-  reads it), so an older replica sees new keys and revocations during a
+  release, realm keeps that document current on every key change (it
+  never reads it after the upgrade), so an older replica sees new keys and revocations during a
   rolling upgrade or a rollback. The release after removes it.
   - Keys created or revoked on an older replica never reach newer ones, so
     manage keys only once every replica runs the new version.
@@ -798,7 +825,7 @@ Later, and not planned yet:
 
 ## Not yet built
 
-- Stored grants and the access log: see
+- Stored grants and the Access page: see
   [Groups, stored grants, and the access log](#groups-stored-grants-and-the-access-log).
 - `realm login` for people using the CLI (OIDC device flow); the CLI uses keys.
 - Administrators of a path, who would manage the keys scoped beneath it.

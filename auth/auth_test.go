@@ -566,19 +566,21 @@ func TestKeyStore(t *testing.T) {
 		t.Fatalf("List = %+v, %v", list, err)
 	}
 
-	if err := keys.Revoke(ctx, key.ID); err != nil {
+	if err := keys.Revoke(ctx, key.ID, "owner@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := keys.Verify(ctx, token); !errors.Is(err, ErrInvalidKey) {
 		t.Errorf("revoked key still verifies: %v", err)
 	}
 	// the other process notices once its cache expires
-	other.snap.Store(&keySnapshot{keys: other.snap.Load().keys, loadedAt: time.Now().Add(-keyCacheTTL - time.Second)})
+	stale := *other.log.view.Load()
+	stale.loadedAt = time.Now().Add(-keyCacheTTL - time.Second)
+	other.log.view.Store(&stale)
 	if _, err := other.Verify(ctx, token); !errors.Is(err, ErrInvalidKey) {
 		t.Errorf("revoked key still verifies in another process: %v", err)
 	}
 	var nf *storage.NotFoundError
-	if err := keys.Revoke(ctx, key.ID); !errors.As(err, &nf) {
+	if err := keys.Revoke(ctx, key.ID, "owner@example.com"); !errors.As(err, &nf) {
 		t.Errorf("revoking twice = %v, want NotFoundError", err)
 	}
 	if key.Catalog || got.Principal().Catalog {
@@ -604,7 +606,7 @@ func TestKeyCatalogCapability(t *testing.T) {
 		if !key.Catalog {
 			t.Errorf("%s key = %+v, want the catalog capability", access, key)
 		}
-		got, err := NewKeyStore(keys.strg).Verify(ctx, token)
+		got, err := NewKeyStore(keys.log.strg).Verify(ctx, token)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -669,15 +671,6 @@ func TestDelegateKeys(t *testing.T) {
 		t.Errorf("List = %s, want one key with \"delegate\":true and no \"delegate\":false", b)
 	}
 
-	// a key stored before delegate keys existed is not one
-	stored := `{"0123456789abcdef":{"id":"0123456789abcdef","name":"old","access":"write","path":"/","hash":"` + hashSecret("s") + `"}}`
-	if err := strg.Put(ctx, storage.StorageEntry{Key: keysKey, Value: []byte(stored)}); err != nil {
-		t.Fatal(err)
-	}
-	old, err := NewKeyStore(strg).Verify(ctx, TokenPrefix+"0123456789abcdef_s")
-	if err != nil || old.Delegate {
-		t.Errorf("Verify(stored key without delegate) = %+v, %v, want an ordinary key", old, err)
-	}
 }
 
 func TestCanNameUser(t *testing.T) {
@@ -750,7 +743,7 @@ func realmServer(t *testing.T, configure func(*Config)) (*Authenticator, *httpte
 
 	cfg := Config{ExternalURL: srv.URL, SessionSecret: testSecret}
 	configure(&cfg)
-	a, err := New(cfg, newStorage(t))
+	a, err := New(context.Background(), cfg, newStorage(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1419,7 +1412,7 @@ func TestSessionsFollowProviderConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			a, err := New(Config{ExternalURL: srv.URL, SessionSecret: testSecret, Access: access, Providers: tt.providers}, newStorage(t))
+			a, err := New(context.Background(), Config{ExternalURL: srv.URL, SessionSecret: testSecret, Access: access, Providers: tt.providers}, newStorage(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1648,7 +1641,7 @@ func TestSessionsBeforeGroups(t *testing.T) {
 // cookies are ignored rather than opened.
 func TestAdminKeyOnly(t *testing.T) {
 	const adminKey = "admin-0123456789abcdef0123456789abcdef"
-	a, err := New(Config{AdminKey: adminKey}, newStorage(t))
+	a, err := New(context.Background(), Config{AdminKey: adminKey}, newStorage(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1695,7 +1688,7 @@ func TestAdminKeyOnly(t *testing.T) {
 // them, and that an unprefixed cookie is ignored.
 func TestHostPrefixedCookies(t *testing.T) {
 	issuer := authtest.NewIssuer(t, "owner@example.com")
-	a, err := New(Config{
+	a, err := New(context.Background(), Config{
 		ExternalURL:   "https://realm.example",
 		SessionSecret: testSecret,
 		Access:        AccessConfig{Admins: Grants{{Emails: []string{"owner@example.com"}}}},

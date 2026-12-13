@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/steviebps/realm/pkg/storage"
@@ -21,8 +19,10 @@ import (
 // with secret scanners.
 const TokenPrefix = "realm_"
 
-// keysKey is where API keys are stored, beneath realm's reserved metadata
-// prefix. Only hashes of the secrets are kept.
+// keysKey is where API keys were stored before the access log. realm reads
+// it once, to move its keys into the log (see openAccessLog), and for one
+// release keeps it current on every change, for older servers sharing the
+// storage. Only hashes of the secrets are kept.
 const keysKey = storage.ReservedPrefix + "keys/"
 
 // keyCacheTTL bounds how long a key revoked through another server sharing
@@ -65,24 +65,16 @@ func (k *Key) Principal() *Principal {
 	return &Principal{Kind: KindKey, ID: k.ID, Name: k.Name, Access: k.Access, Path: k.Path, Catalog: k.Catalog, Delegate: k.Delegate}
 }
 
-// KeyStore creates, lists, revokes, and verifies API keys kept in storage.
+// KeyStore creates, lists, revokes, and verifies API keys, which the access
+// log keeps (see AccessLog).
 type KeyStore struct {
-	strg storage.Storage
-
-	// refreshMu lets one request at a time reload the snapshot.
-	refreshMu sync.Mutex
-	// snap is the immutable set of keys that Verify reads without locking.
-	snap atomic.Pointer[keySnapshot]
+	log *AccessLog
 }
 
-type keySnapshot struct {
-	keys     map[string]Key
-	loadedAt time.Time
-}
-
-// NewKeyStore returns a KeyStore over raw (non-inheriting) storage.
+// NewKeyStore returns a KeyStore over raw (non-inheriting) storage whose
+// access log is unsigned, and so unchecked. Servers open theirs with New.
 func NewKeyStore(strg storage.Storage) *KeyStore {
-	return &KeyStore{strg: strg}
+	return &KeyStore{log: newAccessLog(strg, nil, nil)}
 }
 
 // NewKeyRequest describes a key to create.
@@ -119,9 +111,9 @@ func (r *NewKeyRequest) validate() error {
 	return nil
 }
 
-// Create stores a new key and returns it with its token, which is not
-// recoverable afterwards. An invalid request returns an error wrapping
-// ErrInvalidKeyRequest.
+// Create stores a new key, made by createdBy, and returns it with its
+// token, which is not recoverable afterwards. An invalid request returns
+// an error wrapping ErrInvalidKeyRequest.
 func (s *KeyStore) Create(ctx context.Context, req NewKeyRequest, createdBy string) (Key, string, error) {
 	if err := req.validate(); err != nil {
 		return Key{}, "", fmt.Errorf("%w: %w", ErrInvalidKeyRequest, err)
@@ -145,9 +137,8 @@ func (s *KeyStore) Create(ctx context.Context, req NewKeyRequest, createdBy stri
 		Delegate:  req.Delegate,
 		Hash:      hashSecret(secret),
 	}
-	err = s.update(ctx, func(keys map[string]Key) error {
-		keys[id] = key
-		return nil
+	_, err = s.log.change(ctx, createdBy, func(*AccessState) ([]*Entry, error) {
+		return []*Entry{{Kind: EntryKeyCreated, Key: &key}}, nil
 	})
 	if err != nil {
 		return Key{}, "", err
@@ -158,10 +149,10 @@ func (s *KeyStore) Create(ctx context.Context, req NewKeyRequest, createdBy stri
 
 // List returns every key, oldest first, without secret hashes.
 func (s *KeyStore) List(ctx context.Context) ([]Key, error) {
-	keys, err := s.load(ctx)
-	if err != nil {
-		return nil, err
+	if err := s.log.refresh(ctx); err != nil {
+		return nil, fmt.Errorf("could not read API keys: %w", err)
 	}
+	keys := s.log.view.Load().state.Keys
 	list := make([]Key, 0, len(keys))
 	for _, k := range keys {
 		k.Hash = ""
@@ -176,15 +167,17 @@ func (s *KeyStore) List(ctx context.Context) ([]Key, error) {
 	return list, nil
 }
 
-// Revoke deletes the key with the given ID.
-func (s *KeyStore) Revoke(ctx context.Context, id string) error {
-	return s.update(ctx, func(keys map[string]Key) error {
-		if _, ok := keys[id]; !ok {
-			return &storage.NotFoundError{Key: "key " + id}
+// Revoke revokes the key with the given ID, as revokedBy.
+func (s *KeyStore) Revoke(ctx context.Context, id, revokedBy string) error {
+	_, err := s.log.change(ctx, revokedBy, func(st *AccessState) ([]*Entry, error) {
+		key, ok := st.Keys[id]
+		if !ok {
+			return nil, &storage.NotFoundError{Key: "key " + id}
 		}
-		delete(keys, id)
-		return nil
+		key.Hash = ""
+		return []*Entry{{Kind: EntryKeyRevoked, Key: &key}}, nil
 	})
+	return err
 }
 
 // Verify returns the key a token belongs to, or ErrInvalidKey.
@@ -194,27 +187,23 @@ func (s *KeyStore) Verify(ctx context.Context, token string) (*Key, error) {
 		return nil, ErrInvalidKey
 	}
 
-	snap := s.snap.Load()
-	var key Key
-	found := false
-	if snap != nil {
-		key, found = snap.keys[id]
-	}
-	if snap == nil || time.Since(snap.loadedAt) > keyCacheTTL || (!found && time.Since(snap.loadedAt) > keyRefreshInterval) {
-		// A known key keeps working on the stale snapshot while another
+	view := s.log.view.Load()
+	key, found := view.state.Keys[id]
+	if time.Since(view.loadedAt) > keyCacheTTL || (!found && time.Since(view.loadedAt) > keyRefreshInterval) {
+		// A known key keeps working on the stale view while another
 		// request reloads it; an unknown key waits for the reload.
-		locked := s.refreshMu.TryLock()
+		locked := s.log.mu.TryLock()
 		if !locked && !found {
-			s.refreshMu.Lock()
+			s.log.mu.Lock()
 			locked = true
 		}
 		if locked {
 			fresh, err := s.reload(ctx)
-			s.refreshMu.Unlock()
+			s.log.mu.Unlock()
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("could not read API keys: %w", err)
 			}
-			key, found = fresh.keys[id]
+			key, found = fresh.state.Keys[id]
 		}
 	}
 	if !found || subtle.ConstantTimeCompare([]byte(key.Hash), []byte(hashSecret(secret))) != 1 {
@@ -223,43 +212,16 @@ func (s *KeyStore) Verify(ctx context.Context, token string) (*Key, error) {
 	return &key, nil
 }
 
-// reload replaces the snapshot from storage, unless another request just did.
-// Callers must hold s.refreshMu.
-func (s *KeyStore) reload(ctx context.Context) (*keySnapshot, error) {
-	if snap := s.snap.Load(); snap != nil && time.Since(snap.loadedAt) < keyRefreshInterval {
-		return snap, nil
+// reload refreshes the access log, unless another request just did.
+// Callers must hold s.log.mu.
+func (s *KeyStore) reload(ctx context.Context) (*accessView, error) {
+	if view := s.log.view.Load(); time.Since(view.loadedAt) < keyRefreshInterval {
+		return view, nil
 	}
-	keys, err := s.load(ctx)
-	if err != nil {
+	if err := s.log.refreshLocked(ctx); err != nil {
 		return nil, err
 	}
-	snap := &keySnapshot{keys: keys, loadedAt: time.Now()}
-	s.snap.Store(snap)
-	return snap, nil
-}
-
-// update atomically applies fn to the stored keys and persists the result.
-func (s *KeyStore) update(ctx context.Context, fn func(map[string]Key) error) error {
-	keys, err := storage.UpdateJSON(ctx, s.strg, keysKey, func(keys *map[string]Key) error {
-		if *keys == nil {
-			*keys = map[string]Key{}
-		}
-		return fn(*keys)
-	})
-	if err != nil {
-		return err
-	}
-	s.snap.Store(&keySnapshot{keys: keys, loadedAt: time.Now()})
-	return nil
-}
-
-// load reads the stored keys.
-func (s *KeyStore) load(ctx context.Context) (map[string]Key, error) {
-	keys := map[string]Key{}
-	if _, err := storage.ReadJSON(ctx, s.strg, keysKey, &keys); err != nil {
-		return nil, fmt.Errorf("could not read API keys: %w", err)
-	}
-	return keys, nil
+	return s.log.view.Load(), nil
 }
 
 func hashSecret(secret string) string {

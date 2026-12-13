@@ -62,7 +62,7 @@ func bodyError(err error) error {
 // with err: the status err carries (withStatus), else the status of the
 // first of these it is: a refusal of the principal (403), a write's failed
 // precondition (412), a request that cannot be served as made (400), a
-// change made under it (409), a missing chamber or record (404), a value
+// change made under it, or an access change the access log refuses (409), a missing chamber or record (404), a value
 // too large to store or read (413). Anything else, a chamber that cannot be
 // parsed included, is a server error (500). It is 200 when err is nil.
 func errorStatus(err error) int {
@@ -86,7 +86,7 @@ func errorStatus(err error) int {
 		errors.Is(err, storage.ErrInvalidPath), errors.Is(err, auth.ErrInvalidKeyRequest),
 		errors.Is(err, auth.ErrInvalidNamedUser):
 		return http.StatusBadRequest
-	case errors.Is(err, storage.ErrConflict):
+	case errors.Is(err, storage.ErrConflict), errors.Is(err, auth.ErrAccessChangesRefused), errors.Is(err, auth.ErrNothingToRepair):
 		return http.StatusConflict
 	case errors.As(err, &nf), errors.Is(err, os.ErrNotExist):
 		return http.StatusNotFound

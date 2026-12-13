@@ -1092,6 +1092,28 @@ To turn authentication on, add an `auth` block to the server settings with
 sign-in, an admin key, or both. Without sign-in, nobody can use the web UI and
 only API keys work, which suits a container that only serves SDKs.
 
+Set a `signingKey` as well. realm records every access change (a key created
+or revoked, a config loaded) in a signed access log, and its API keys are
+what that log says. With a signing key, someone who can write realm's
+storage but doesn't hold the key cannot add an API key. Make one, and give
+it to every server as an environment variable, like the other secrets:
+
+```bash
+export REALM_SIGNING_KEY=$(openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256)
+```
+
+```json
+"auth": {
+  "adminKey": "${REALM_ADMIN_KEY}",
+  "signingKey": "${REALM_SIGNING_KEY}"
+}
+```
+
+Admins read the log with `GET /v1/access`. To add a signing key to a server
+that already has API keys, or to rotate it, refer to
+[The signing key](docs/design/auth.md#the-signing-key) and
+[Upgrading](docs/design/auth.md#upgrading).
+
 | Role | Can |
 |---|---|
 | `viewer` | Read chambers and their history. |
