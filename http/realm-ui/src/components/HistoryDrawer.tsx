@@ -2,6 +2,7 @@ import { Button, Drawer, DrawerHeader, DrawerItems, Spinner } from 'flowbite-rea
 import { HiClock } from 'react-icons/hi';
 import { useQuery } from '@tanstack/react-query';
 import { getHistory } from '../api';
+import { useDrawerFocus } from './useDrawerFocus';
 
 type Props = {
   path: string;
@@ -22,6 +23,7 @@ const operationLabel = { put: 'saved', patch: 'patched', delete: 'deleted' } as 
 const unverifiedNote = 'named by the key, not verified by realm';
 
 export const HistoryDrawer = ({ path, open, onClose, onRestore, error: restoreError }: Props) => {
+  const drawerRef = useDrawerFocus(open);
   const { data, isLoading, error } = useQuery({
     queryKey: ['history', path],
     queryFn: () => getHistory(path),
@@ -31,6 +33,7 @@ export const HistoryDrawer = ({ path, open, onClose, onRestore, error: restoreEr
   return (
     // Closed, Flowbite's drawer is only moved off-screen: inert keeps the keyboard and screen readers out of it.
     <Drawer
+      ref={drawerRef}
       open={open}
       onClose={onClose}
       position="right"
