@@ -346,7 +346,8 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 - The S3 integration test runs only when `REALM_S3_TEST_ENDPOINT` and
   `REALM_S3_TEST_BUCKET` are set (see `pkg/storage/s3_test.go`); the GCS one
   only when `REALM_GCS_TEST_BUCKET` is set (with `STORAGE_EMULATOR_HOST` for
-  an emulator; see `pkg/storage/gcs_test.go`). Those variables also add `s3`
+  an emulator; see `pkg/storage/gcs_test.go`). CI's `s3` and `gcs` jobs set
+  them. Those variables also add `s3`
   and `gcs` to `backends` (`pkg/storage/backends_test.go`), each test under a
   fresh key prefix that it clears afterwards; `testBucketStorage`
   (`pkg/storage/bucket_test.go`) adds what is particular to buckets.
