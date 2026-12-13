@@ -125,11 +125,16 @@ jobs:
         run: aws s3api create-bucket --bucket "$REALM_S3_TEST_BUCKET" --endpoint-url "$REALM_S3_TEST_ENDPOINT"
       - name: Test against S3 (race)
         run: go test -race -count=1 ./pkg/storage/...
+      - name: Emulator log
+        if: failure()
+        run: docker logs "${{ job.services.s3.id }}"
 
   # The gcs backend against fake-gcs-server, in memory and over plain HTTP,
   # which the client uses when STORAGE_EMULATOR_HOST names no scheme. Its
   # settings come from the environment, as a service's must, and the bucket
-  # is created before the tests run.
+  # is created before the tests run. The client reads objects path-style
+  # from STORAGE_EMULATOR_HOST, which the server serves only as its public
+  # host: on any other host it takes the host for the bucket.
   gcs:
     runs-on: ubuntu-latest
     services:
@@ -139,7 +144,7 @@ jobs:
           FAKE_GCS_SCHEME: http
           FAKE_GCS_PORT: "4443"
           FAKE_GCS_BACKEND: memory
-          FAKE_GCS_EXTERNAL_URL: http://127.0.0.1:4443
+          FAKE_GCS_PUBLIC_HOST: 127.0.0.1:4443
         ports:
           - 4443:4443
         options: >-
@@ -162,6 +167,9 @@ jobs:
           "http://$STORAGE_EMULATOR_HOST/storage/v1/b?project=realm"
       - name: Test against GCS (race)
         run: go test -race -count=1 ./pkg/storage/...
+      - name: Emulator log
+        if: failure()
+        run: docker logs "${{ job.services.gcs.id }}"
 
   lint:
     runs-on: ubuntu-latest
