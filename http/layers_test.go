@@ -286,13 +286,7 @@ func TestLayersRespectKeyScope(t *testing.T) {
 
 	mint := func(access, path string) string {
 		t.Helper()
-		body := fmt.Sprintf(`{"name":"k","access":%q,"path":%q}`, access, path)
-		status, out := call(t, admin, http.MethodPost, srv.URL+"/v1/keys", body, "")
-		var created createdKey
-		if status != http.StatusCreated || json.Unmarshal(out.Data, &created) != nil {
-			t.Fatalf("create key %s: %d %v", body, status, out.Errors)
-		}
-		return created.Token
+		return srv.mintKey(t, admin, fmt.Sprintf(`{"name":"k","access":%q,"path":%q}`, access, path)).Token
 	}
 	rootRead := mint("read", "/")
 	prodRead := mint("read", "/prod/")

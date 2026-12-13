@@ -75,6 +75,13 @@ func (a Access) atLeast(min Access) bool {
 	return a.valid() && accessRank[a] >= accessRank[min]
 }
 
+// labelsCatalog reports whether keys with access a may have the catalog
+// capability (see Key.Catalog): read and write keys, which are secret, but
+// not evaluate keys, which are public.
+func (a Access) labelsCatalog() bool {
+	return a.atLeast(AccessRead)
+}
+
 // Kind identifies how a principal authenticated.
 type Kind string
 
@@ -165,7 +172,7 @@ func (p *Principal) CanReadCatalog() bool {
 // they never may.
 func (p *Principal) CanLabelCatalog() bool {
 	if p != nil && p.Kind == KindKey {
-		return p.Catalog && p.Access.atLeast(AccessRead)
+		return p.Catalog && p.Access.labelsCatalog()
 	}
 	return p.IsAdmin()
 }

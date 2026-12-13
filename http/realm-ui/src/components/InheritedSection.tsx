@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Alert, Badge, Button } from 'flowbite-react';
 import { HiLockClosed } from 'react-icons/hi';
-import { ForbiddenError } from '../api';
 import { Catalog, Flag } from '../models/response';
 import { Provenance, Served, StackEntry } from '../utils/provenance';
 import { plural } from '../utils/strings';
@@ -245,21 +244,13 @@ export const InheritedSection = ({ here, prov, loadError, onRetry, catalog, onOv
         )}
       </div>
 
-      {loadError instanceof ForbiddenError ? (
-        // retrying would not help
-        <p className="text-sm text-gray-600 dark:text-gray-400">
-          The flags this chamber inherits aren&rsquo;t shown, because the server won&rsquo;t show you where they come
-          from.
-        </p>
-      ) : (
-        loadError && (
-          <Alert color="warning">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span>Couldn&rsquo;t load the parent chambers: {loadError.message}</span>
-              <RetryButton onRetry={onRetry} />
-            </div>
-          </Alert>
-        )
+      {loadError && (
+        <Alert color="warning">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>Couldn&rsquo;t load the parent chambers: {loadError.message}</span>
+            <RetryButton onRetry={onRetry} />
+          </div>
+        </Alert>
       )}
 
       {inheriting && (

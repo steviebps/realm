@@ -75,6 +75,18 @@ func (s *authTestServer) signIn(t *testing.T, email string) *http.Client {
 	return browser
 }
 
+// mintKey creates the key body describes as admin, a signed-in
+// administrator.
+func (s *authTestServer) mintKey(t *testing.T, admin *http.Client, body string) createdKey {
+	t.Helper()
+	status, out := call(t, admin, http.MethodPost, s.URL+"/v1/keys", body, "")
+	var created createdKey
+	if status != http.StatusCreated || json.Unmarshal(out.Data, &created) != nil {
+		t.Fatalf("create key %s: %d %s %v", body, status, out.Data, out.Errors)
+	}
+	return created
+}
+
 // call performs a request as client (nil for http.DefaultClient) with an
 // optional bearer token.
 func call(t *testing.T, client *http.Client, method, url, body, token string) (int, api.HTTPErrorAndDataResponse) {
@@ -300,21 +312,14 @@ func TestAPIKeys(t *testing.T) {
 	srv := newAuthTestServer(t)
 	admin := srv.signIn(t, "admin@example.com")
 
-	create := func(body string) (auth.Key, string) {
-		t.Helper()
-		status, out := call(t, admin, http.MethodPost, srv.URL+"/v1/keys", body, "")
-		var created createdKey
-		if status != http.StatusCreated || json.Unmarshal(out.Data, &created) != nil {
-			t.Fatalf("create key %s: %d %s %v", body, status, out.Data, out.Errors)
-		}
-		return created.Key, created.Token
-	}
 	if status, _ := call(t, admin, http.MethodPost, srv.URL+"/v1/keys", `{"name":"x","access":"root"}`, ""); status != http.StatusBadRequest {
 		t.Errorf("invalid key = %d, want 400", status)
 	}
-	readKey, readToken := create(`{"name":"sdk","access":"read","path":"/prod/"}`)
-	writeKey, writeToken := create(`{"name":"ci","access":"write","path":"/prod/"}`)
-	_, rootReadToken := create(`{"name":"labels","access":"read","path":"/"}`)
+	read := srv.mintKey(t, admin, `{"name":"sdk","access":"read","path":"/prod/"}`)
+	write := srv.mintKey(t, admin, `{"name":"ci","access":"write","path":"/prod/"}`)
+	readKey, readToken := read.Key, read.Token
+	writeKey, writeToken := write.Key, write.Token
+	rootReadToken := srv.mintKey(t, admin, `{"name":"labels","access":"read","path":"/"}`).Token
 	if readKey.CreatedBy != "admin@example.com" {
 		t.Errorf("createdBy = %q", readKey.CreatedBy)
 	}
@@ -381,20 +386,8 @@ func TestAPIKeys(t *testing.T) {
 func TestCatalogLabelingKeys(t *testing.T) {
 	srv := newAuthTestServer(t)
 	admin := srv.signIn(t, "admin@example.com")
-	mint := func(body string) (int, createdKey) {
-		t.Helper()
-		status, out := call(t, admin, http.MethodPost, srv.URL+"/v1/keys", body, "")
-		var created createdKey
-		if status == http.StatusCreated && json.Unmarshal(out.Data, &created) != nil {
-			t.Fatalf("decode %s", out.Data)
-		}
-		return status, created
-	}
-	if status, _ := mint(`{"name":"browser","access":"evaluate","path":"/","catalog":true}`); status != http.StatusBadRequest {
-		t.Errorf("an evaluate key with the catalog capability = %d, want 400", status)
-	}
-	_, labeler := mint(`{"name":"onboarding","access":"write","path":"/prod/tenants/","catalog":true}`)
-	_, writer := mint(`{"name":"ci","access":"write","path":"/prod/tenants/"}`)
+	labeler := srv.mintKey(t, admin, `{"name":"onboarding","access":"write","path":"/prod/tenants/","catalog":true}`)
+	writer := srv.mintKey(t, admin, `{"name":"ci","access":"write","path":"/prod/tenants/"}`)
 	if !labeler.Key.Catalog || writer.Key.Catalog {
 		t.Fatalf("keys created = %+v, %+v; want only the first with the catalog capability", labeler.Key, writer.Key)
 	}

@@ -88,7 +88,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
               name: name.trim(),
               access,
               path: scope,
-              ...(mayLabel && labelsCatalog && { catalog: true }),
+              catalog: mayLabel && labelsCatalog,
             });
           }}
         >

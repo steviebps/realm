@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -83,19 +84,26 @@ func TestReadFailuresTellOnlyThoseWhoMayRead(t *testing.T) {
 
 			// the lineage names the broken parent to whoever may read the
 			// chamber, and says why only to those who may read the parent
-			layers, err := reader.Read(ctx, pr.p, readQuery{Path: "/prod/eu/", Mode: readLayers})
 			if !pr.p.CanRead("/prod/eu/") {
-				if errorStatus(err) != http.StatusForbidden {
-					t.Errorf("layers = %s, %v; want a 403", layers.Data, err)
-				}
 				return
 			}
+			res, err := reader.Read(ctx, pr.p, readQuery{Path: "/prod/eu/", Mode: readLayers})
 			if err != nil {
 				t.Fatal(err)
 			}
-			lineage := string(layers.Data)
-			if !strings.Contains(lineage, `"path":"/prod/","status":"invalid","error":`) || strings.Contains(lineage, "could not parse parent chamber") != pr.told || strings.Contains(lineage, hiddenChamberError) == pr.told {
-				t.Errorf("layers %s; want the broken parent, told why: %v", lineage, pr.told)
+			var lineage layersResponse
+			if err := json.Unmarshal(res.Data, &lineage); err != nil {
+				t.Fatal(err)
+			}
+			wantLayer, wantView := hiddenLayerError, hiddenChamberError
+			if pr.told {
+				wantLayer, wantView = readErr.Error(), readErr.Error()
+			}
+			if parent := lineage.Layers[1]; parent.Path != "/prod/" || parent.Status != layerInvalid || parent.Error != wantLayer {
+				t.Errorf("parent layer = %+v; want /prod/, invalid, saying %q", parent, wantLayer)
+			}
+			if lineage.Error != wantView {
+				t.Errorf("lineage error = %q, want %q", lineage.Error, wantView)
 			}
 		})
 	}

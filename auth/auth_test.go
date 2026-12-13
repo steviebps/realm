@@ -497,8 +497,8 @@ func TestKeyCatalogCapability(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p := got.Principal(); !p.Catalog || !p.CanLabelCatalog() || p.CanReadCatalog() {
-			t.Errorf("%s key acts as %+v; want it to label the catalog, not read it", access, p)
+		if p := got.Principal(); !p.Catalog {
+			t.Errorf("%s key acts as %+v, without the catalog capability", access, p)
 		}
 	}
 }

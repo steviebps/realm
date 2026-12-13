@@ -99,7 +99,7 @@ func (r *NewKeyRequest) validate() error {
 	if !r.Access.valid() {
 		return fmt.Errorf("access must be %q, %q, or %q", AccessEvaluate, AccessRead, AccessWrite)
 	}
-	if r.Catalog && !r.Access.atLeast(AccessRead) {
+	if r.Catalog && !r.Access.labelsCatalog() {
 		return fmt.Errorf("%s keys are public, so they cannot label the catalog: give a %q or %q key the catalog capability", r.Access, AccessRead, AccessWrite)
 	}
 	var err error
