@@ -5,27 +5,26 @@ import { getAccessLog, repairAccessLog } from '../api';
 import type { AccessLogEntry, AccessLogProblem, AccessSettings } from '../models/response';
 import { useSession } from '../session';
 import { describeEntry, describeGrant, describeProvider } from '../utils/accessLog';
+import { KeyBadges } from './KeyBadges';
 
 /** The Access page: the access log, for administrators of a server with sign-in. */
 export const AccessPage = () => {
   const me = useSession();
+  const notice = !me.authEnabled
+    ? 'This server has no sign-in, so it keeps no access log.'
+    : !me.isAdmin
+      ? 'Only administrators can see the access log.'
+      : null;
   return (
     <div className="flex flex-col gap-4">
       <h1 className="text-2xl font-medium tracking-tight sm:text-3xl">Access</h1>
-      {!me.authEnabled ? (
-        <p className="text-gray-600 dark:text-gray-400">This server has no sign-in, so it keeps no access log.</p>
-      ) : !me.isAdmin ? (
-        <p className="text-gray-600 dark:text-gray-400">Only administrators can see the access log.</p>
-      ) : (
-        <AccessLog />
-      )}
+      {notice ? <p className="text-gray-600 dark:text-gray-400">{notice}</p> : <AccessLog />}
     </div>
   );
 };
 
 /** The access log, newest first, a page at a time, with why it failed its checks and a way to repair it. */
 const AccessLog = () => {
-  const queryClient = useQueryClient();
   const log = useInfiniteQuery({
     queryKey: ['access'],
     queryFn: ({ pageParam }) => getAccessLog(pageParam),
@@ -34,16 +33,6 @@ const AccessLog = () => {
     getNextPageParam: (last) => {
       const oldest = last.entries.length > 0 ? last.entries[last.entries.length - 1].seq : 0;
       return oldest > 1 ? oldest : undefined;
-    },
-  });
-  const [confirming, setConfirming] = useState(false);
-  const repair = useMutation({
-    mutationFn: repairAccessLog,
-    onSuccess: () => {
-      setConfirming(false);
-      void queryClient.invalidateQueries({ queryKey: ['access'] });
-      // the banner reads the problem from who is signed in
-      void queryClient.invalidateQueries({ queryKey: ['me'] });
     },
   });
 
@@ -69,20 +58,7 @@ const AccessLog = () => {
           <code>auth.signingKey</code> in its config.
         </p>
       )}
-      {first.problem && <ProblemAlert problem={first.problem} onRepair={() => setConfirming(true)} />}
-      {first.problem && first.problem.reason !== 'rollback' && (
-        <ConfirmRepair
-          show={confirming}
-          problem={first.problem}
-          repairing={repair.isPending}
-          error={repair.error?.message}
-          onCancel={() => {
-            setConfirming(false);
-            repair.reset();
-          }}
-          onConfirm={() => repair.mutate()}
-        />
-      )}
+      {first.problem && <ProblemAlert problem={first.problem} />}
       {first.newest.seq > 0 && (
         <p className="text-xs text-gray-500 dark:text-gray-400">
           Newest entry this server applied: #{first.newest.seq}, hash{' '}
@@ -123,7 +99,7 @@ const AccessLog = () => {
 };
 
 /** Why the log failed its checks, what that means until it is fixed, and (unless it is a rollback) the repair. */
-const ProblemAlert = ({ problem, onRepair }: { problem: AccessLogProblem; onRepair: () => void }) => (
+const ProblemAlert = ({ problem }: { problem: AccessLogProblem }) => (
   <Alert color="failure">
     <div className="flex flex-col gap-2">
       <p className="font-medium">The access log failed its checks</p>
@@ -139,110 +115,116 @@ const ProblemAlert = ({ problem, onRepair }: { problem: AccessLogProblem; onRepa
             Until an admin repairs it, this server ignores entry {problem.seq} and every entry after it, and refuses
             changes to API keys.
           </p>
-          <div>
-            <Button size="xs" color="failure" onClick={onRepair}>
-              Repair…
-            </Button>
-          </div>
+          <RepairButton problem={problem} />
         </>
       )}
     </div>
   </Alert>
 );
 
-type ConfirmRepairProps = {
-  show: boolean;
-  problem: AccessLogProblem;
-  repairing: boolean;
-  error?: string;
-  onCancel: () => void;
-  onConfirm: () => void;
+/** Repairs the log, once the admin confirms what a repair discards. */
+const RepairButton = ({ problem }: { problem: AccessLogProblem }) => {
+  const queryClient = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const repair = useMutation({
+    mutationFn: repairAccessLog,
+    onSuccess: () => {
+      setConfirming(false);
+      void queryClient.invalidateQueries({ queryKey: ['access'] });
+      // the banner reads the problem from who is signed in
+      void queryClient.invalidateQueries({ queryKey: ['me'] });
+    },
+  });
+  const cancel = () => {
+    setConfirming(false);
+    repair.reset();
+  };
+  return (
+    <div>
+      <Button size="xs" color="failure" onClick={() => setConfirming(true)}>
+        Repair…
+      </Button>
+      <Modal show={confirming} size="lg" onClose={repair.isPending ? () => undefined : cancel}>
+        <ModalHeader>Repair the access log?</ModalHeader>
+        <ModalBody>
+          <div className="flex flex-col gap-3 text-sm">
+            <p>
+              Repairing writes a signed checkpoint of what the entries before entry {problem.seq} say, and discards
+              entry {problem.seq} and every entry after it, which this server already ignores: keys they created stay
+              unusable, and keys they revoked can be used again. Revoke those again after the repair.
+            </p>
+            {problem.reason === 'signature' && (
+              <p>
+                If they are unsigned because they were written before the signing key was set, adopt them instead: start
+                one server once with <code>auth.adoptUnsigned</code>, which keeps what they say.
+              </p>
+            )}
+            {repair.error && <Alert color="failure">{repair.error.message}</Alert>}
+          </div>
+        </ModalBody>
+        <ModalFooter>
+          <Button color="failure" disabled={repair.isPending} onClick={() => repair.mutate()}>
+            {repair.isPending && <Spinner size="sm" className="mr-2" />}
+            Repair
+          </Button>
+          <Button color="light" disabled={repair.isPending} onClick={cancel}>
+            Cancel
+          </Button>
+        </ModalFooter>
+      </Modal>
+    </div>
+  );
 };
 
-/** Says what a repair discards, and asks for confirmation. */
-const ConfirmRepair = ({ show, problem, repairing, error, onCancel, onConfirm }: ConfirmRepairProps) => (
-  <Modal show={show} size="lg" onClose={repairing ? () => undefined : onCancel}>
-    <ModalHeader>Repair the access log?</ModalHeader>
-    <ModalBody>
-      <div className="flex flex-col gap-3 text-sm">
-        <p>
-          Repairing writes a signed checkpoint of what the entries before entry {problem.seq} say, and discards entry{' '}
-          {problem.seq} and every entry after it, which this server already ignores: keys they created stay unusable,
-          and keys they revoked can be used again. Revoke those again after the repair.
-        </p>
-        {problem.reason === 'signature' && (
-          <p>
-            If they are unsigned because they were written before the signing key was set, adopt them instead: start one
-            server once with <code>auth.adoptUnsigned</code>, which keeps what they say.
-          </p>
+/** One entry of the log: its number, time, actor, what it did, and its signature. */
+const EntryRow = ({ entry }: { entry: AccessLogEntry }) => (
+  <tr className={entry.ignored ? 'bg-red-50 dark:bg-red-950/30' : undefined}>
+    <td className="px-3 py-2 align-top font-mono">#{entry.seq}</td>
+    <td className="px-3 py-2 align-top whitespace-nowrap text-gray-600 dark:text-gray-400">
+      {entry.time && <time dateTime={entry.time}>{new Date(entry.time).toLocaleString()}</time>}
+    </td>
+    <td className="px-3 py-2 align-top break-words">{entry.actor}</td>
+    <td className="px-3 py-2 align-top">
+      <div className="flex flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span>{describeEntry(entry)}</span>
+          {entry.ignored && (
+            <Badge color="failure" title="This server ignores this entry: it, or one before it, failed its checks.">
+              ignored
+            </Badge>
+          )}
+        </div>
+        {entry.key && (entry.kind === 'keyCreated' || entry.kind === 'keyRevoked') && (
+          <div className="flex flex-wrap items-center gap-1 text-xs">
+            <span className="font-mono text-gray-500 dark:text-gray-400">{entry.key.id}</span>
+            {entry.kind === 'keyCreated' && <KeyBadges apiKey={entry.key} />}
+          </div>
         )}
-        {error && <Alert color="failure">{error}</Alert>}
+        {entry.config && <SettingsDetails settings={entry.config} />}
       </div>
-    </ModalBody>
-    <ModalFooter>
-      <Button color="failure" disabled={repairing} onClick={onConfirm}>
-        {repairing && <Spinner size="sm" className="mr-2" />}
-        Repair
-      </Button>
-      <Button color="light" disabled={repairing} onClick={onCancel}>
-        Cancel
-      </Button>
-    </ModalFooter>
-  </Modal>
+    </td>
+    <td className="px-3 py-2 align-top">
+      <Signature entry={entry} />
+    </td>
+  </tr>
 );
 
-/** One entry of the log: its number, time, actor, what it did, and its signature. */
-const EntryRow = ({ entry }: { entry: AccessLogEntry }) => {
-  const unread = entry.kind === 'missing' || entry.kind === 'unreadable';
+/** Whether an entry is signed, and by which key; nothing for an entry that cannot be read. */
+const Signature = ({ entry }: { entry: AccessLogEntry }) => {
+  if (entry.kind === 'missing' || entry.kind === 'unreadable') {
+    return <span className="text-gray-400">—</span>;
+  }
+  if (!entry.signedBy) {
+    return (
+      <Badge color="gray" className="w-fit">
+        unsigned
+      </Badge>
+    );
+  }
   return (
-    <tr className={entry.ignored ? 'bg-red-50 dark:bg-red-950/30' : undefined}>
-      <td className="px-3 py-2 align-top font-mono">#{entry.seq}</td>
-      <td className="px-3 py-2 align-top whitespace-nowrap text-gray-600 dark:text-gray-400">
-        {entry.time && <time dateTime={entry.time}>{new Date(entry.time).toLocaleString()}</time>}
-      </td>
-      <td className="px-3 py-2 align-top break-words">{entry.actor}</td>
-      <td className="px-3 py-2 align-top">
-        <div className="flex flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span>{describeEntry(entry)}</span>
-            {entry.ignored && (
-              <Badge color="failure" title="This server ignores this entry: it, or one before it, failed its checks.">
-                ignored
-              </Badge>
-            )}
-          </div>
-          {entry.key && (entry.kind === 'keyCreated' || entry.kind === 'keyRevoked') && (
-            <div className="flex flex-wrap items-center gap-1 text-xs">
-              <span className="font-mono text-gray-500 dark:text-gray-400">{entry.key.id}</span>
-              {entry.kind === 'keyCreated' && (
-                <>
-                  <Badge color="gray">{entry.key.access}</Badge>
-                  <Badge color="gray" className="font-mono">
-                    {entry.key.path}
-                  </Badge>
-                  {entry.key.catalog && <Badge color="gray">labels catalog</Badge>}
-                  {entry.key.delegate && <Badge color="gray">delegate</Badge>}
-                </>
-              )}
-            </div>
-          )}
-          {entry.config && <SettingsDetails settings={entry.config} />}
-        </div>
-      </td>
-      <td className="px-3 py-2 align-top">
-        {unread ? (
-          <span className="text-gray-400">—</span>
-        ) : entry.signedBy ? (
-          <Badge color="success" title={`Signed with key ${entry.signedBy}`} className="w-fit">
-            signed
-          </Badge>
-        ) : (
-          <Badge color="gray" className="w-fit">
-            unsigned
-          </Badge>
-        )}
-      </td>
-    </tr>
+    <Badge color="success" title={`Signed with key ${entry.signedBy}`} className="w-fit">
+      signed
+    </Badge>
   );
 };
 

@@ -189,39 +189,23 @@ func (s *KeyStore) Verify(ctx context.Context, token string) (*Key, error) {
 
 	view := s.log.view.Load()
 	key, found := view.state.Keys[id]
-	if time.Since(view.loadedAt) > keyCacheTTL || (!found && time.Since(view.loadedAt) > keyRefreshInterval) {
+	if !found || time.Since(view.loadedAt) >= keyCacheTTL {
 		// A known key keeps working on the stale view while another
-		// request reloads it; an unknown key waits for the reload.
-		locked := s.log.mu.TryLock()
-		if !locked && !found {
-			s.log.mu.Lock()
-			locked = true
+		// request reads it again; an unknown key waits for that read.
+		maxAge, wait := keyCacheTTL, false
+		if !found {
+			maxAge, wait = keyRefreshInterval, true
 		}
-		if locked {
-			fresh, err := s.reload(ctx)
-			s.log.mu.Unlock()
-			if err != nil {
-				return nil, fmt.Errorf("could not read API keys: %w", err)
-			}
-			key, found = fresh.state.Keys[id]
+		fresh, err := s.log.refreshIfOlder(ctx, maxAge, wait)
+		if err != nil {
+			return nil, fmt.Errorf("could not read API keys: %w", err)
 		}
+		key, found = fresh.state.Keys[id]
 	}
 	if !found || subtle.ConstantTimeCompare([]byte(key.Hash), []byte(hashSecret(secret))) != 1 {
 		return nil, ErrInvalidKey
 	}
 	return &key, nil
-}
-
-// reload refreshes the access log, unless another request just did.
-// Callers must hold s.log.mu.
-func (s *KeyStore) reload(ctx context.Context) (*accessView, error) {
-	if view := s.log.view.Load(); time.Since(view.loadedAt) < keyRefreshInterval {
-		return view, nil
-	}
-	if err := s.log.refreshLocked(ctx); err != nil {
-		return nil, err
-	}
-	return s.log.view.Load(), nil
 }
 
 func hashSecret(secret string) string {

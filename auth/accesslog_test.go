@@ -789,9 +789,7 @@ func TestAccessLogCurrentProblem(t *testing.T) {
 		t.Errorf("CurrentProblem on a view just read = %+v, want it not read again", p)
 	}
 
-	aged := *l.view.Load()
-	aged.loadedAt = time.Now().Add(-keyRefreshInterval)
-	l.view.Store(&aged)
+	age(l, keyRefreshInterval)
 	if p := l.CurrentProblem(ctx); p == nil || p.Reason != problemSignature || p.Seq != 2 {
 		t.Errorf("CurrentProblem on an aged view = %+v, want the unsigned entry 2", p)
 	}
@@ -799,10 +797,7 @@ func TestAccessLogCurrentProblem(t *testing.T) {
 	// a read that fails is not tried again at once
 	failing := &failingGets{Storage: strg}
 	l.strg = failing
-	aged = *l.view.Load()
-	aged.loadedAt = time.Now().Add(-keyRefreshInterval)
-	l.view.Store(&aged)
-	l.problemReadAt.Store(0)
+	age(l, keyRefreshInterval)
 	l.CurrentProblem(ctx)
 	l.CurrentProblem(ctx)
 	if failing.gets != 1 {
@@ -811,13 +806,20 @@ func TestAccessLogCurrentProblem(t *testing.T) {
 	l.strg = strg
 
 	// an unsigned log has no problem to find, so it is never read for one
-	u := startServer(t, newStorage(t), Config{})
-	aged = *u.AccessLog().view.Load()
-	aged.loadedAt = time.Time{}
-	u.AccessLog().view.Store(&aged)
-	if p := u.AccessLog().CurrentProblem(ctx); p != nil || !u.AccessLog().view.Load().loadedAt.IsZero() {
-		t.Errorf("CurrentProblem of an unsigned log = %+v, read again: %v", p, !u.AccessLog().view.Load().loadedAt.IsZero())
+	u := startServer(t, newStorage(t), Config{}).AccessLog()
+	age(u, time.Hour)
+	before := u.view.Load()
+	if p := u.CurrentProblem(ctx); p != nil || u.view.Load() != before {
+		t.Errorf("CurrentProblem of an unsigned log = %+v, read again: %v", p, u.view.Load() != before)
 	}
+}
+
+// age makes l's view as old as d, as if this server read the log that long
+// ago.
+func age(l *AccessLog, d time.Duration) {
+	aged := *l.view.Load()
+	aged.loadedAt = time.Now().Add(-d)
+	l.view.Store(&aged)
 }
 
 // failingGets is storage whose reads fail, counting them.

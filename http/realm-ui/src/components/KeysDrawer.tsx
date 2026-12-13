@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import {
   Alert,
-  Badge,
   Button,
   Checkbox,
   ClipboardWithIconText,
@@ -16,6 +15,7 @@ import {
 import { HiKey, HiTrash } from 'react-icons/hi';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createKey, listKeys, revokeKey } from '../api';
+import { KeyBadges } from './KeyBadges';
 import { CreatedKey, KeyAccess } from '../models/response';
 
 type Props = {
@@ -40,26 +40,22 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
   const mayDelegate = access === 'write';
   const [created, setCreated] = useState<CreatedKey | null>(null);
 
-  // A key change is an entry of the access log. A refused one may be refused because the log failed its checks,
-  // which who is signed in reports, for the banner.
-  const changed = () => {
+  // a key change is an entry of the access log, and one refused may be refused because of it
+  const settled = () => {
     void queryClient.invalidateQueries({ queryKey: ['keys'] });
     void queryClient.invalidateQueries({ queryKey: ['access'] });
   };
-  const refused = () => void queryClient.invalidateQueries({ queryKey: ['me'] });
   const create = useMutation({
     mutationFn: createKey,
     onSuccess: (result) => {
       setCreated(result);
       setName('');
-      changed();
     },
-    onError: refused,
+    onSettled: settled,
   });
   const revoke = useMutation({
     mutationFn: revokeKey,
-    onSuccess: changed,
-    onError: refused,
+    onSettled: settled,
   });
 
   const close = () => {
@@ -182,16 +178,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
               <div className="min-w-0 text-sm">
                 <div className="flex items-center gap-2 font-medium">
                   <span className="truncate">{key.name}</span>
-                  <Badge color={key.access === 'write' ? 'warning' : key.access === 'evaluate' ? 'gray' : 'info'}>
-                    {key.access}
-                  </Badge>
-                  {key.catalog && <Badge color="purple">labels catalog</Badge>}
-                  {key.delegate && (
-                    <Badge color="purple" title="May name the user it acts for">
-                      delegate
-                    </Badge>
-                  )}
-                  <code className="text-xs text-gray-500">{key.path}</code>
+                  <KeyBadges apiKey={key} />
                 </div>
                 <div className="text-gray-500">
                   {key.id} · created {new Date(key.createdAt).toLocaleDateString()} by {key.createdBy}

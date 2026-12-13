@@ -179,12 +179,10 @@ export class FakeRealm {
     }
     if (path === '/v1/catalog' && method === 'GET') return reply(200, this.catalog);
     if (path === '/v1/keys' && method === 'GET') return reply(200, this.keys);
-    // a key change is an entry of the access log, refused while the log fails its checks
-    if (path.startsWith('/v1/keys') && method !== 'GET' && this.accessLogProblem) {
-      return failure(409, `access changes are refused: ${this.accessLogProblem.message}`);
-    }
     if (path === '/v1/keys' && method === 'POST') return this.createKey(call.body as NewKey);
     if (path.startsWith('/v1/keys/') && method === 'DELETE') {
+      const refused = this.refusesChanges();
+      if (refused) return refused;
       const id = path.slice('/v1/keys/'.length);
       const revoked = this.keys.find((k) => k.id === id);
       if (!revoked) return failure(404, `no key ${id}`);
@@ -303,18 +301,23 @@ export class FakeRealm {
     );
   }
 
-  /** Appends an entry the signed-in user made to the access log. */
-  private logged(entry: Pick<AccessLogEntry, 'kind' | 'key'>) {
-    this.accessLog = [
-      ...this.accessLog,
-      {
-        seq: this.newestSeq() + 1,
-        time: '2026-01-02T00:00:00Z',
-        actor: this.me.user?.id ?? 'anonymous',
-        ...(this.signed ? { signedBy: '0123456789abcdef' } : {}),
-        ...entry,
-      },
-    ];
+  /** Appends an entry the signed-in user made to the access log, and returns it. */
+  private logged(entry: Omit<AccessLogEntry, 'seq' | 'time' | 'actor'>) {
+    const logged: AccessLogEntry = {
+      seq: this.newestSeq() + 1,
+      time: '2026-01-02T00:00:00Z',
+      actor: this.me.user?.id ?? 'anonymous',
+      ...(this.signed ? { signedBy: '0123456789abcdef' } : {}),
+      ...entry,
+    };
+    this.accessLog = [...this.accessLog, logged];
+    return logged;
+  }
+
+  /** The refusal of an access change while the log fails its checks, as the server's AccessLog.change refuses it. */
+  private refusesChanges(): Response | undefined {
+    const problem = this.accessLogProblem;
+    return problem && failure(409, `access changes are refused: ${problem.message}`);
   }
 
   private newestSeq() {
@@ -343,22 +346,19 @@ export class FakeRealm {
     const problem = this.accessLogProblem;
     if (!problem) return failure(409, 'the access log passes its checks: there is nothing to repair');
     if (problem.reason === 'rollback') return failure(409, 'a rollback cannot be repaired: restart every server');
-    const repair: AccessLogEntry = {
-      seq: this.newestSeq() + 1,
-      time: '2026-01-02T00:00:00Z',
-      actor: this.me.user?.id ?? 'anonymous',
+    const repair = this.logged({
       kind: 'checkpoint',
       reason: 'repaired',
-      signedBy: '0123456789abcdef',
       state: { keys: {} },
       discarded: this.accessLog.filter((e) => e.seq >= problem.seq).map((e) => e.seq),
-    };
-    this.accessLog = [...this.accessLog, repair];
+    });
     this.accessLogProblem = undefined;
     return reply(200, repair);
   }
 
   private createKey(key: NewKey): Response {
+    const refused = this.refusesChanges();
+    if (refused) return refused;
     const created: ApiKey = {
       id: `k${this.keys.length + 1}`,
       name: key.name,

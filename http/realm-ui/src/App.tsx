@@ -44,7 +44,8 @@ export const App = ({ queryClient = appQueryClient }: { queryClient?: QueryClien
               <Route
                 path={ACCESS_PAGE}
                 element={
-                  <Shell path="/">
+                  // the page says why the log failed its checks itself
+                  <Shell path="/" banner={false}>
                     <AccessPage />
                   </Shell>
                 }
@@ -152,8 +153,16 @@ const ActorField = () => {
   );
 };
 
+type ShellProps = {
+  /** The chamber whose role and keys the user menu shows. */
+  path: string;
+  /** Whether to tell administrators that the access log failed its checks. */
+  banner?: boolean;
+  children: React.ReactNode;
+};
+
 /** Every page's frame: the header, with who is signed in (their role and menu at path), and the banner below it. */
-const Shell = ({ path, children }: { path: string; children: React.ReactNode }) => {
+const Shell = ({ path, banner = true, children }: ShellProps) => {
   const me = useSession();
   return (
     <div className="min-h-screen">
@@ -177,19 +186,17 @@ const Shell = ({ path, children }: { path: string; children: React.ReactNode }) 
         </div>
       </header>
       <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-6 px-4 py-6">
-        <AccessLogBanner />
+        {banner && <AccessLogBanner />}
         {children}
       </div>
     </div>
   );
 };
 
-/** Tells administrators, on every page but the Access page, that the access log failed its checks. */
+/** Tells administrators, to whom alone the server reports it, that the access log failed its checks. */
 const AccessLogBanner = () => {
-  const me = useSession();
-  const location = useLocation();
-  const problem = me.accessLogProblem;
-  if (!problem || !me.isAdmin || location.pathname === ACCESS_PAGE) return null;
+  const problem = useSession().accessLogProblem;
+  if (!problem) return null;
   return (
     <Alert color="failure">
       <strong>The access log failed its checks:</strong> {problem.message}.{' '}
