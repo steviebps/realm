@@ -284,15 +284,31 @@ func (c *streamConn) close() {
 // buffer writes s without flushing it, giving the client streamWriteTimeout
 // to take what the write sends. It returns false when the stream should end.
 func (c *streamConn) buffer(s string) bool {
-	_ = c.rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+	c.armWrite()
 	_, err := io.WriteString(c.w, s)
+	c.disarmWrite()
 	return err == nil
 }
 
 // flush sends what was buffered. It returns false when the stream should end.
 func (c *streamConn) flush() bool {
+	c.armWrite()
+	err := c.rc.Flush()
+	c.disarmWrite()
+	return err == nil
+}
+
+// armWrite gives the write about to be made streamWriteTimeout to complete.
+func (c *streamConn) armWrite() {
 	_ = c.rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
-	return c.rc.Flush() == nil
+}
+
+// disarmWrite lifts the deadline of a write that has completed. Over HTTP/2
+// a write deadline is a timer that resets the stream when it fires, whether
+// or not a write is under way, so a deadline left set would end a stream
+// that sends nothing for streamWriteTimeout (as heartbeatInterval allows).
+func (c *streamConn) disarmWrite() {
+	_ = c.rc.SetWriteDeadline(time.Time{})
 }
 
 // write writes and flushes s. It returns false when the stream should end.
