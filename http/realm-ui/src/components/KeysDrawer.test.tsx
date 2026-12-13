@@ -275,3 +275,19 @@ test('the drawer is named by its title, and out of reach while closed', async ()
   await user.keyboard('{Escape}');
   assert.equal(drawer.hasAttribute('inert'), true);
 });
+
+test('opening the drawer moves focus into it, and closing it gives focus back to the button that opened it', async () => {
+  realm();
+  const { user } = renderWithApp(<Keys initiallyOpen={false} />);
+  const opener = screen.getByRole('button', { name: 'API keys' });
+  const drawer = screen.getByRole('dialog', { name: 'API keys' });
+
+  await user.click(opener);
+  await waitFor(() => assert.ok(document.activeElement === drawer, 'the drawer has focus'));
+  await user.keyboard('{Escape}');
+  await waitFor(() => assert.ok(document.activeElement === opener, 'API keys has focus again'));
+
+  await user.click(opener);
+  await user.click(within(drawer).getByRole('button', { name: 'Close menu' }));
+  await waitFor(() => assert.ok(document.activeElement === opener, 'API keys has focus again'));
+});

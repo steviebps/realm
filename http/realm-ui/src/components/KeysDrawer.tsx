@@ -17,6 +17,7 @@ import { HiKey, HiTrash } from 'react-icons/hi';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createKey, listKeys, revokeKey } from '../api';
 import { CreatedKey, KeyAccess } from '../models/response';
+import { useDrawerFocus } from './useDrawerFocus';
 
 type Props = {
   /** Suggested scope for new keys: the chamber being viewed. */
@@ -27,6 +28,7 @@ type Props = {
 
 /** Lets administrators create and revoke API keys. */
 export const KeysDrawer = ({ path, open, onClose }: Props) => {
+  const drawerRef = useDrawerFocus(open);
   const queryClient = useQueryClient();
   const { data: keys, isLoading, error } = useQuery({ queryKey: ['keys'], queryFn: listKeys, enabled: open });
   const [name, setName] = useState('');
@@ -61,6 +63,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
   return (
     // Closed, Flowbite's drawer is only moved off-screen: inert keeps the keyboard and screen readers out of it.
     <Drawer
+      ref={drawerRef}
       open={open}
       onClose={close}
       position="right"

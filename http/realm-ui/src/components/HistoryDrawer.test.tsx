@@ -1,7 +1,7 @@
 import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { useState } from 'react';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { FakeRealm, failure } from '../test/server.ts';
 import { renderWithApp } from '../test/render.tsx';
 import { HistoryDrawer } from './HistoryDrawer.tsx';
@@ -142,4 +142,20 @@ test('the history is named by its title, and out of reach while closed', async (
   assert.equal(drawer.hasAttribute('inert'), false);
   await user.keyboard('{Escape}');
   assert.equal(drawer.hasAttribute('inert'), true);
+});
+
+test('opening the history moves focus into it, and closing it gives focus back to the button that opened it', async () => {
+  withHistory();
+  const { user } = renderWithApp(<Closed />);
+  const opener = screen.getByRole('button', { name: 'History' });
+  const drawer = screen.getByRole('dialog', { name: 'Change history' });
+
+  await user.click(opener);
+  await waitFor(() => assert.ok(document.activeElement === drawer, 'the drawer has focus'));
+  await user.keyboard('{Escape}');
+  await waitFor(() => assert.ok(document.activeElement === opener, 'History has focus again'));
+
+  await user.click(opener);
+  await user.click(within(drawer).getByRole('button', { name: 'Close menu' }));
+  await waitFor(() => assert.ok(document.activeElement === opener, 'History has focus again'));
 });
