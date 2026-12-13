@@ -59,8 +59,8 @@ location can get a feature at once.
 <tr>
 <td valign="top">
 <b>Schedules</b><br>
-Limit a rule to a window of time, such as a holiday weekend or three hours on
-a Wednesday.
+Limit a rule to a one-off window of time, such as a holiday weekend or one
+Wednesday afternoon.
 </td>
 <td valign="top">
 <b>Real-time</b><br>
@@ -68,7 +68,7 @@ SDKs receive changes over server-sent events, or poll. If realm goes down,
 they keep serving the last values they loaded.
 </td>
 <td valign="top">
-<b>Kill switches</b><br>
+<b>Pause and resume</b><br>
 Turn a flag's targeting off without losing its rollout. Turn it back on, and
 the same users get the feature again.
 </td>
@@ -226,23 +226,24 @@ flowchart LR
 
 | Term | Meaning |
 |---|---|
-| **Chamber** | A namespace of flags at a path, for example `/prod/checkout/`. A chamber inherits the flags of its parent chambers. |
+| **Chamber** | A namespace of flags at a path, for example `/prod/checkout/`. In JSON, `rules` maps each flag key to its flag. When the server's [`inheritable`](#where-realm-finds-its-config) setting is on, a chamber inherits the flags of its parent chambers. |
 | **Flag** | A typed default `value` and an ordered list of `targeting` rules. A flag with `"sealed": true` cannot be overridden by the chambers below its chamber. While a flag's targeting is turned off, its rules are kept in `pausedTargeting` instead. |
-| **Targeting rule** | A list of clauses, a `value`, and an optional `rollout`. All clauses must match. |
+| **Targeting rule** | A `value`, with optional `clauses`, `rollout`, `schedule`, and `id`. All clauses must match, so a rule without clauses matches every context. |
 | **Clause** | `{ "attribute", "op", "values" }`. A clause on an attribute that is not set never matches. |
 | **Rollout** | `{ "percentage", "bucketBy", "seed" }`. Limits a rule to a sticky percentage of the matching contexts. |
+| **Schedule** | `{ "start", "end" }`, RFC 3339 times with an offset, such as `{ "start": "2026-11-27T00:00:00-05:00" }`. Either may be left out, but not both. Limits a rule to one window that never repeats, from `start` until `end` (excluded), by the clock of the host that evaluates the flag. |
 | **Evaluation context** | A `key` and a set of attributes that describe the subject of a request. |
 
 ### How realm evaluates a flag
 
 1. realm examines the targeting rules in order.
-2. If all clauses of a rule match and the context is in the rollout, realm
-   returns the value of that rule.
+2. If all clauses of a rule match, the context is in the rollout, and the
+   time is inside the schedule, realm returns the value of that rule.
 3. If no rule applies, realm returns the default `value` of the flag.
 
-A context that is not in the rollout goes to the next rule. Rules in
-`pausedTargeting` are never examined (see
-[Turning targeting off](#turning-targeting-off)).
+When a context is outside a rule's rollout, or the time is outside its
+schedule, realm goes on to the next rule. Rules in `pausedTargeting` are never
+examined (see [Turning targeting off](#turning-targeting-off)).
 
 ### Example flag
 
@@ -382,7 +383,7 @@ Server settings:
 | `storage` | The storage backend. Refer to [Storage backends](#storage-backends). |
 | `options` | The settings of the storage backend. |
 | `port` | The HTTP port. Default: `8080`. |
-| `inheritable` | If `true`, child chambers inherit the flags of their parents, up to the root chamber `/`. |
+| `inheritable` | If `true`, child chambers inherit the flags of their parents, up to the root chamber `/`. Default: `false` (`true` with `--dev`). |
 | `certFile`, `keyFile` | A TLS certificate and key. If you set both, the server uses HTTPS (TLS 1.2 or later). It checks the files every minute and loads a renewed certificate without a restart, and sends `Strict-Transport-Security`. |
 | `logLevel` | The minimum level logged: `debug`, `info` (default), `warn`, or `error`. `--debug` overrides it. |
 | `shutdownDelay` | How long to keep serving after `SIGTERM` while `/readyz` reports 503, such as `"5s"`. Gives load balancers time to stop routing to the server. Default: none. |
@@ -499,17 +500,9 @@ docker run -p 8080:8080 \
 ```
 
 - The image runs as a non-root user.
-- To require authentication without setting up sign-in, put an admin key in
-  the config and pass it in from a secret. Then make API keys with
-  `realm client keys` from anywhere that can reach the server. Refer to
-  [Make the first API key](#make-the-first-api-key).
-
-  ```bash
-  # realm.json: "auth": {"adminKey": "${REALM_ADMIN_KEY}"}
-  docker run -p 8080:8080 -e REALM_ADMIN_KEY \
-    -v "$PWD/realm.json:/etc/realm/realm.json:ro" \
-    ghcr.io/steviebps/realm
-  ```
+- To require authentication without setting up sign-in, set an admin key
+  (refer to [Make the first API key](#make-the-first-api-key)) and pass its
+  variable into the container with `docker run -e REALM_ADMIN_KEY`.
 
 - To keep data from the `file` or `boltdb` backends, set `path` to a
   directory in `/var/lib/realm`. That directory is a volume.
@@ -549,17 +542,15 @@ docker run -p 8080:8080 \
   evaluation endpoint serves, by flag, path, and the rule that served it (a
   stream counts its first event, then a flag only when another rule serves it;
   see [Measure who got what](#measure-who-got-what)).
-- **Streams.** Each server holds at most 10,000 streams (`maxStreams`);
-  beyond that, new streams get 503 and clients retry with backoff. Evaluation
-  streams, which anyone holding a published evaluate key can open, may take
-  at most three quarters of them, so server SDKs keep hearing about changes. Streams close after about 20
-  to 25 minutes and clients reconnect, so a revoked key or expired session
-  loses its stream within that time. A stream whose client takes more than 30
-  seconds to accept an event is closed. When storage fails, streams stay open
-  and retry with backoff; clients keep the values they have.
+- **Streams.** Beyond `maxStreams`, new streams get 503 and clients retry with
+  backoff. Streams close after about 20 to 25 minutes and clients reconnect, so
+  a revoked key or expired session loses its stream within that time. A stream
+  whose client takes over 30 seconds to accept an event is closed. When storage
+  fails, streams stay open and retry with backoff; clients keep their values.
 - **Browser security.** Responses forbid framing and MIME sniffing. The UI is
   served with a strict `Content-Security-Policy` (only its own scripts,
-  styles, and fonts; requests only to this server).
+  styles, and fonts; requests only to this server). Only the evaluation
+  endpoint allows cross-origin requests (from any origin, never with cookies).
 - **Limits.** Request bodies are limited to 4 MiB (evaluation contexts to
   64 KiB). Request headers must arrive within 10 seconds, the rest of a
   request within the 10-second request timeout, and a client must take the
@@ -749,13 +740,13 @@ func main() {
 		log.Fatal(err)
 	}
 	// If realm is unreachable, Start returns the error but keeps retrying in
-	// the background; until it succeeds, reads return your defaults. Don't
+	// the background; until it succeeds, reads return your fallbacks. Don't
 	// exit: a service that cannot start without realm turns a realm outage
 	// into its own. Calling Start again reports the current state (nil once
 	// flags have loaded, else the latest failure) without loading again;
 	// after Stop, Start starts realm again.
 	if err := rlm.Start(); err != nil {
-		log.Printf("serving default flag values until realm is reachable: %v", err)
+		log.Printf("serving fallback values until realm is reachable: %v", err)
 	}
 	defer rlm.Stop()
 
@@ -781,8 +772,9 @@ func main() {
 
 The read methods are `Bool`, `String`, `Float64`, and `CustomValue` (decodes
 JSON into a value that you supply). If a flag is missing or has a different
-type, `Bool`, `String`, and `Float64` return your default and an error. For a full example
-with graceful shutdown, refer to [examples/go/main.go](examples/go/main.go).
+type, `Bool`, `String`, and `Float64` return your fallback, their last
+argument, and an error. For a full example with graceful shutdown, refer to
+[examples/go/main.go](examples/go/main.go).
 
 ### Set attributes for targeting
 
@@ -840,7 +832,7 @@ curl -N 'http://localhost:8080/v1/chambers/prod/checkout/?watch=true'
 ```
 
 The SDK never stops your service: when realm is unreachable it keeps serving
-the last flags it loaded (or your defaults), and retries with jittered backoff,
+the last flags it loaded (or your fallbacks), and retries with jittered backoff,
 honoring `Retry-After`. A refused key (401, 403) or a missing chamber (404) is
 retried after minutes rather than seconds. It logs at `info` and above (set
 your own logger with `WithLogger`), with a `component=realm` field: the first
@@ -859,14 +851,14 @@ span.SetAttributes(attribute.String("realm.revision", strconv.FormatUint(rlm.Rev
 
 The SDK reads flags written by newer realm servers: a targeting rule that uses
 an operator it does not know never applies, and a flag of a type it does not
-know returns your default with an error. The server refuses both in writes it
+know returns your fallback with an error. The server refuses both in writes it
 does not support.
 
 ### Measure who got what
 
 During a percentage rollout you will want to compare the contexts that got a
 feature with the rest. The SDK counts every value a getter serves (not your
-default, when a flag is missing or of another type) as the OpenTelemetry
+fallback, when a flag is missing or of another type) as the OpenTelemetry
 counter `realm.flag.evaluations`, with three attributes:
 
 - `flag`: the flag's key;
@@ -1024,7 +1016,7 @@ await realm.start().catch(() => {}); // on failure, it retries; getters return f
 realm.bool('new-checkout', { key: userId, attributes: { tenantId, locationId } }, false);
 ```
 
-- **Fallback to the nearest parent.** A request gets the chamber of the
+- **The deepest existing chamber wins.** A request gets the chamber of the
   deepest path that exists: a location without a chamber gets its tenant's,
   and a tenant without one gets the view of `/prod/tenants/` (which inherits
   `/prod/`). So you create a chamber only for a location that needs its own
@@ -1045,17 +1037,21 @@ For the HTTP API and the rules for templates, refer to
 
 ### Release flags and kill switches
 
-Set the default in your code to the safe state. The SDKs return that default
-whenever they have no value from realm: before the first load succeeds (for
-example, when realm is unreachable as your service starts), and when the flag
-is missing or has another type. For a release flag, the safe state is usually
-off, the code path that is already in production. Name a kill switch so that
-its default, `false`, keeps the feature running, and seal it in `/prod/` so
-that no tenant's chamber can override it.
+Set your fallback to the safe state. The SDKs return it whenever they have no
+value from realm: before the first load succeeds (for example, when realm is
+unreachable as your service starts), and when the flag is missing or has
+another type. For a release flag, the safe state is usually off, the code path
+that is already in production.
+
+A kill switch turns off a feature that is already live. Name it so that
+`false` keeps the feature running (`search.disabled`, say). Make `false` its
+default value and your fallback, and seal it in `/prod/` so no tenant's
+chamber can override it. To pull the feature, set its `value` to `true` in
+`/prod/`.
 
 To pull a release flag in the middle of a rollout, turn its targeting off
 (see [Turning targeting off](#turning-targeting-off)): every context gets
-the default, and the rollout is kept for when you turn targeting back on.
+the default value, and the rollout is kept for when you turn targeting back on.
 
 ### What does not belong in realm
 
@@ -1083,7 +1079,8 @@ Authentication has three parts:
 - **API keys** for applications and automation. An `evaluate` key is for
   browsers: it can only evaluate flags, so you can put it in front-end code. A
   `read` key is for server SDKs. A `write` key is for automation. Keep `read`
-  and `write` keys secret: the server refuses them on requests from browsers.
+  and `write` keys secret: the evaluation endpoint refuses them, like the admin
+  key, with 403 on requests with an `Origin` header, which browsers send.
   A key gives access to its path and to all chambers below it. A `read` or
   `write` key made with `--catalog` may also label values in the attribute
   catalog, so automation can name the tenants or locations it creates.
@@ -1091,9 +1088,22 @@ Authentication has three parts:
   automation. It can do everything an `admin` user can, including making and
   revoking API keys.
 
-You need sign-in, an admin key, or both. Without sign-in, nobody can use the
-web UI and only API keys work, which suits a container that only serves SDKs.
-For the `auth` config block, refer to [docs/design/auth.md](docs/design/auth.md).
+To turn authentication on, add an `auth` block to the server settings with
+sign-in, an admin key, or both. Without sign-in, nobody can use the web UI and
+only API keys work, which suits a container that only serves SDKs.
+
+| Role | Can |
+|---|---|
+| `viewer` | Read chambers and their history. |
+| `editor` | Also create, change, delete, and restore chambers. |
+| `admin` | Also manage API keys and the attribute catalog. Admin grants cannot be limited to `paths`. |
+
+Sign-in needs `providers` (OIDC issuers or GitHub, each with a client ID and
+secret), an `externalURL` whose `/v1/auth/callback/<provider name>` you
+register with each provider, a `sessionSecret` that every replica shares, and
+`access`, whose grants give roles by email, email domain, or GitHub
+organization. A user who matches no grant cannot sign in. Refer to
+[docs/design/auth.md](docs/design/auth.md#configuration).
 
 ### Make the first API key
 
@@ -1135,8 +1145,7 @@ The server accepts a new key immediately. With several replicas, the others
 stop accepting a revoked key in 30 seconds or less.
 
 The admin key is not stored: realm keeps a hash of it in memory. To change it,
-change the variable and restart the server. Do not use it in browsers; the
-server refuses it there, as it does `read` and `write` keys.
+change the variable and restart the server.
 
 ### Use an API key
 
