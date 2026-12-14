@@ -639,6 +639,7 @@ server errors (5xx) get a log line of their own.
 | The Access page: the access log, its repair, and a banner for admins | ✅ Done | `http/realm-ui/src/components/AccessPage.tsx`, `accessLogProblem` in `/v1/auth/me` |
 | Stored grants (`/v1/grants`), which add to the config's | ✅ Done | `auth/grants.go`, `handleGrants` in `http/auth.go` ([design](design/auth.md#stored-grants)) |
 | The Access page's grants: stored ones added and removed, the config's listed | ✅ Done | `http/realm-ui/src/components/GrantsSection.tsx` ([design](design/auth.md#stored-grants)) |
+| One injected secret per install, admin key hashes, credential formats | ⬜ Next | [design](design/auth.md#secrets) |
 | TypeScript SDK + server-side evaluation endpoint | ✅ Done | `sdk/typescript`, `http/evaluate.go`, shared cases in `sdk/conformance` |
 | Audit log of flag changes | ✅ Done | per-chamber history with the authenticated actor (`http/meta.go`) |
 | Multi-language SDKs | ⬜ Next | new clients against `/v1/chambers` |
