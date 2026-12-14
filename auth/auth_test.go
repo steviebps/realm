@@ -514,9 +514,14 @@ func TestGrantsJSON(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// the server reads its config strictly, as utils.ReadInterfaceWith does
+			// the server reads its config strictly, as utils.ReadInterfaceWith does;
+			// the reference is a path, with backslashes on Windows
+			secret, err := json.Marshal(authtest.SecretRef(t))
+			if err != nil {
+				t.Fatal(err)
+			}
 			var cfg Config
-			err := utils.ReadInterfaceWith(strings.NewReader(`{"secret": "`+authtest.SecretRef(t)+`", "adminKeyHashes": ["`+authtest.AdminKeyHash+`"], "access": `+tt.access+`}`), &cfg)
+			err = utils.ReadInterfaceWith(strings.NewReader(`{"secret": `+string(secret)+`, "adminKeyHashes": ["`+authtest.AdminKeyHash+`"], "access": `+tt.access+`}`), &cfg)
 			if tt.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.err) {
 					t.Fatalf("error = %v, want one mentioning %q", err, tt.err)

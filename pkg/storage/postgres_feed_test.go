@@ -426,8 +426,9 @@ func TestPostgresStartsWithoutCreatePrivilege(t *testing.T) {
 	exec("GRANT USAGE ON SCHEMA " + schema + " TO " + role)
 	exec("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA " + schema + " TO " + role)
 
+	// realm takes a url holding a password only through a reference
 	u.User = url.UserPassword(role, password)
-	s := newPostgres(t, u.String())
+	s := newPostgres(t, fileRef(t, u.String()))
 	if err := s.Put(ctx, StorageEntry{Key: "/a/", Value: json.RawMessage(`{}`)}); err != nil {
 		t.Fatalf("Put as a role without CREATE: %v", err)
 	}

@@ -7,18 +7,23 @@ import (
 	"testing"
 )
 
+// fileRef returns a reference, ${file:/path}, to a new file that holds
+// value, as a platform mounts a secret.
+func fileRef(t *testing.T, value string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(p, []byte(value), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return "${file:" + p + "}"
+}
+
 // TestStorageCredentials checks that a backend refuses a password written
 // into the config, as docs/design/auth.md ("Supplying secrets") says, and
 // takes one through a reference, without showing it in an error.
 func TestStorageCredentials(t *testing.T) {
 	t.Setenv("REALM_TEST_EMPTY", "")
-	ref := func(value string) string {
-		p := filepath.Join(t.TempDir(), "secret")
-		if err := os.WriteFile(p, []byte(value), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return "${file:" + p + "}"
-	}
+	ref := func(value string) string { return fileRef(t, value) }
 	const refused = "holds a password"
 	tests := []struct {
 		name    string

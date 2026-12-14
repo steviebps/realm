@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -229,7 +230,12 @@ func TestNewClientToken(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			userPath, _ := isolateConfig(t)
-			writeConfig(t, userPath, `{"client":{"token":"`+tt.token+`"}}`)
+			// a file reference is a path, with backslashes on Windows
+			config, err := json.Marshal(map[string]any{"client": map[string]string{"token": tt.token}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeConfig(t, userPath, string(config))
 			t.Setenv("REALM_TEST_TOKEN", tt.env)
 			c, err := newClient(testCmd(t, "--address", srv.URL))
 			if tt.err != "" {
