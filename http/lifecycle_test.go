@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/steviebps/realm/helper/logging"
+	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 )
 
@@ -471,6 +472,36 @@ func TestSharedReadsNeverServeAReadBegunBeforeAChange(t *testing.T) {
 	close(gated.release)
 	if got := <-before; !strings.Contains(got, `"old"`) {
 		t.Errorf("the read begun before the change returned %s", got)
+	}
+}
+
+// TestSharedReadsAreBounded verifies that reads of more paths than the shared
+// reads may hold are still served, read without being kept: evaluate keys
+// are public, so anyone may evaluate as many paths as they like.
+func TestSharedReadsAreBounded(t *testing.T) {
+	old := maxSharedReads
+	maxSharedReads = 4
+	t.Cleanup(func() { maxSharedReads = old })
+
+	ctx := context.Background()
+	raw := newBigCache(t)
+	if err := raw.Put(ctx, storage.StorageEntry{Key: "/a/", Value: []byte(`{"rules":{"v":{"type":"string","value":"a"}}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	reader := newChamberReader(storage.NewChambers(raw, true), newBroker(0), 5*time.Second)
+	for i := range 20 {
+		path := fmt.Sprintf("/a/missing%d/", i)
+		if _, err := reader.Evaluate(ctx, path, realm.EvaluationContext{}, true); !errors.As(err, new(*storage.NotFoundError)) {
+			t.Fatalf("evaluate %s: %v, want not found", path, err)
+		}
+	}
+	ev, err := reader.Evaluate(ctx, "/a/", realm.EvaluationContext{}, true)
+	if err != nil || ev.flags["v"].Value != "a" {
+		t.Fatalf("evaluate /a/ past the bound = %v, %v", ev.flags, err)
+	}
+	g := reader.views.cur
+	if len(g.layers) > maxSharedReads || len(g.views) > maxSharedReads {
+		t.Errorf("shared reads hold %d layers and %d views, want at most %d each", len(g.layers), len(g.views), maxSharedReads)
 	}
 }
 
