@@ -81,6 +81,23 @@ func (s *subscription) affectedBy(changed string) bool {
 	return s.tree && strings.HasPrefix(changed, s.path)
 }
 
+// hear reports whether a change of the paths in changed (each normalized
+// with a trailing slash) affects the subscriber, and records, for a subtree
+// subscription, each one that does.
+func (s *subscription) hear(changed []string) bool {
+	affected := false
+	for _, p := range changed {
+		if s.affectedBy(p) {
+			affected = true
+			if !s.tree {
+				break
+			}
+			s.record(p)
+		}
+	}
+	return affected
+}
+
 // record notes, for a subtree subscription, that path changed.
 func (s *subscription) record(path string) {
 	s.mu.Lock()
@@ -206,26 +223,28 @@ func (b *broker) add(sub *subscription, public bool) (_ func(), ok bool) {
 	return unsubscribe, true
 }
 
-// Notify wakes every subscriber whose watched path is at or below changedPath,
-// and every subtree subscriber whose root is above it. Subtree subscribers
-// also record changedPath (see treeSubscription.Take).
+// Notify announces one change of the chambers at changedPaths: it wakes every
+// subscriber whose watched path is at or below one of them, and every subtree
+// subscriber whose root is above one. Subtree subscribers also record each
+// path that affects them (see treeSubscription.Take), all of them before
+// they are signaled, so a subscriber woken by the change takes it whole.
 //
 // A watcher on "/a/b/" is affected by a write to "/a/" (its inherited view may
 // change) but not by a write to "/a/b/c/". Matching is therefore a prefix test:
 // the watched path must start with the changed path. A subtree watcher on
 // "/a/b/" is affected by both.
-func (b *broker) Notify(changedPath string) {
-	changed := utils.EnsureTrailingSlash(changedPath)
+func (b *broker) Notify(changedPaths ...string) {
+	changed := make([]string, len(changedPaths))
+	for i, p := range changedPaths {
+		changed[i] = utils.EnsureTrailingSlash(p)
+	}
 
 	b.gen.Add(1)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, sub := range b.subs {
-		if !sub.affectedBy(changed) {
+		if !sub.hear(changed) {
 			continue
-		}
-		if sub.tree {
-			sub.record(changed)
 		}
 		// Non-blocking: if a signal is already pending, coalesce into it.
 		select {

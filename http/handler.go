@@ -153,7 +153,7 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 	// drives the broker; otherwise the handler notifies it after each write.
 	notify := brk.Notify
 	if feed, ok := storage.ChangeFeed(hc.Chambers.Store()); ok {
-		notify = func(string) {}
+		notify = func(...string) {}
 		go func() {
 			for c := range feed.Watch(ctx) {
 				// metadata keys never match a chamber watcher

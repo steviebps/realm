@@ -87,6 +87,19 @@ func TestBrokerTreeSubscriptionOverflows(t *testing.T) {
 	if changed, overflow := sub.Take(); overflow || !slices.Equal(changed, []string{"/a/x/"}) {
 		t.Errorf("Take() after an overflow = %v, %v", changed, overflow)
 	}
+	// one change of many paths overflows before it signals
+	b.Notify("/a/0/", "/a/1/", "/a/2/", "/a/3/")
+	if !received(sub.C()) || received(sub.C()) {
+		t.Fatal("expected one pending signal")
+	}
+	if changed, overflow := sub.Take(); !overflow || len(changed) != 0 {
+		t.Errorf("Take() after one change of four paths = %v, %v; want an overflow", changed, overflow)
+	}
+	// paths outside the subtree are not recorded
+	b.Notify("/b/", "/a/x/")
+	if changed, overflow := sub.Take(); overflow || !slices.Equal(changed, []string{"/a/x/"}) {
+		t.Errorf("Take() after a change in and outside the subtree = %v, %v", changed, overflow)
+	}
 }
 
 func TestBrokerTreeSubscriptionsCount(t *testing.T) {

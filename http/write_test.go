@@ -18,7 +18,7 @@ func newTestWriter(t *testing.T) (*chamberWriter, storage.Storage, *[]string) {
 	raw := newBigCache(t)
 	inh := storage.NewChambers(raw, true)
 	var notified []string
-	return newChamberWriter(inh, func(p string) { notified = append(notified, p) }), raw, &notified
+	return newChamberWriter(inh, func(p ...string) { notified = append(notified, p...) }), raw, &notified
 }
 
 func mustChamber(t *testing.T, s string) *realm.Chamber {
@@ -119,6 +119,41 @@ func TestChamberWriter(t *testing.T) {
 	}
 	if want := []string{"/a/", "/a/x/"}; !slices.Equal(res.Deleted, want) || !slices.Equal(*notified, want) {
 		t.Errorf("deleted %v, announced %v; want %v both", res.Deleted, *notified, want)
+	}
+}
+
+// TestChamberWriterAnnouncesAtOnce checks that a write announces all its
+// changes to the broker together: a subtree stream woken by the first
+// signal of a recursive delete must take every deleted chamber at once, or
+// changes that should overflow its record (and resync it) trickle in one at
+// a time instead.
+func TestChamberWriterAnnouncesAtOnce(t *testing.T) {
+	ctx := context.Background()
+	brk := newBroker(0)
+	sub, unsub, _ := brk.SubscribeTree("/")
+	defer unsub()
+	// take as a stream does, as soon as it is signaled
+	var takes [][]string
+	notify := func(p ...string) {
+		brk.Notify(p...)
+		if received(sub.C()) {
+			changed, _ := sub.Take()
+			slices.Sort(changed)
+			takes = append(takes, changed)
+		}
+	}
+	w := newChamberWriter(storage.NewChambers(newBigCache(t), true), notify)
+	for _, p := range []string{"/a/", "/a/x/", "/a/y/"} {
+		if _, err := w.Write(ctx, writeRequest{Path: p, Operation: PutOperation, Body: mustChamber(t, `{"rules":{}}`), Actor: "tester"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	takes = nil
+	if _, err := w.Write(ctx, writeRequest{Path: "/a/", Operation: DeleteOperation, Recursive: true, Actor: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]string{{"/a/", "/a/x/", "/a/y/"}}; !slices.EqualFunc(takes, want, slices.Equal) {
+		t.Errorf("a recursive delete was taken as %v, want %v", takes, want)
 	}
 }
 
