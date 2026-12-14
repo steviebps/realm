@@ -123,6 +123,7 @@ func runServer(cmd *cobra.Command) error {
 	}
 
 	draining, drainStreams := make(chan struct{}), make(chan struct{})
+	requestTimeout := realmhttp.DefaultHandlerTimeout
 	drainPeriod := streamDrainPeriod
 	if devMode {
 		// nothing to hand over to: stop at once
@@ -134,7 +135,7 @@ func runServer(cmd *cobra.Command) error {
 	if serverConfig.MaxSubtreeChambers < 0 {
 		return fmt.Errorf("invalid maxSubtreeChambers %d: want a positive number, or 0 for the default", serverConfig.MaxSubtreeChambers)
 	}
-	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: realmhttp.DefaultHandlerTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: drainStreams, StreamDrainPeriod: drainPeriod, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression})
+	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: requestTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: drainStreams, StreamDrainPeriod: drainPeriod, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression})
 	if err != nil {
 		return err
 	}
@@ -158,7 +159,7 @@ func runServer(cmd *cobra.Command) error {
 	if certs != nil {
 		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.GetCertificate}
 	}
-	drainOnShutdown(server, drainStreams, drainPeriod, cancelBase)
+	drainOnShutdown(server, drainStreams, drainPeriod, requestTimeout, cancelBase)
 
 	served := make(chan error, 1)
 	go func() {
@@ -204,13 +205,13 @@ const streamDrainPeriod = 15 * time.Second
 // drainOnShutdown makes server, once Shutdown has closed its listeners, end
 // its watch streams over period (closing drainStreams; see
 // realmhttp.HandlerConfig.StreamDrain). Requests in flight finish on their
-// own; cancelBase, the context requests run under, is cancelled only once
-// the streams and those requests have had their time, for any that ignore
-// both.
-func drainOnShutdown(server *http.Server, drainStreams chan<- struct{}, period time.Duration, cancelBase context.CancelFunc) {
+// own, within requestTimeout; cancelBase, the context requests run under, is
+// cancelled only once the streams and those requests have had their time,
+// for any that ignore both.
+func drainOnShutdown(server *http.Server, drainStreams chan<- struct{}, period, requestTimeout time.Duration, cancelBase context.CancelFunc) {
 	server.RegisterOnShutdown(func() {
 		close(drainStreams)
-		time.AfterFunc(max(period, realmhttp.DefaultHandlerTimeout), cancelBase)
+		time.AfterFunc(max(period, requestTimeout), cancelBase)
 	})
 }
 
