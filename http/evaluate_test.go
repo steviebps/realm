@@ -273,6 +273,79 @@ func TestEvaluateKeys(t *testing.T) {
 	}
 }
 
+// TestEvaluateKeysShareReads verifies that evaluations made with an evaluate
+// key, which browsers make on every page and poll with, share the reads that
+// streams share rather than each reading storage, and still see a write at
+// once; and that callers that may write read storage every time.
+func TestEvaluateKeysShareReads(t *testing.T) {
+	old := sharedViewsTTL
+	// the shared reads outlast the test, however slowly it runs
+	sharedViewsTTL = time.Hour
+	t.Cleanup(func() { sharedViewsTTL = old })
+
+	stg := &countingStorage{Storage: newBigCache(t)}
+	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, true), Auth: adminKeyAuth(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	write := func(value string) {
+		t.Helper()
+		body := `{"rules":{"f":{"type":"string","value":"` + value + `"}}}`
+		if status, out := call(t, nil, http.MethodPost, srv.URL+"/v1/chambers/prod/web/", body, testAdminKey); status != http.StatusCreated {
+			t.Fatalf("write %s = %d %v", value, status, out.Errors)
+		}
+	}
+	token := func(access string) string {
+		t.Helper()
+		status, out := call(t, nil, http.MethodPost, srv.URL+"/v1/keys", fmt.Sprintf(`{"name":%q,"access":%q,"path":"/prod/"}`, access, access), testAdminKey)
+		var created createdKey
+		if status != http.StatusCreated || json.Unmarshal(out.Data, &created) != nil {
+			t.Fatalf("create %s key = %d %s", access, status, out.Data)
+		}
+		return created.Token
+	}
+	evaluate := func(token string) string {
+		t.Helper()
+		status, out := call(t, nil, http.MethodPost, srv.URL+"/v1/evaluate/prod/web/", `{"key":"u1"}`, token)
+		var res evaluateResponse
+		if status != http.StatusOK || json.Unmarshal(out.Data, &res) != nil {
+			t.Fatalf("evaluate = %d %s %v", status, out.Data, out.Errors)
+		}
+		return fmt.Sprint(res.Flags["f"].Value)
+	}
+	evaluateKey, writeKey := token("evaluate"), token("write")
+
+	write("one")
+	stg.reset()
+	const evaluations = 20
+	for range evaluations {
+		if got := evaluate(evaluateKey); got != "one" {
+			t.Fatalf("evaluate key got %q, want one", got)
+		}
+	}
+	if reads := stg.count("/prod/web/"); reads != 1 {
+		t.Errorf("%d evaluations with an evaluate key read the chamber %d times, want them to share one read", evaluations, reads)
+	}
+
+	write("two")
+	if got := evaluate(evaluateKey); got != "two" {
+		t.Errorf("evaluate key after a write got %q, want two", got)
+	}
+
+	stg.reset()
+	for range 3 {
+		if got := evaluate(writeKey); got != "two" {
+			t.Fatalf("write key got %q, want two", got)
+		}
+	}
+	if reads := stg.count("/prod/web/"); reads != 3 {
+		t.Errorf("3 evaluations with a write key read the chamber %d times, want each to read it", reads)
+	}
+}
+
 func TestEvaluateRefusesSecretKeysFromBrowsers(t *testing.T) {
 	srv := newAuthTestServer(t)
 	admin := srv.signIn(t, "admin@example.com")

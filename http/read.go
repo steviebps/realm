@@ -34,7 +34,10 @@ import (
 //   - Which reads are shared. Ordinary requests read storage directly, so a
 //     client always sees its own writes, even through another replica.
 //     Watch streams, which a write wakes all at once, share their reads and
-//     the views built from them (see sharedViews), once per change.
+//     the views built from them (see sharedViews), once per change, and so
+//     do evaluations with an evaluate key, which browsers make on every
+//     page and poll with: such a key cannot write, so its caller has no
+//     write of its own to see.
 //
 // A read's revision (X-Realm-Revision, an event's id) is the highest storage
 // revision among the chambers its view is built from (see

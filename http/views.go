@@ -48,11 +48,12 @@ var sharedViewsTTL = 30 * time.Second
 // itself, the streams on a replica share the reads, so each stored chamber is
 // read at most once per change, and the views built from them.
 //
-// Chamber and evaluation streams share them too (see chamberReader).
+// Chamber and evaluation streams share them too, and so do evaluations with
+// an evaluate key (see chamberReader).
 //
 // A stream shares only what was read after the latest change the broker
 // announced before it asked, so a stream woken by a change never receives a
-// view read before that change. Ordinary requests read storage directly: a
+// view read before that change. Other requests read storage directly: a
 // change made through another replica of a Watchable backend is announced
 // only after it is read back from the change feed, so a shared read could
 // miss a client's own write.
