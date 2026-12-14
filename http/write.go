@@ -32,13 +32,14 @@ type chamberWriter struct {
 	// chambers are the server's chambers; their storage holds their
 	// history too.
 	chambers *storage.Chambers
-	// notify announces a change of a chamber (see broker.Notify).
-	notify func(path string)
+	// notify announces one write's changes of the chambers at paths, together
+	// (see broker.Notify).
+	notify func(paths ...string)
 }
 
 // newChamberWriter returns the chamberWriter of the server's chambers,
 // announcing changes with notify.
-func newChamberWriter(chambers *storage.Chambers, notify func(path string)) *chamberWriter {
+func newChamberWriter(chambers *storage.Chambers, notify func(paths ...string)) *chamberWriter {
 	return &chamberWriter{chambers: chambers, notify: notify}
 }
 
@@ -122,13 +123,15 @@ func (cw *chamberWriter) Write(ctx context.Context, req writeRequest) (writeResu
 	// Backends without transactions apply a write's changes one at a time,
 	// so part of a failed one may have landed: let streams look.
 	landed := errorStatus(err) >= http.StatusInternalServerError
+	var changed []string
 	if (err == nil && !recursive) || landed {
-		cw.notify(req.Path)
+		changed = append(changed, req.Path)
 	}
 	// each deleted chamber is announced, as a change feed announces each
-	// key: subtree streams learn which went
-	for _, p := range res.Deleted {
-		cw.notify(p)
+	// key, so subtree streams learn which went: all at once, as one change
+	changed = append(changed, res.Deleted...)
+	if len(changed) > 0 {
+		cw.notify(changed...)
 	}
 	return res, err
 }

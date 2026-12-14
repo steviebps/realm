@@ -365,7 +365,10 @@ subscription overflows and the stream **resyncs**: it lists the subtree
 again, sends every view, then `deleted` for each path it had sent that the
 new listing lacks, then `synced`. A recursive delete notifies each deleted
 path, as a `Watchable` change feed announces each key, so streams learn
-which chambers went. Each stream keeps a hash of the last data it sent for
+which chambers went. Without a feed, the handler notifies them all at once
+(`broker.Notify` records every path before it signals), so a stream that
+wakes to the delete takes it whole, and resyncs when it is too large.
+Each stream keeps a hash of the last data it sent for
 each path and sends only views that differ, so a write that leaves a view
 unchanged sends nothing; the events from one change are buffered and flushed
 together. A subtree that grows past `MaxSubtreeChambers` ends its stream, and
