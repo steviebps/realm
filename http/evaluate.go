@@ -105,8 +105,7 @@ func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 		// them, so their evaluations share the reads streams share; such a
 		// key cannot write, so its caller has no write of its own to see
 		// (see chamberReader).
-		evaluateKey := p.Kind == auth.KindKey && p.Access == auth.AccessEvaluate
-		ev, err := reader.Evaluate(ctx, path, ec, evaluateKey)
+		ev, err := reader.Evaluate(ctx, path, ec, p.IsEvaluateKey())
 		if err != nil {
 			fail(err)
 			return

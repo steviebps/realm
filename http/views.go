@@ -130,13 +130,13 @@ func shared[T any](ctx context.Context, s *sharedViews, pick func(*viewGeneratio
 	g := s.generation()
 	m := pick(g)
 	c, ok := m[key]
-	if !ok && len(m) >= maxSharedReads {
-		// read without keeping it: anyone holding a published evaluate key
-		// may ask for any number of paths
-		s.mu.Unlock()
-		return load(ctx, g)
-	}
 	if !ok {
+		if len(m) >= maxSharedReads {
+			// read without keeping it: anyone holding a published evaluate
+			// key may ask for any number of paths
+			s.mu.Unlock()
+			return load(ctx, g)
+		}
 		c = &sharedCall[T]{done: make(chan struct{})}
 		m[key] = c
 		go func() {

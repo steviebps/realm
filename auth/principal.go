@@ -232,6 +232,13 @@ func (p *Principal) IsAdmin() bool {
 	return p != nil && p.Kind != KindKey && p.Role >= RoleAdmin
 }
 
+// IsEvaluateKey reports whether p presented an evaluate key: the key
+// browsers use, published in web pages, which can evaluate and do nothing
+// else, so it never writes.
+func (p *Principal) IsEvaluateKey() bool {
+	return p != nil && p.Kind == KindKey && p.Access == AccessEvaluate
+}
+
 // IsSecretKey reports whether p presented a key that must never reach a
 // browser: a read or write key, or the admin key.
 func (p *Principal) IsSecretKey() bool {

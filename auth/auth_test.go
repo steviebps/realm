@@ -106,6 +106,11 @@ func TestPrincipalPermissions(t *testing.T) {
 			if got := tt.p.CanReadCatalog(); got != wantCatalog {
 				t.Errorf("CanReadCatalog = %v, want %v", got, wantCatalog)
 			}
+			// the server shares reads for evaluate keys, which never write
+			wantEvaluateKey := tt.p == evalKey || tt.p == rootEvalKey
+			if got := tt.p.IsEvaluateKey(); got != wantEvaluateKey || (got && tt.write) {
+				t.Errorf("IsEvaluateKey = %v, want %v (CanWrite %v)", got, wantEvaluateKey, tt.write)
+			}
 		})
 	}
 }
