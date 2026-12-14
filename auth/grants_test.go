@@ -62,6 +62,11 @@ func TestGrantStore(t *testing.T) {
 	if len(added.ID) != 16 || added.CreatedAt.IsZero() || !reflect.DeepEqual(added, want) {
 		t.Fatalf("Add = %+v, want %+v, with an ID and a time", added, want)
 	}
+	// the next grant is newer, even on a coarse clock (Windows'), so that
+	// List's order is the order they were added
+	for !time.Now().After(added.CreatedAt) {
+		time.Sleep(time.Millisecond)
+	}
 	// "/" covers every chamber, as it does in the config
 	everywhere, err := grants.Add(ctx, NewGrantRequest{Role: "viewer", Grant: Grant{Domains: []string{"partner.io"}, Paths: []string{"/prod/", "/"}}}, grantAdmin)
 	if err != nil || everywhere.Paths != nil {
