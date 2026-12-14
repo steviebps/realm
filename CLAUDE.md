@@ -47,15 +47,22 @@ viewer / editor / admin roles for the UI, granted by email, domain, GitHub
 organization, or **group** (an OIDC provider's `groupsClaim`, or GitHub
 teams, as `<provider>:<group>`), each on every chamber or
 only beneath a grant's `paths` (per-path roles; admins are realm-wide),
-in the config or, with a signing key, as **stored grants** that admins add
+in the config or as **stored grants** that admins add
 and remove at `/v1/grants` and on the UI's Access page (editor or viewer
 only; they add to the config's).
 Every access change (a key created or revoked, a grant stored or removed,
 a config's access settings loaded) is an entry of the **signed access log**
-(`/_realm/access/`), hash-chained and, with `auth.signingKey` (ECDSA
-P-256), signed: realm's API keys and stored grants are what it says, so
-someone who can only write the storage cannot add one; admins read it, and repair it after a failed check, at `/v1/access`
-and on the UI's Access page (a banner tells them of a failed check).
+(`/_realm/access/`), hash-chained and signed (ECDSA P-256): realm's API
+keys and stored grants are what it says, so someone who can only write the
+storage cannot add one; admins read it, repair it after a failed check, and
+confirm what a fallback key signed after a rotation, at `/v1/access` and on
+the UI's Access page (a banner tells them of a failed check). Every server
+of an install shares one **secret** (`auth.secret`, `realm_secret_…`), from
+which it derives the key of its cookies and the key that signs the log
+(HKDF, `auth/secrets.go`); the config lists only admin keys' hashes
+(`adminKeyHashes`), and refers to every secret (`${NAME}`,
+`${file:/path}`, `utils.ResolveRef`), refusing one written into it;
+`realm generate` makes them.
 Browsers use **server-side evaluation** (`POST /v1/evaluate/<path>`, with
 public `evaluate` keys) through the **TypeScript SDK** (`sdk/typescript`),
 which also evaluates locally for Node services, and renders React pages on
@@ -185,10 +192,10 @@ model.
   parents included. Keys are kept, hashed, in the signed access log (`AccessLog`,
   `auth/accesslog.go`: entries at `/_realm/access/<seq>/`, each holding the
   hash of the one before and a signature from `auth/signing.go`; a server
-  starts from the newest checkpoint, and with a signing key ignores every
-  entry from the first that fails its checks, refusing access changes
-  (`ErrAccessChangesRefused`) until a repair; `/_realm/keys/` is read only
-  to move keys into the log, and kept current for older servers); sessions are encrypted
+  starts from the newest checkpoint, and ignores every entry from the
+  first that fails its checks, refusing access changes
+  (`ErrAccessChangesRefused`) until a repair; entries a fallback secret's
+  key signed wait for an admin's `Confirm`); sessions are encrypted
   cookies; roles are recomputed on every request from the config and the
   stored grants (`Config.rolesFor`: each role in `AccessConfig` takes one
   `Grant` or a list, and a grant's `Paths` limit it; its `Groups`, checked
@@ -204,12 +211,12 @@ model.
 | Path | Role |
 |---|---|
 | `main.go` | Entry point → `cmd.Execute()` |
-| `cmd/` | Cobra CLI: `root.go`, `server.go`, `config.go`, `client*.go` |
+| `cmd/` | Cobra CLI: `root.go`, `server.go`, `config.go`, `client*.go`, `generate.go` (`realm generate secret` / `admin-key`) |
 | `pkg/` | Core domain + SDK (package `realm`); the snapshot flag reads evaluate against in `snapshot.go` (`chamberSnapshot` for `WithPath`, `subtreeSnapshot` for `WithPathTemplate`: the only place the two modes differ; both hold their views in a `viewSet`, which owns their lock and version: change them only through its `edit` / `editIf`), refresh in `refresh.go`, `realm.flag.evaluations` for getters in `evaluations.go` (each `ChamberEntry` a Realm builds finds a flag's counters on its first read, so later reads never allocate), path templates in `template.go` (parse, resolve), subtree reads and streams in `subtree.go` (what each stream event does to the views held is `subtreeSync`, which holds no lock and does no I/O) |
 | `pkg/storage/` | `Storage` interface + backends (`file`, `boltdb`, `bigcache`, `gcs`, `s3`, `postgres`, `etcd`; `gcs` and `s3` share the object layout in `bucket.go`) and the `cacheable` wrapper; backends self-register in `StorageOptions`; `chambers.go`: `Chambers`, the one place chambers are read (the backend as `Store`, for writes and metadata, and whether chambers inherit; `View`, `Lineage`, `Layer`, `LineageFrom`, `ViewFrom`, `ReadTree`), reusing unchanged chambers' parses and merged views via `chambers_cache.go`; `open.go`: `Open`, which the server starts from (creates the backend, creates the root chamber, closing the backend if that fails, and returns its `Chambers`); optional `Transactional` / `Watchable` / `Locker` capabilities and `Update` in `txn.go` (callers ask `CanScan`, `ChangeFeed`, `Health` rather than type-asserting), and `Scanner` (every entry below a prefix without listing each level: one range read on `postgres`, `etcd`, `boltdb`; one listing and `Get`s ten at a time on `gcs` and `s3`, shared in `bucket.go`; one pass on `bigcache`; the source's `ScanKeys`, then each key from the cache or else the source, on `cacheable` over a `Scanner`) and `getInOrder` (the `Get`s, in key order) in `scan.go`; `feed.go`: `changeFeed`, the change feed shared by `postgres` and `etcd` (running Watches, restart backoff, staleness, `Health`, the feed age metric, `Close`), each supplying one `feedSession` (LISTEN and catch-up; an etcd watch); `file_{unix,windows,other}.go` hold the file backend's per-platform locking; `subtree.go`: `ListTree` (the paths below a root, capped; one `ScanKeys` on a `Scanner`), the tree walk behind `Chambers.ReadTree` (each view, reading each chamber once, with one `Scan` when it can), `ScanLayers`, `ReadLayers` (`ScanLayers` or a read each) |
 | `internal/evaluations/` | The process-wide counters of `realm.flag.evaluations` (by flag, path, rule) that `pkg` and `http/evaluate.go` add to, observed when the meter provider collects; internal so SDK users cannot add to them. `evaluationstest/` collects them in tests |
 | `client/http.go` | `HttpClient` used by both CLI and SDK (sends `Token` as a bearer API key, and the user a request's context names with `WithOnBehalfOf` as `X-Realm-On-Behalf-Of`, `api.OnBehalfOfHeader`) |
-| `auth/` | API keys and stored grants (`grants.go`), the signed access log that keeps them (`accesslog.go`) and its signing key (`signing.go`), sessions, OIDC / GitHub providers, roles; `authtest/` is a fake OIDC issuer for tests |
+| `auth/` | API keys and stored grants (`grants.go`), the signed access log that keeps them (`accesslog.go`) and its signing key (`signing.go`), the credential formats and what realm derives from `auth.secret` (`secrets.go`), sessions, OIDC / GitHub providers, roles; `authtest/` is a fake OIDC issuer, and known secrets, for tests |
 | `sdk/typescript/` | TypeScript SDK: `ServerClient` (local evaluation, a port of `pkg/targeting.go`; what it follows is a `Source` in `src/source.ts`: `ChamberSource` for `path`, `SubtreeSource` for `pathTemplate` via `src/template.ts` and `src/subtree.ts`, as the Go SDK's `pkg/snapshot.go`; `src/validate.ts` refuses the chambers Go's `json.Unmarshal` refuses), `BrowserClient` (server evaluation; `src/storage.ts` caches evaluated values per context for offline start), the `meter` option's `realm.flag.evaluations` in `src/metrics.ts` (structural OTel types, no dependency), visitor IDs (`src/visitor.ts`: a random key in a first-party cookie for visitors who aren't signed in, read by `serverVisitorId` from a request and `browserVisitorId` from `document.cookie`), and `@steviebps/realm-sdk/react` (`src/react.ts`: provider + hooks over a `BrowserClient`; server rendering and hydration read the client's construction-time `initialState` / `bootstrap`, made by `ServerClient.initialState`) |
 | `sdk/schema/` | The API's contract, built into the server by `schema.go` and served at `/v1/openapi.json` and `/v1/realm.schema.json` (`http/contract.go`). `openapi.json`: an OpenAPI 3.2 document of every route, its responses, and its streams (`itemSchema`), referring to the wire schema beside it; held to the routes, methods, and public operations the server serves by `http/contract_test.go`, checked as OpenAPI by `sdk/typescript/test/openapi.test.ts`, and against a real server's responses and events by `test/openapi.e2e.test.ts` (`make e2e`). `realm.schema.json`: a JSON Schema (draft 2020-12) of the wire types, as realm writes them and its writes accept (the root is a chamber; the rest are `$defs`), strict where reads are lenient. Held to the Go types (`Schema` for constraint keywords), `shape` tables, and the `flagTypes`, `operators`, and `lifecycles` realm knows by `pkg/wireschema_test.go`; to `src/types.ts`, and the conformance cases, by `sdk/typescript/test/schema.test.ts`. `docs/`: the API reference, one HTML page rendered from both documents (`Render`: a strict model of them in `model.go`, put into words in `view.go`, the markdown subset descriptions use in `markdown.go`, `page.html.tmpl`, `style.css`, whose hash is `StyleHash`) |
 | `sdk/conformance/` | Cases the Go and TypeScript tests both run: `evaluation.json` (evaluation, the rule that serves each flag, and the chambers every SDK refuses to read; `pkg/conformance_test.go`), `subtree.json` (path-template resolution; `pkg/template_test.go`, `test/subtree.test.ts`), `stream.json` (how subtree stream events change the views held; `pkg/stream_conformance_test.go`, `test/subtree.test.ts`), `constraints.json` (constraint schemas and values; `pkg/schema_test.go`, `http/realm-ui/src/utils/constraints.test.ts`), `refresh.json` (when an SDK reads, watches, backs off, and polls, and what it serves meanwhile, against a scripted server: `pkg/refresh_conformance_test.go` on `testing/synctest`'s virtual clock with an in-memory transport (`HttpClientConfig.Transport`), `test/refresh.test.ts` on fake timers) |
@@ -217,7 +224,7 @@ model.
 | `api/response.go` | Shared HTTP response envelope |
 | `trace/otel.go` | OpenTelemetry setup |
 | `helper/logging/` | zerolog `TracedLogger` (context-aware, trace-correlated) |
-| `utils/` | JSON read/write + path helpers |
+| `utils/` | JSON read/write + path helpers; `ResolveRef`, the `${NAME}` / `${file:/path}` references the config gives secrets as |
 
 ## Common commands
 

@@ -6,7 +6,8 @@ import { FakeRealm, failure, signedIn } from '../test/server.ts';
 import { renderApp } from '../test/render.tsx';
 
 // The Access page against a fake realm: the access log, a page at a time, a log that failed its checks and its
-// repair, and the banner that tells admins about it everywhere else.
+// repair, the banner that tells admins about it everywhere else, and the entries a fallback key signed, which an admin
+// confirms after rotating the server secret.
 
 const key = (fields: Partial<ApiKey> & Pick<ApiKey, 'id' | 'name' | 'access'>): ApiKey => ({
   path: '/',
@@ -24,7 +25,8 @@ const log: AccessLogEntry[] = [
     time: '2026-01-01T00:00:00Z',
     actor: 'realm',
     kind: 'checkpoint',
-    reason: 'imported',
+    reason: 'periodic',
+    signedBy: 'aaaa1111bbbb2222',
     state: { keys: { k1: web } },
   },
   {
@@ -39,8 +41,9 @@ const log: AccessLogEntry[] = [
         editors: [{ groups: ['example:eng'], paths: ['/prod/'] }],
       },
       providers: [{ name: 'example', type: 'oidc', issuer: 'https://id.example.com', groupsClaim: 'groups' }],
-      adminKey: 'cccc3333dddd4444',
+      adminKeys: ['cccc3333dddd4444', 'eeee5555ffff6666'],
       signingKey: 'aaaa1111bbbb2222',
+      fallbackSigningKeys: ['9999888877776666'],
     },
   },
   {
@@ -65,6 +68,7 @@ const log: AccessLogEntry[] = [
 const realm = (entries: AccessLogEntry[] = log) => {
   const server = new FakeRealm().seed({ '/': { rules: {} } }).install();
   server.me = signedIn({ role: 'admin' });
+  server.signingKey = 'aaaa1111bbbb2222';
   server.accessLog = entries;
   return server;
 };
@@ -121,20 +125,21 @@ test('the page lists each entry, newest first, with who changed what, and when',
   assert.match(settings.textContent ?? '', /Admins\s*sam@example\.com, on every chamber/);
   assert.match(settings.textContent ?? '', /Editors\s*group example:eng, on \/prod\//);
   assert.match(settings.textContent ?? '', /example \(oidc\), issuer https:\/\/id\.example\.com, groups claim groups/);
-  assert.match(settings.textContent ?? '', /Admin key\s*cccc3333dddd4444/);
+  assert.match(settings.textContent ?? '', /Admin keys\s*cccc3333dddd4444\s*eeee5555ffff6666/);
   assert.match(settings.textContent ?? '', /Signing key\s*aaaa1111bbbb2222/);
+  assert.match(settings.textContent ?? '', /Fallback signing keys\s*9999888877776666/);
 
-  const imported = row(1);
-  assert.ok(imported.getByText('Imported 1 API key kept before the access log'));
-  assert.ok(imported.getByText('unsigned'));
+  const checkpoint = row(1);
+  assert.ok(checkpoint.getByText('Checkpoint of 1 API key'));
+  assert.equal(checkpoint.getByTitle('Signed with key aaaa1111bbbb2222').textContent, 'signed');
 
   assert.match(
     screen.getByText(/^Newest entry/).textContent ?? '',
-    /^Newest entry this server applied: #4, hash hash-4$/
+    /^Newest entry this server applied: #4, hash hash-4\. This server signs with key aaaa1111bbbb2222\.$/
   );
-  // a healthy log needs no repair, and a signed one no warning
+  // a healthy log needs no repair, and nothing waits for confirmation
   assert.ok(!screen.queryByRole('button', { name: /Repair/ }));
-  assert.ok(!screen.queryByText(/does not sign the access log/));
+  assert.ok(!screen.queryByRole('button', { name: /Confirm/ }));
 });
 
 test('older entries load a page at a time', async () => {
@@ -205,11 +210,49 @@ test('a rollback is not repaired from the page', async () => {
   assert.ok(!row(4).queryByText('ignored'));
 });
 
-test('a server that does not sign its access log says so', async () => {
-  const server = realm();
-  server.signed = false;
-  renderApp('/_realm/access');
-  assert.ok(await screen.findByText(/This server does not sign the access log/));
+/** The log after the server secret was rotated: entries 3 and 4, after the newest checkpoint, signed with the old key. */
+const rotated = (): AccessLogEntry[] =>
+  log.map((entry) => (entry.seq >= 3 ? { ...entry, signedBy: '9999888877776666' } : entry));
+
+test('after a rotation, the entries a fallback key signed wait for an admin to confirm them', async () => {
+  const server = realm(rotated());
+  server.fallbackSigningKeys = ['9999888877776666'];
+  const { user } = renderApp('/_realm/access');
+  const notice = await screen.findByText(/signed with a fallback key/);
+  assert.match(notice.textContent ?? '', /Review them, and the API keys and grants as they stand/);
+  for (const seq of [4, 3]) {
+    assert.equal(
+      row(seq).getByTitle('Signed with fallback key 9999888877776666: an admin has yet to confirm it').textContent,
+      'awaiting confirmation'
+    );
+  }
+  // the checkpoint before them is not in question
+  assert.ok(!row(1).queryByText('awaiting confirmation'));
+
+  await user.click(screen.getByRole('button', { name: 'Confirm…' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Confirm the entries a fallback key signed?' }));
+  assert.match(dialog.getByText(/^Confirming writes/).textContent ?? '', /signed with this server.s key/);
+  await user.click(dialog.getByRole('button', { name: 'Confirm' }));
+
+  await waitFor(() => assert.equal(server.sent('POST', '/v1/access/checkpoint').length, 1));
+  assert.ok(await screen.findByText('Confirmed the entries a fallback key signed'));
+  await waitFor(() => assert.ok(!screen.queryByText(/signed with a fallback key/)));
+  assert.ok(!row(3).queryByText('awaiting confirmation'));
+  assert.ok(!screen.queryByRole('dialog', { name: 'Confirm the entries a fallback key signed?' }));
+});
+
+test('a confirmation that fails says why, and keeps the dialog open', async () => {
+  const server = realm(rotated());
+  server.fallbackSigningKeys = ['9999888877776666'];
+  server.on((call) =>
+    call.path === '/v1/access/checkpoint' ? failure(409, 'the access log has nothing to confirm') : undefined
+  );
+  const { user } = renderApp('/_realm/access');
+  await user.click(await screen.findByRole('button', { name: 'Confirm…' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Confirm the entries a fallback key signed?' }));
+  await user.click(dialog.getByRole('button', { name: 'Confirm' }));
+  assert.ok(await dialog.findByText(/nothing to confirm/));
+  assert.ok(screen.getByRole('dialog', { name: 'Confirm the entries a fallback key signed?' }));
 });
 
 test('the user menu offers the Access page to admins only', async () => {

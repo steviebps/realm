@@ -117,6 +117,12 @@ func NewEtcdStorage(conf map[string]string) (Storage, error) {
 	if err != nil {
 		return nil, err
 	}
+	var password string
+	if conf["password"] != "" {
+		if password, err = utils.ResolveSecretRef("etcd 'password'", conf["password"]); err != nil {
+			return nil, err
+		}
+	}
 	client, err := clientv3.New(clientv3.Config{
 		Endpoints:   endpoints,
 		DialTimeout: etcdTimeout,
@@ -127,7 +133,7 @@ func NewEtcdStorage(conf map[string]string) (Storage, error) {
 		PermitWithoutStream:  true,
 		TLS:                  tlsConf,
 		Username:             conf["username"],
-		Password:             utils.ExpandEnvRef(conf["password"]),
+		Password:             password,
 		// realm reports what goes wrong itself
 		Logger: zap.NewNop(),
 	})

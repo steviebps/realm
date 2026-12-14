@@ -4,7 +4,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -18,9 +17,10 @@ type sealer struct {
 	aead cipher.AEAD
 }
 
-func newSealer(secret string) (*sealer, error) {
-	key := sha256.Sum256([]byte(secret))
-	block, err := aes.NewCipher(key[:])
+// newSealer returns a sealer whose AES-256-GCM key is key, derived from
+// auth.secret.
+func newSealer(key []byte) (*sealer, error) {
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}

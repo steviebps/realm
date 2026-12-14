@@ -6,7 +6,7 @@ import { checkExchange, type Exchange, operations, seen } from './contract.js';
 // document, sdk/schema/openapi.json, through every operation it describes.
 // scripts/e2e.sh runs it twice: against a server without auth
 // (REALM_E2E_ADDRESS), and against one with an admin key
-// (REALM_E2E_ADMIN_ADDRESS, REALM_E2E_ADMIN_KEY) and a signing key, which
+// (REALM_E2E_ADMIN_ADDRESS, REALM_E2E_ADMIN_KEY) and a server secret, which
 // serves the sign-in, key, grant, and access log routes.
 const address = process.env.REALM_E2E_ADDRESS;
 const adminAddress = process.env.REALM_E2E_ADMIN_ADDRESS;
@@ -22,6 +22,7 @@ const needAuth = [
   'removeGrant',
   'readAccessLog',
   'repairAccessLog',
+  'confirmAccessLog',
   'signIn',
   'signInCallback',
   'signOut',
@@ -258,16 +259,19 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
 
     const log = await send(`${adminAddress}/v1/access?limit=2`, { token: adminKey });
     expect(log.status).toBe(200);
-    const page = JSON.parse(log.body).data as { entries: { seq: number; kind: string; signedBy?: string }[]; signed: boolean };
-    expect(page.signed).toBe(true);
+    const page = JSON.parse(log.body).data as { entries: { seq: number; kind: string; signedBy?: string }[]; signingKey: string };
+    expect(page.signingKey).toMatch(/^[0-9a-f]{16}$/);
     expect(page.entries.map((e) => e.kind)).toEqual(['keyRevoked', 'keyCreated']);
-    expect(page.entries.every((e) => e.signedBy)).toBe(true);
+    expect(page.entries.every((e) => e.signedBy === page.signingKey)).toBe(true);
     expect((await send(`${adminAddress}/v1/access?before=${page.entries[1]!.seq}`, { token: adminKey })).status).toBe(200);
     expect((await send(`${adminAddress}/v1/access?limit=some`, { token: adminKey })).status).toBe(400);
     expect((await send(`${adminAddress}/v1/access`, { token })).status).toBe(401);
 
-    // a log that passes its checks has nothing to repair
+    // a log that passes its checks has nothing to repair, and one no
+    // fallback key signed nothing to confirm
     expect((await send(`${adminAddress}/v1/access/repair`, { method: 'POST', token: adminKey })).status).toBe(409);
+    expect((await send(`${adminAddress}/v1/access/checkpoint`, { method: 'POST', token: adminKey })).status).toBe(409);
+    expect((await send(`${adminAddress}/v1/access/checkpoint`, { method: 'POST', token })).status).toBe(401);
   });
 
   it('manages stored grants', async () => {

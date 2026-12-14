@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"html"
@@ -55,9 +54,6 @@ func New(ctx context.Context, cfg Config, strg storage.Storage) (*Authenticator,
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	if cfg.signer == nil {
-		logging.Ctx(ctx).WarnCtx(ctx).Msg("auth.signingKey is not set: the access log is unsigned, so whoever can write realm's storage can add an API key")
-	}
 	log, err := openAccessLog(ctx, strg, &cfg)
 	if err != nil {
 		return nil, err
@@ -65,7 +61,7 @@ func New(ctx context.Context, cfg Config, strg storage.Storage) (*Authenticator,
 	a := &Authenticator{cfg: &cfg, keys: &KeyStore{log: log}, grants: &GrantStore{log: log, cfg: &cfg}, log: log, providers: map[string]provider{}}
 	if len(cfg.Providers) > 0 {
 		var err error
-		if a.sealer, err = newSealer(cfg.SessionSecret); err != nil {
+		if a.sealer, err = newSealer(cfg.keys.cookie); err != nil {
 			return nil, err
 		}
 	}
@@ -134,7 +130,7 @@ type loginState struct {
 	Expires  int64  `json:"exp"`
 }
 
-// Authenticate returns the caller of r: the admin key or an API key
+// Authenticate returns the caller of r: an admin key or an API key
 // presented as a bearer token, or a user's session cookie. It returns nil
 // without error when the request carries no credentials, and an error when
 // they are invalid.
@@ -145,16 +141,7 @@ func (a *Authenticator) Authenticate(r *http.Request) (*Principal, error) {
 		if !strings.EqualFold(scheme, "Bearer") {
 			return nil, ErrInvalidKey
 		}
-		token = strings.TrimSpace(token)
-		if a.isAdminKey(token) {
-			p := adminKeyPrincipal
-			return &p, nil
-		}
-		key, err := a.keys.Verify(r.Context(), token)
-		if err != nil {
-			return nil, err
-		}
-		return key.Principal(), nil
+		return a.bearer(r.Context(), strings.TrimSpace(token))
 	}
 
 	if a.sealer == nil {
@@ -200,9 +187,36 @@ func (a *Authenticator) Authenticate(r *http.Request) (*Principal, error) {
 	return &Principal{Kind: KindUser, ID: s.Email, Name: s.Name, Provider: s.Provider, Role: role, Paths: paths}, nil
 }
 
-// isAdminKey reports whether token is the admin key declared in the config.
-func (a *Authenticator) isAdminKey(token string) bool {
-	return a.cfg.adminKeyHash != "" && subtle.ConstantTimeCompare([]byte(hashSecret(token)), []byte(a.cfg.adminKeyHash)) == 1
+// bearer returns the principal of token, presented as a bearer token: an
+// admin key the config lists the hash of, or an API key. A token of the
+// wrong format is refused before it is hashed. The server secret is never
+// presented: when it is, realm refuses it, and logs that it has leaked.
+func (a *Authenticator) bearer(ctx context.Context, token string) (*Principal, error) {
+	switch {
+	case isCredential(token, AdminKeyPrefix):
+		h, ok := matchAdminKey(a.cfg.adminKeys, token)
+		if !ok {
+			return nil, ErrInvalidKey
+		}
+		return adminKeyPrincipal(h.id), nil
+	case strings.HasPrefix(token, SecretPrefix):
+		for i, s := range a.cfg.secrets {
+			if sameSecret(token, s) {
+				setting := "auth.secret"
+				if i > 0 {
+					setting = fmt.Sprintf("auth.fallbackSecrets[%d]", i-1)
+				}
+				logging.Ctx(ctx).ErrorCtx(ctx).Str("setting", setting).
+					Msg("a request presented realm's server secret as a bearer token: the secret has leaked, so rotate it (see \"After a leak\" in docs/design/auth.md)")
+			}
+		}
+		return nil, ErrInvalidKey
+	}
+	key, err := a.keys.Verify(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	return key.Principal(), nil
 }
 
 func safeMethod(m string) bool {

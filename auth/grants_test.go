@@ -18,15 +18,14 @@ import (
 // grantAdmin is the administrator the config of grantServer names.
 const grantAdmin = "admin@example.com"
 
-// grantServer starts a replica over strg whose config, signed with
-// signingKey (unsigned when it is ""), names an administrator, grants
-// example.com viewer on /docs/, and has three providers: "idp", whose ID
-// tokens carry groups in their "groups" claim, "plain", whose carry none,
-// and "gh", GitHub.
-func grantServer(t *testing.T, strg storage.Storage, signingKey string, issuer *authtest.Issuer) (*Authenticator, *httptest.Server) {
+// grantServer starts a replica over strg whose config, with the server
+// secret secret, names an administrator, grants example.com viewer on
+// /docs/, and has three providers: "idp", whose ID tokens carry groups in
+// their "groups" claim, "plain", whose carry none, and "gh", GitHub.
+func grantServer(t *testing.T, strg storage.Storage, secret string, issuer *authtest.Issuer) (*Authenticator, *httptest.Server) {
 	t.Helper()
 	return realmServerOn(t, strg, func(c *Config) {
-		c.SigningKey = signingKey
+		c.Secret = authtest.Ref(t, secret)
 		c.Access = AccessConfig{
 			Admins:  Grants{{Emails: []string{grantAdmin}}},
 			Viewers: Grants{{Domains: []string{"example.com"}, Paths: []string{"/docs/"}}},
@@ -45,7 +44,7 @@ func editorOf(paths ...string) func(emails ...string) NewGrantRequest {
 
 func TestGrantStore(t *testing.T) {
 	ctx := context.Background()
-	private, _ := testSigningKey(t)
+	private := authtest.Secret
 	issuer := authtest.NewIssuer(t, "")
 	strg := newStorage(t)
 	a, _ := grantServer(t, strg, private, issuer)
@@ -111,8 +110,7 @@ func TestGrantStore(t *testing.T) {
 // TestGrantStoreRefuses refuses what a config would refuse, and what a
 // stored grant may not be.
 func TestGrantStoreTrims(t *testing.T) {
-	private, _ := testSigningKey(t)
-	a := startServer(t, newStorage(t), Config{SigningKey: private})
+	a := startServer(t, newStorage(t), Config{})
 	g, err := a.Grants().Add(context.Background(), NewGrantRequest{Role: "viewer", Grant: Grant{Emails: []string{" dev@other.io "}, Domains: []string{"partner.io\n"}}}, "admin")
 	if err != nil || !slices.Equal(g.Emails, []string{"dev@other.io"}) || !slices.Equal(g.Domains, []string{"partner.io"}) {
 		t.Errorf("Add = %+v, %v, want its values trimmed", g, err)
@@ -122,11 +120,10 @@ func TestGrantStoreTrims(t *testing.T) {
 // TestGrantStoreListsWhatCounts: a stored grant of a role realm never
 // stores gives nothing, and is not listed.
 func TestGrantStoreListsWhatCounts(t *testing.T) {
-	private, _ := testSigningKey(t)
 	strg := newStorage(t)
-	a := startServer(t, strg, Config{SigningKey: private})
+	a := startServer(t, strg, Config{})
 	writeEntry(t, strg, Entry{Seq: logOf(t, a).Newest.Seq + 1, Actor: "attacker", Kind: EntryGrantAdded,
-		Grant: &StoredGrant{ID: "feedfacefeedface", Role: "admin", Grant: Grant{Emails: []string{"mallory@other.io"}}}}, private)
+		Grant: &StoredGrant{ID: "feedfacefeedface", Role: "admin", Grant: Grant{Emails: []string{"mallory@other.io"}}}}, authtest.Secret)
 	if list, err := a.Grants().List(context.Background()); err != nil || len(list) != 0 {
 		t.Errorf("List = %+v, %v, want nothing", list, err)
 	}
@@ -134,7 +131,7 @@ func TestGrantStoreListsWhatCounts(t *testing.T) {
 
 func TestGrantStoreRefuses(t *testing.T) {
 	ctx := context.Background()
-	private, _ := testSigningKey(t)
+	private := authtest.Secret
 	a, _ := grantServer(t, newStorage(t), private, authtest.NewIssuer(t, ""))
 	someone := Grant{Emails: []string{"dev@other.io"}}
 	tests := []struct {
@@ -167,28 +164,12 @@ func TestGrantStoreRefuses(t *testing.T) {
 	}
 }
 
-// TestGrantsNeedSigningKey: without a signing key, realm stores no grants,
-// and lists the config's.
-func TestGrantsNeedSigningKey(t *testing.T) {
-	ctx := context.Background()
-	a := startServer(t, newStorage(t), Config{})
-	if _, err := a.Grants().Add(ctx, editorOf()("dev@other.io"), "admin"); !errors.Is(err, ErrGrantsNeedSigningKey) {
-		t.Errorf("Add = %v, want %v", err, ErrGrantsNeedSigningKey)
-	}
-	if err := a.Grants().Remove(ctx, "0123456789abcdef", "admin"); !errors.Is(err, ErrGrantsNeedSigningKey) {
-		t.Errorf("Remove = %v, want %v", err, ErrGrantsNeedSigningKey)
-	}
-	if list, err := a.Grants().List(ctx); err != nil || list == nil || len(list) != 0 {
-		t.Errorf("List = %#v, %v, want an empty list", list, err)
-	}
-}
-
 // TestStoredGrantRoles signs users in with stored grants, which add to the
 // config's, and follows them as they are added and removed on another
 // replica.
 func TestStoredGrantRoles(t *testing.T) {
 	ctx := context.Background()
-	private, _ := testSigningKey(t)
+	private := authtest.Secret
 	issuer := authtest.NewIssuer(t, "")
 	strg := newStorage(t)
 	a, srv := grantServer(t, strg, private, issuer)
@@ -290,7 +271,7 @@ func TestStoredGrantRoles(t *testing.T) {
 	})
 
 	t.Run("an admin grant is ignored", func(t *testing.T) {
-		// written with the signing key, which a server never does
+		// signed with the server secret's key, which a server never does
 		writeEntry(t, strg, Entry{Seq: logOf(t, a).Newest.Seq + 1, Time: dev.CreatedAt, Actor: "attacker", Kind: EntryGrantAdded,
 			Grant: &StoredGrant{ID: "feedfacefeedface", Role: "admin", Grant: Grant{Emails: []string{"mallory@other.io"}}}}, private)
 		stale()
@@ -325,10 +306,9 @@ func TestStoredGrantRoles(t *testing.T) {
 		a.log.strg = strg
 	})
 
-	t.Run("a replica without a signing key ignores them", func(t *testing.T) {
-		// it records its config, unsigned, so the signed replicas now
-		// find the log failing its checks: this runs last
-		_, unsignedSrv := grantServer(t, strg, "", issuer)
+	t.Run("a replica with another secret ignores them", func(t *testing.T) {
+		// the log fails its checks there, from the first entry
+		_, unsignedSrv := grantServer(t, strg, authtest.NewSecret(t), issuer)
 		issuer.SignInAs("someone@example.com", true)
 		browser := authtest.Browser(t)
 		if status, _ := get(t, browser, unsignedSrv.URL+"/v1/auth/login/idp"); status != http.StatusOK {
@@ -344,10 +324,8 @@ func TestStoredGrantRoles(t *testing.T) {
 // stored grant names one, though no grant in the config does.
 func TestGitHubTeamsOfStoredGrants(t *testing.T) {
 	ctx := context.Background()
-	private, _ := testSigningKey(t)
 	const emails = `[{"email":"octo@other.io","primary":true,"verified":true}]`
 	a, srv := realmServer(t, func(c *Config) {
-		c.SigningKey = private
 		c.Access = AccessConfig{Viewers: Grants{{GitHubOrgs: []string{"example-org"}}}}
 		c.Providers = []ProviderConfig{{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "secret"}}
 	})
@@ -383,9 +361,8 @@ func TestGrantsInCheckpointsAndRepairs(t *testing.T) {
 	defer func(n uint64) { checkpointEvery = n }(checkpointEvery)
 	checkpointEvery = 3
 	ctx := context.Background()
-	private, _ := testSigningKey(t)
 	strg := newStorage(t)
-	a := startServer(t, strg, Config{SigningKey: private})
+	a := startServer(t, strg, Config{})
 
 	var kept []string
 	for _, email := range []string{"a@other.io", "b@other.io", "c@other.io"} {
@@ -424,11 +401,11 @@ func TestGrantsInCheckpointsAndRepairs(t *testing.T) {
 	if checkpoint == nil || len(checkpoint.State.Grants) == 0 {
 		t.Fatalf("no periodic checkpoint holds grants: %q", kinds(logOf(t, a)))
 	}
-	if got := stored(t, startServer(t, strg, Config{SigningKey: private})); !slices.Equal(got, kept) {
+	if got := stored(t, startServer(t, strg, Config{})); !slices.Equal(got, kept) {
 		t.Errorf("a server started from the checkpoint lists %q, want %q", got, kept)
 	}
 
-	// an entry someone without the signing key wrote
+	// an entry someone without the server secret wrote
 	writeEntry(t, strg, Entry{Seq: logOf(t, a).Newest.Seq + 1, Actor: "attacker", Kind: EntryGrantAdded,
 		Grant: &StoredGrant{ID: "feedfacefeedface", Role: "editor", Grant: Grant{Emails: []string{"mallory@other.io"}}}}, "")
 	refreshed(t, a)

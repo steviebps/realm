@@ -29,6 +29,3 @@ const accessLog = infiniteQueryOptions({
 
 /** The access log, newest first, a page at a time. */
 export const useAccessLog = () => useInfiniteQuery(accessLog);
-
-/** Whether the server signs its access log, without which it keeps no stored grants; undefined until it is read. */
-export const useAccessLogSigned = () => useInfiniteQuery({ ...accessLog, select: (log) => log.pages[0].signed }).data;

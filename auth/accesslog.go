@@ -23,9 +23,9 @@ import (
 // The access log records every change to who may do what: an API key
 // created or revoked, a config loaded. It is append-only: each entry is
 // stored under its own key (entryKey), holds the hash of the entry before
-// it and, with auth.signingKey, a signature, so that someone who can only
-// write the storage cannot add to the log, change it, or remove from it
-// unnoticed. realm's API keys are what the log says: the state its entries
+// it and a signature, with the key realm derives from auth.secret, so that
+// someone who can only write the storage cannot add to the log, change it,
+// or remove from it unnoticed. realm's API keys are what the log says: the state its entries
 // build, from the newest checkpoint on. See docs/design/auth.md, "The
 // access log".
 
@@ -63,14 +63,9 @@ const (
 const (
 	// CheckpointPeriodic follows checkpointEvery entries.
 	CheckpointPeriodic = "periodic"
-	// CheckpointImported holds, unsigned, the keys of a server from before
-	// the log.
-	CheckpointImported = "imported"
-	// CheckpointAdopted signs the state of unsigned entries
-	// (auth.adoptUnsigned).
-	CheckpointAdopted = "adopted"
-	// CheckpointRotated is signed with a new signing key, so that entries
-	// signed with the old one need not be read again.
+	// CheckpointRotated adopts, once an admin has confirmed them
+	// (AccessLog.Confirm), the entries a fallback key signed, so that the
+	// fallback secret can be removed.
 	CheckpointRotated = "rotated"
 	// CheckpointRepaired holds the state as of the last good entry, after
 	// entries failed their checks.
@@ -94,8 +89,7 @@ type Entry struct {
 	Kind  EntryKind `json:"kind"`
 	// Prev is the hash of the entry before (hashBody); "" for the first.
 	Prev string `json:"prev,omitempty"`
-	// SignedBy is the fingerprint of the key that signed the entry; ""
-	// when it is unsigned.
+	// SignedBy is the fingerprint of the key that signed the entry.
 	SignedBy string `json:"signedBy,omitempty"`
 
 	// Key is the key created or revoked (keyCreated, keyRevoked).
@@ -129,12 +123,13 @@ type AccessState struct {
 type AccessSettings struct {
 	Access    GrantSettings      `json:"access"`
 	Providers []ProviderSettings `json:"providers,omitempty"`
-	// AdminKey is a fingerprint of the admin key; "" without one.
-	AdminKey string `json:"adminKey,omitempty"`
-	// SigningKey and PreviousSigningKeys are the fingerprints (keyID) of
-	// the signing keys.
-	SigningKey          string   `json:"signingKey,omitempty"`
-	PreviousSigningKeys []string `json:"previousSigningKeys,omitempty"`
+	// AdminKeys are the fingerprints of the admin keys, in the config's
+	// order.
+	AdminKeys []string `json:"adminKeys,omitempty"`
+	// SigningKey and FallbackSigningKeys are the fingerprints (keyID) of
+	// the signing keys derived from auth.secret and auth.fallbackSecrets.
+	SigningKey          string   `json:"signingKey"`
+	FallbackSigningKeys []string `json:"fallbackSigningKeys,omitempty"`
 }
 
 // GrantSettings are the grants of a config, by role.
@@ -176,8 +171,7 @@ const (
 	problemRollback = "rollback"
 )
 
-// LogProblem is why a server ignores entries of the access log. It exists
-// only with a signing key: without one, nothing is checked.
+// LogProblem is why a server ignores entries of the access log.
 type LogProblem struct {
 	// Reason is "signature", "chain", or "rollback".
 	Reason string `json:"reason"`
@@ -185,10 +179,6 @@ type LogProblem struct {
 	// entry this server had read.
 	Seq     uint64 `json:"seq"`
 	Message string `json:"message"`
-	// unsigned reports an entry that has no signature, which may have been
-	// written before the signing key was set: adoptUnsigned keeps what it
-	// says, where a repair would discard it.
-	unsigned bool
 }
 
 var (
@@ -198,17 +188,20 @@ var (
 	// ErrNothingToRepair is returned by a repair of a log that passes its
 	// checks.
 	ErrNothingToRepair = errors.New("the access log has nothing to repair")
+	// ErrNothingToConfirm is returned by a confirmation when no entry
+	// since the newest checkpoint was signed by a fallback key.
+	ErrNothingToConfirm = errors.New("the access log has nothing to confirm: no entry since the newest checkpoint was signed by a fallback key")
 )
 
 // AccessLog is a server's view of the access log: the state as of the last
 // good entry, kept current from storage.
 type AccessLog struct {
 	strg storage.Storage
-	// signer signs what this server writes; nil without a signing key,
-	// when nothing is signed or checked.
+	// signer signs what this server writes: the key derived from
+	// auth.secret.
 	signer *logSigner
 	// verifiers are the public keys entries may be signed with, by keyID:
-	// the signing key's and those of auth.previousSigningKeys.
+	// those derived from auth.secret and auth.fallbackSecrets.
 	verifiers map[string]*ecdsa.PublicKey
 	// failures counts realm.access.log.failures.
 	failures metric.Int64Counter
@@ -236,8 +229,9 @@ type accessView struct {
 	hash string
 	// checkpoint is the newest checkpoint applied.
 	checkpoint uint64
-	// foreign reports that an entry applied since the newest checkpoint
-	// was signed by a key other than the signing key.
+	// foreign reports that an entry applied since the newest checkpoint,
+	// or that checkpoint, was signed by a key other than the signing key: a
+	// fallback key, whose entries wait for an admin to confirm them.
 	foreign bool
 	// problem is why the entries after seq are ignored, or nil.
 	problem  *LogProblem
@@ -325,8 +319,7 @@ func (s *AccessSettings) hash() string {
 }
 
 // newAccessLog returns the access log in strg, signed by signer and checked
-// with verifiers (unsigned, and unchecked, when signer is nil). It reads
-// nothing until it is used.
+// with verifiers. It reads nothing until it is used.
 func newAccessLog(strg storage.Storage, signer *logSigner, verifiers map[string]*ecdsa.PublicKey) *AccessLog {
 	l := &AccessLog{strg: strg, signer: signer, verifiers: verifiers}
 	l.failures, _ = otel.Meter("github.com/steviebps/realm").Int64Counter("realm.access.log.failures",
@@ -337,40 +330,21 @@ func newAccessLog(strg storage.Storage, signer *logSigner, verifiers map[string]
 }
 
 // openAccessLog opens the access log in strg as a server starting with cfg
-// does. It moves the keys of a server from before the log into it, adopts
-// unsigned entries if cfg says to, reads the log, signs a checkpoint with
-// a new signing key, and records cfg's access settings if they changed. A
-// log that fails its checks does not stop the server: it uses the state as
-// of the last good entry, and records nothing until an admin repairs it.
+// does: it reads the log, and records cfg's access settings if they
+// changed. A log that fails its checks does not stop the server: it uses
+// the state as of the last good entry, and records nothing until an admin
+// repairs it. Entries a fallback key signed wait for an admin to confirm
+// them (Confirm): a server never adopts them by itself.
 func openAccessLog(ctx context.Context, strg storage.Storage, cfg *Config) (*AccessLog, error) {
 	ctx, span := otel.Tracer("github.com/steviebps/realm").Start(ctx, "auth openAccessLog")
 	defer span.End()
-	l := newAccessLog(strg, cfg.signer, cfg.verifiers)
-	if err := l.importKeys(ctx); err != nil {
-		return nil, err
-	}
-	if cfg.AdoptUnsigned {
-		if err := l.adopt(ctx); err != nil {
-			return nil, err
-		}
-	}
+	l := newAccessLog(strg, cfg.keys.signer, cfg.verifiers)
 	if err := l.refresh(ctx); err != nil {
 		return nil, err
 	}
 	if p := l.Problem(); p != nil {
 		logging.Ctx(ctx).WarnCtx(ctx).Msg("not recording this config's access settings in the access log, which failed its checks: " + p.Message)
 		return l, nil
-	}
-	if l.signer != nil {
-		_, err := l.write(ctx, l.current, func(v *accessView, _ *logHead) ([]*Entry, error) {
-			if v.problem != nil || !v.foreign {
-				return nil, nil
-			}
-			return []*Entry{{Actor: actorConfig, Kind: EntryCheckpoint, Reason: CheckpointRotated, State: ptr(v.state.clone())}}, nil
-		})
-		if err != nil {
-			return nil, err
-		}
 	}
 	settings := cfg.accessSettings()
 	_, err := l.write(ctx, l.current, func(v *accessView, _ *logHead) ([]*Entry, error) {
@@ -386,48 +360,6 @@ func openAccessLog(ctx context.Context, strg storage.Storage, cfg *Config) (*Acc
 }
 
 func ptr[T any](v T) *T { return &v }
-
-// importKeys moves the API keys of a server from before the access log
-// into it, in an unsigned checkpoint: nobody vouched for them. It does
-// nothing once the log exists.
-func (l *AccessLog) importKeys(ctx context.Context) error {
-	return storage.Update(ctx, l.strg, []string{accessKey, keysKey}, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
-		if cur[accessKey] != nil || cur[keysKey] == nil {
-			return nil, nil
-		}
-		keys := map[string]Key{}
-		if err := json.Unmarshal(cur[keysKey].Value, &keys); err != nil {
-			return nil, fmt.Errorf("could not read the API keys to move into the access log: %w", err)
-		}
-		if len(keys) == 0 {
-			return nil, nil
-		}
-		cp := &Entry{Actor: actorRealm, Kind: EntryCheckpoint, Reason: CheckpointImported, State: &AccessState{Keys: keys}}
-		ops, _, err := l.seal(emptyView(), nil, []*Entry{cp}, nil)
-		return ops, err
-	})
-}
-
-// errAdoptedAlready refuses auth.adoptUnsigned once a signed checkpoint
-// exists.
-var errAdoptedAlready = errors.New("auth.adoptUnsigned is set, but the access log already has a signed checkpoint: remove adoptUnsigned from the config")
-
-// adopt signs a checkpoint of what the log's entries say, unsigned ones
-// included (auth.adoptUnsigned), and refuses once a signed checkpoint
-// exists, so that the setting cannot be left on: left on, someone who
-// deleted the signed entries could have keys they planted adopted.
-func (l *AccessLog) adopt(ctx context.Context) error {
-	_, err := l.write(ctx, func(ctx context.Context, head *logHead) (*accessView, error) {
-		return l.replay(ctx, emptyView(), head, true)
-	}, func(v *accessView, head *logHead) ([]*Entry, error) {
-		cp := &Entry{Actor: actorConfig, Kind: EntryCheckpoint, Reason: CheckpointAdopted, State: ptr(v.state.clone())}
-		if v.problem != nil {
-			cp.Discarded = seqsAfter(v.seq, head)
-		}
-		return []*Entry{cp}, nil
-	})
-	return err
-}
 
 // seqsAfter lists the entries after seq up to head's newest.
 func seqsAfter(seq uint64, head *logHead) []uint64 {
@@ -447,11 +379,7 @@ func (l *AccessLog) Problem() *LogProblem {
 // old: it reads the log again when this server last did longer ago, unless
 // a request is reading or writing it at that moment. A failed read is
 // logged, and the problem seen last returned; the next read waits as long.
-// An unsigned log has none.
 func (l *AccessLog) CurrentProblem(ctx context.Context) *LogProblem {
-	if l.signer == nil {
-		return nil
-	}
 	return l.recent(ctx, false).problem
 }
 
@@ -473,13 +401,9 @@ func (l *AccessLog) recent(ctx context.Context, wait bool) *accessView {
 // storedGrants returns the stored grants that roles count, highest role
 // first, as of a recent view (see recent). A sign-in waits for the read,
 // as an API key this server does not know does, so that a grant just
-// stored lets its user in. There are none without a signing key, since
-// anyone who can write the storage can then write the log, nor from a
-// stale view, when this server could not read the log for that long.
+// stored lets its user in. There are none from a stale view, when this
+// server could not read the log for that long.
 func (l *AccessLog) storedGrants(ctx context.Context, signIn bool) []roleGrant {
-	if l.signer == nil {
-		return nil
-	}
 	if v := l.recent(ctx, signIn); !v.stale() {
 		return v.grants
 	}
@@ -592,9 +516,8 @@ func (l *AccessLog) readRecord(ctx context.Context, seq uint64) (*record, error)
 }
 
 // check returns why the entry r, stored at seq, cannot follow the entry
-// whose hash is prev; nil if it may. Unsigned entries pass only when
-// acceptUnsigned is set (auth.adoptUnsigned).
-func (l *AccessLog) check(seq uint64, prev string, r *record, acceptUnsigned bool) *LogProblem {
+// whose hash is prev; nil if it may.
+func (l *AccessLog) check(seq uint64, prev string, r *record) *LogProblem {
 	chain := func(format string, args ...any) *LogProblem {
 		return &LogProblem{Reason: problemChain, Seq: seq, Message: fmt.Sprintf(format, args...)}
 	}
@@ -614,16 +537,11 @@ func (l *AccessLog) check(seq uint64, prev string, r *record, acceptUnsigned boo
 		return &LogProblem{Reason: problemSignature, Seq: seq, Message: fmt.Sprintf(format, args...)}
 	}
 	if r.sig == "" {
-		if acceptUnsigned {
-			return nil
-		}
-		p := signature("entry %d is not signed. If it was written before auth.signingKey was set, start one server once with auth.adoptUnsigned, which keeps what it says", seq)
-		p.unsigned = true
-		return p
+		return signature("entry %d is not signed", seq)
 	}
 	pub := l.verifiers[r.entry.SignedBy]
 	if pub == nil {
-		return signature("entry %d is signed by key %q, which is neither auth.signingKey nor one of auth.previousSigningKeys", seq, r.entry.SignedBy)
+		return signature("entry %d is signed by key %q, which is derived neither from auth.secret nor from one of auth.fallbackSecrets", seq, r.entry.SignedBy)
 	}
 	if !verifySig(pub, r.body, r.sig) {
 		return signature("entry %d fails its signature", seq)
@@ -633,20 +551,14 @@ func (l *AccessLog) check(seq uint64, prev string, r *record, acceptUnsigned boo
 
 // advance returns the view that follows v when the log's head is head: v
 // itself when nothing changed. It reads entries, but holds no lock and
-// writes nothing. With a signing key, it stops at the first entry that
-// fails its checks, and keeps v when storage holds an older log than v
-// (a rollback); without one, nothing is checked, and the view is whatever
-// storage holds.
+// writes nothing. It stops at the first entry that fails its checks, and
+// keeps v when storage holds an older log than v (a rollback).
 func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (*accessView, error) {
 	if head == nil {
 		head = &logHead{}
 	}
 	behind := head.Seq < v.seq || (head.Seq == v.seq && head.Hash != v.hash)
 	switch {
-	case l.signer == nil:
-		if behind {
-			v = emptyView()
-		}
 	case v.problem != nil && v.problem.Reason == problemRollback:
 		// kept until the server restarts
 		return v, nil
@@ -658,7 +570,7 @@ func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (
 		return &n, nil
 	case v.problem != nil:
 		// Past an entry that failed, only a newer checkpoint helps: one a
-		// repair, or an adoption, wrote.
+		// repair wrote.
 		if head.Checkpoint <= v.seq {
 			return v, nil
 		}
@@ -678,7 +590,7 @@ func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (
 			v = cp
 		}
 	}
-	n, err := l.replay(ctx, v, head, false)
+	n, err := l.replay(ctx, v, head)
 	if err != nil {
 		return nil, err
 	}
@@ -689,44 +601,29 @@ func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (
 			return nil, err
 		}
 		if cp != nil {
-			return l.replay(ctx, cp, head, false)
+			return l.replay(ctx, cp, head)
 		}
 	}
 	return n, nil
 }
 
 // replay returns v with the entries after it, up to head's newest,
-// applied; v itself when there are none. With a signing key it stops at
-// the first entry that fails its checks, and records why (acceptUnsigned
-// passes unsigned entries, and refuses a signed checkpoint: see adopt);
-// without one, it skips entries it cannot read.
-func (l *AccessLog) replay(ctx context.Context, v *accessView, head *logHead, acceptUnsigned bool) (*accessView, error) {
+// applied; v itself when there are none. It stops at the first entry that
+// fails its checks, and records why.
+func (l *AccessLog) replay(ctx context.Context, v *accessView, head *logHead) (*accessView, error) {
 	if head == nil || head.Seq <= v.seq {
 		return v, nil
 	}
 	n := v.clone()
-	current := l.signerID()
+	current := l.signer.id
 	for seq := v.seq + 1; seq <= head.Seq; seq++ {
 		r, err := l.readRecord(ctx, seq)
 		if err != nil {
 			return nil, err
 		}
-		if l.signer != nil {
-			if p := l.check(seq, n.hash, r, acceptUnsigned); p != nil {
-				n.problem = p
-				return n, nil
-			}
-			if acceptUnsigned && r.entry.Kind == EntryCheckpoint && r.sig != "" {
-				return nil, errAdoptedAlready
-			}
-		} else if r == nil || r.entry == nil {
-			logging.Ctx(ctx).WarnCtx(ctx).Uint64("seq", seq).Msg("skipping an entry of the access log that cannot be read")
-			n.seq, n.hash = seq, ""
-			if seq == head.Seq {
-				// so that the next refresh does not take the view for behind
-				n.hash = head.Hash
-			}
-			continue
+		if p := l.check(seq, n.hash, r); p != nil {
+			n.problem = p
+			return n, nil
 		}
 		n.apply(r.entry, hashBody(r.body), current)
 	}
@@ -741,23 +638,15 @@ func (l *AccessLog) checkpointView(ctx context.Context, seq uint64) (*accessView
 	if err != nil || r == nil || r.entry == nil || r.entry.Kind != EntryCheckpoint {
 		return nil, err
 	}
-	if l.signer != nil && l.check(seq, r.entry.Prev, r, false) != nil {
+	if l.check(seq, r.entry.Prev, r) != nil {
 		return nil, nil
 	}
 	if r.entry.State == nil {
 		return nil, nil
 	}
 	v := emptyView()
-	v.apply(r.entry, hashBody(r.body), l.signerID())
+	v.apply(r.entry, hashBody(r.body), l.signer.id)
 	return v, nil
-}
-
-// signerID returns the signing key's keyID, or "".
-func (l *AccessLog) signerID() string {
-	if l.signer == nil {
-		return ""
-	}
-	return l.signer.id
 }
 
 // store makes v this server's view, as of now, and reports a new problem
@@ -765,11 +654,8 @@ func (l *AccessLog) signerID() string {
 func (l *AccessLog) store(ctx context.Context, v *accessView) {
 	n := *v
 	n.loadedAt = time.Now()
-	// stored grants give nothing without a signing key; and the same entry
-	// gives the same state
+	// the same entry gives the same state
 	switch old := l.view.Load(); {
-	case l.signer == nil:
-		n.grants = nil
 	case old.seq == n.seq && old.hash == n.hash:
 		n.grants = old.grants
 	default:
@@ -813,7 +699,7 @@ func (l *AccessLog) write(ctx context.Context, load func(context.Context, *logHe
 		if err != nil || len(entries) == 0 {
 			return nil, err
 		}
-		ops, n, err := l.seal(v, head, entries, l.signer)
+		ops, n, err := l.seal(v, head, entries)
 		if err != nil {
 			return nil, err
 		}
@@ -833,11 +719,13 @@ func (l *AccessLog) write(ctx context.Context, load func(context.Context, *logHe
 	return written, nil
 }
 
-// seal numbers entries after head's newest, chains them, signs them with s
-// (unsigned when it is nil), and adds a checkpoint when one is due. It
-// returns the ops that store them, with the head, and the keys document
-// when they change the keys, and the view after them, from v.
-func (l *AccessLog) seal(v *accessView, head *logHead, entries []*Entry, s *logSigner) ([]storage.Op, *accessView, error) {
+// seal numbers entries after head's newest, chains them, signs them, and
+// adds a checkpoint when one is due. It returns the ops that store them,
+// with the head, and the view after them, from v.
+//
+// No checkpoint is due while entries a fallback key signed wait for an
+// admin to confirm them: a checkpoint would adopt them unseen.
+func (l *AccessLog) seal(v *accessView, head *logHead, entries []*Entry) ([]storage.Op, *accessView, error) {
 	n := v.clone()
 	n.seq, n.hash = 0, ""
 	if head != nil {
@@ -845,27 +733,18 @@ func (l *AccessLog) seal(v *accessView, head *logHead, entries []*Entry, s *logS
 	}
 	now := time.Now().UTC()
 	var ops []storage.Op
-	keysChanged := false
 	add := func(e *Entry) error {
-		e.Seq, e.Prev, e.Time, e.SignedBy = n.seq+1, n.hash, now, ""
-		if s != nil {
-			e.SignedBy = s.id
-		}
+		e.Seq, e.Prev, e.Time, e.SignedBy = n.seq+1, n.hash, now, l.signer.id
 		body, err := json.Marshal(e)
 		if err != nil {
 			return err
 		}
-		rec, err := s.record(body)
+		rec, err := l.signer.record(body)
 		if err != nil {
 			return err
 		}
 		ops = append(ops, storage.Op{Key: entryKey(e.Seq), Value: rec})
-		n.apply(e, hashBody(body), l.signerID())
-		switch {
-		case e.Kind == EntryKeyCreated, e.Kind == EntryKeyRevoked,
-			e.Kind == EntryCheckpoint && (e.Reason == CheckpointAdopted || e.Reason == CheckpointRepaired):
-			keysChanged = true
-		}
+		n.apply(e, hashBody(body), l.signer.id)
 		return nil
 	}
 	for _, e := range entries {
@@ -873,19 +752,11 @@ func (l *AccessLog) seal(v *accessView, head *logHead, entries []*Entry, s *logS
 			return nil, nil, err
 		}
 	}
-	if n.seq-n.checkpoint >= checkpointEvery {
+	if !n.foreign && n.seq-n.checkpoint >= checkpointEvery {
 		cp := &Entry{Actor: actorRealm, Kind: EntryCheckpoint, Reason: CheckpointPeriodic, State: ptr(n.state.clone())}
 		if err := add(cp); err != nil {
 			return nil, nil, err
 		}
-	}
-	if keysChanged {
-		// for servers from before the log, which read only this
-		doc, err := json.Marshal(n.state.Keys)
-		if err != nil {
-			return nil, nil, err
-		}
-		ops = append(ops, storage.Op{Key: keysKey, Value: doc})
 	}
 	h, err := json.Marshal(logHead{Seq: n.seq, Hash: n.hash, Checkpoint: n.checkpoint})
 	if err != nil {
@@ -918,9 +789,6 @@ func refused(p *LogProblem) error {
 	if p.Reason == problemRollback {
 		return fmt.Errorf("%w: %s", ErrAccessChangesRefused, p.Message)
 	}
-	if p.unsigned {
-		return fmt.Errorf("%w: %s. Otherwise, an admin must repair the access log (POST /v1/access/repair), which discards it and every entry after it", ErrAccessChangesRefused, p.Message)
-	}
 	return fmt.Errorf("%w: %s. An admin must repair the access log (POST /v1/access/repair), which discards it and every entry after it", ErrAccessChangesRefused, p.Message)
 }
 
@@ -930,9 +798,13 @@ type AccessLogPage struct {
 	// Newest is the newest entry this server has applied, which
 	// monitoring can compare across servers.
 	Newest LogPosition `json:"newest"`
-	// Signed reports whether this server signs the log, and checks it.
-	Signed  bool        `json:"signed"`
-	Problem *LogProblem `json:"problem,omitempty"`
+	// SigningKey is the fingerprint of the key this server signs with.
+	SigningKey string `json:"signingKey"`
+	// AwaitingConfirmation reports that entries since the newest checkpoint,
+	// or that checkpoint, were signed by a fallback key: an admin confirms
+	// them (Confirm) before the fallback secret is removed.
+	AwaitingConfirmation bool        `json:"awaitingConfirmation,omitempty"`
+	Problem              *LogProblem `json:"problem,omitempty"`
 }
 
 // LogPosition names an entry of the log.
@@ -947,6 +819,9 @@ type LoggedEntry struct {
 	// Ignored reports that this server ignores the entry: it, or one
 	// before it, failed its checks.
 	Ignored bool `json:"ignored,omitempty"`
+	// Unconfirmed reports that a fallback key signed the entry, and that it
+	// waits for an admin to confirm it (AccessLogPage.AwaitingConfirmation).
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
 }
 
 // logged returns e as the API shows it.
@@ -1001,7 +876,7 @@ func (l *AccessLog) Entries(ctx context.Context, before uint64, limit int) (Acce
 		before = newest + 1
 	}
 	v := l.view.Load()
-	page := AccessLogPage{Entries: []LoggedEntry{}, Newest: LogPosition{Seq: v.seq, Hash: v.hash}, Signed: l.signer != nil, Problem: v.problem}
+	page := AccessLogPage{Entries: []LoggedEntry{}, Newest: LogPosition{Seq: v.seq, Hash: v.hash}, SigningKey: l.signer.id, AwaitingConfirmation: v.foreign, Problem: v.problem}
 	broken := v.problem != nil && v.problem.Reason != problemRollback
 	n := min(uint64(limit), before-1)
 	// sized by MaxLogPage rather than by n, which comes from the request
@@ -1029,6 +904,7 @@ func (l *AccessLog) Entries(ctx context.Context, before uint64, limit int) (Acce
 		default:
 			e = logged(*r.entry)
 			e.Ignored = broken && seq > v.seq
+			e.Unconfirmed = v.foreign && !e.Ignored && seq >= v.checkpoint && seq <= v.seq && e.SignedBy != l.signer.id
 		}
 		page.Entries = append(page.Entries, e)
 	}
@@ -1040,16 +916,45 @@ func (l *AccessLog) Entries(ctx context.Context, before uint64, limit int) (Acce
 // returns ErrNothingToRepair when the log passes its checks, and refuses
 // to repair a rollback, which only restarting every server clears.
 func (l *AccessLog) Repair(ctx context.Context, actor string) (LoggedEntry, error) {
-	ctx, span := otel.Tracer("github.com/steviebps/realm").Start(ctx, "AccessLog Repair")
-	defer span.End()
-	written, err := l.write(ctx, l.current, func(v *accessView, head *logHead) ([]*Entry, error) {
+	return l.writeCheckpoint(ctx, "AccessLog Repair", func(v *accessView, head *logHead) (*Entry, error) {
 		switch {
 		case v.problem == nil:
 			return nil, ErrNothingToRepair
 		case v.problem.Reason == problemRollback:
 			return nil, refused(v.problem)
 		}
-		return []*Entry{{Actor: actor, Kind: EntryCheckpoint, Reason: CheckpointRepaired, State: ptr(v.state.clone()), Discarded: seqsAfter(v.seq, head)}}, nil
+		return &Entry{Actor: actor, Kind: EntryCheckpoint, Reason: CheckpointRepaired, State: ptr(v.state.clone()), Discarded: seqsAfter(v.seq, head)}, nil
+	})
+}
+
+// Confirm writes a checkpoint, made by actor and signed with the signing
+// key, that adopts the entries a fallback key signed since the newest
+// checkpoint, once an admin has reviewed them, so that the fallback secret
+// can be removed. It returns ErrNothingToConfirm when there are none, and
+// refuses while the log fails its checks.
+func (l *AccessLog) Confirm(ctx context.Context, actor string) (LoggedEntry, error) {
+	return l.writeCheckpoint(ctx, "AccessLog Confirm", func(v *accessView, _ *logHead) (*Entry, error) {
+		switch {
+		case v.problem != nil:
+			return nil, refused(v.problem)
+		case !v.foreign:
+			return nil, ErrNothingToConfirm
+		}
+		return &Entry{Actor: actor, Kind: EntryCheckpoint, Reason: CheckpointRotated, State: ptr(v.state.clone())}, nil
+	})
+}
+
+// writeCheckpoint writes the checkpoint that checkpoint makes from the
+// current view, in a span named span, as an admin's Repair and Confirm do.
+func (l *AccessLog) writeCheckpoint(ctx context.Context, span string, checkpoint func(*accessView, *logHead) (*Entry, error)) (LoggedEntry, error) {
+	ctx, s := otel.Tracer("github.com/steviebps/realm").Start(ctx, span)
+	defer s.End()
+	written, err := l.write(ctx, l.current, func(v *accessView, head *logHead) ([]*Entry, error) {
+		cp, err := checkpoint(v, head)
+		if err != nil {
+			return nil, err
+		}
+		return []*Entry{cp}, nil
 	})
 	if err != nil {
 		return LoggedEntry{}, err

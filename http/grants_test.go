@@ -13,11 +13,10 @@ import (
 // admin key, store grants, which sign users in, and remove them; everyone
 // lists the config's grants after the stored ones.
 func TestGrantsAPI(t *testing.T) {
-	signing := testSigningKeyPEM(t)
 	srv := newAuthTestServerWith(t, auth.AccessConfig{
 		Admins:  auth.Grants{{Emails: []string{"admin@example.com"}}},
 		Viewers: auth.Grants{{Domains: []string{"example.com"}}},
-	}, func(c *auth.Config) { c.SigningKey = signing })
+	})
 	admin := srv.signIn(t, "admin@example.com")
 	key := srv.mintKey(t, admin, `{"name":"ci","access":"write"}`)
 
@@ -35,7 +34,7 @@ func TestGrantsAPI(t *testing.T) {
 		t.Errorf("stored grant = %+v", dev)
 	}
 	partner := add(t, nil, testAdminKey, `{"role":"viewer","domains":["partner.io"]}`)
-	if partner.CreatedBy != "key:admin" || partner.Paths != nil {
+	if partner.CreatedBy != testAdminActor || partner.Paths != nil {
 		t.Errorf("stored grant = %+v", partner)
 	}
 
@@ -88,22 +87,5 @@ func TestGrantsAPI(t *testing.T) {
 		if status, out := call(t, tt.client, tt.method, srv.URL+tt.path, tt.body, tt.token); status != tt.want {
 			t.Errorf("%s: %s %s = %d %v, want %d", tt.name, tt.method, tt.path, status, out.Errors, tt.want)
 		}
-	}
-}
-
-// TestGrantsAPIUnsigned: a server without a signing key stores no grants,
-// and lists the config's.
-func TestGrantsAPIUnsigned(t *testing.T) {
-	srv := newAuthTestServer(t)
-	if status, out := call(t, nil, http.MethodPost, srv.URL+"/v1/grants", `{"role":"viewer","emails":["x@other.io"]}`, testAdminKey); status != http.StatusConflict {
-		t.Errorf("POST = %d %v, want 409", status, out.Errors)
-	}
-	if status, out := call(t, nil, http.MethodDelete, srv.URL+"/v1/grants/0123456789abcdef", "", testAdminKey); status != http.StatusConflict {
-		t.Errorf("DELETE = %d %v, want 409", status, out.Errors)
-	}
-	status, out := call(t, nil, http.MethodGet, srv.URL+"/v1/grants", "", testAdminKey)
-	var list []auth.ListedGrant
-	if status != http.StatusOK || json.Unmarshal(out.Data, &list) != nil || len(list) != 3 || list[0].Source != auth.GrantFromConfig {
-		t.Errorf("GET = %d %s, want the config's three grants", status, out.Data)
 	}
 }

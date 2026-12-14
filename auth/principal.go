@@ -97,8 +97,8 @@ type Kind string
 const (
 	KindUser Kind = "user"
 	KindKey  Kind = "key"
-	// KindAdminKey is the admin key declared in the server config
-	// (Config.AdminKey). It acts with RoleAdmin.
+	// KindAdminKey is an admin key whose hash the server config lists
+	// (Config.AdminKeyHashes). It acts with RoleAdmin.
 	KindAdminKey Kind = "adminKey"
 	// KindAnonymous is used for every request when authentication is not
 	// configured. It may do anything.
@@ -145,8 +145,11 @@ type Principal struct {
 // Anonymous is the principal of every request when authentication is off.
 var Anonymous = &Principal{Kind: KindAnonymous, ID: "anonymous", Role: RoleAdmin}
 
-// adminKeyPrincipal is the principal of requests presenting the admin key.
-var adminKeyPrincipal = Principal{Kind: KindAdminKey, ID: "admin", Name: "admin key", Role: RoleAdmin}
+// adminKeyPrincipal returns the principal of requests presenting the admin
+// key whose fingerprint is id.
+func adminKeyPrincipal(id string) *Principal {
+	return &Principal{Kind: KindAdminKey, ID: id, Name: "admin key", Role: RoleAdmin}
+}
 
 // CanEvaluate reports whether p may evaluate the flags of the chamber at path
 // for a context.
@@ -243,7 +246,7 @@ func (p *Principal) Actor() string {
 		// keys apart, and from the admin key.
 		return "key:" + p.Name + " (" + p.ID + ")"
 	case KindAdminKey:
-		return "key:admin"
+		return "key:admin (" + p.ID + ")"
 	}
 	return p.ID
 }

@@ -152,15 +152,6 @@ test('a stored grant is removed only once the admin confirms', async () => {
   await waitFor(() => assert.equal(newestEntry(), 'Removed the editor grant to dev@other.io, on /prod/'));
 });
 
-test('a server without a signing key lists the config’s grants, and says why it stores none', async () => {
-  const server = realm();
-  server.signed = false;
-  renderApp('/_realm/access');
-  assert.ok(await screen.findByText(/Stored grants need a signing key/));
-  await waitFor(() => assert.equal(rows().length, 2));
-  assert.ok(!screen.queryByRole('form', { name: 'Add a grant' }));
-});
-
 test('a server with no grants to list says so', async () => {
   const server = realm();
   server.storedGrants = [];

@@ -19,16 +19,8 @@ test('describeEntry says what each kind of entry did', () => {
   const cases: [AccessLogEntry, string][] = [
     [entry({ kind: 'checkpoint', reason: 'periodic', state: { keys: { k1: key } } }), 'Checkpoint of 1 API key'],
     [
-      entry({ kind: 'checkpoint', reason: 'imported', state: { keys: {} } }),
-      'Imported 0 API keys kept before the access log',
-    ],
-    [
-      entry({ kind: 'checkpoint', reason: 'adopted', state: { keys: { k1: key, k2: { ...key, id: 'k2' } } } }),
-      'Adopted 2 API keys written before the signing key was set',
-    ],
-    [
       entry({ kind: 'checkpoint', reason: 'rotated', state: { keys: {} } }),
-      'Signed a checkpoint with a new signing key',
+      'Confirmed the entries a fallback key signed',
     ],
     [entry({ kind: 'checkpoint', reason: 'repaired', discarded: [3] }), 'Repaired the log, discarding entry 3'],
     [entry({ kind: 'checkpoint', reason: 'repaired', discarded: [3, 4] }), 'Repaired the log, discarding entries 3, 4'],

@@ -459,7 +459,7 @@
         ],
         "operationId": "evaluate",
         "summary": "Evaluate a chamber's flags",
-        "description": "Evaluates the inherited view of the chamber for the context in the body (an empty body is an empty context), and returns each flag's value, without its rules. Flags of types the server cannot serve are left out. With `watch=true` it streams the values (`flags` events): once, then whenever they change, by a write or when a schedule starts or ends.\n\nBrowsers may call it with an `evaluate` key: every response allows any origin (`Access-Control-Allow-Origin: *`, exposing `X-Realm-Revision` and `Retry-After`), and a CORS preflight (`OPTIONS` with `Access-Control-Request-Method`) is answered 204 before authentication. A read or write key, or the admin key, sent with an `Origin` header is refused (403).",
+        "description": "Evaluates the inherited view of the chamber for the context in the body (an empty body is an empty context), and returns each flag's value, without its rules. Flags of types the server cannot serve are left out. With `watch=true` it streams the values (`flags` events): once, then whenever they change, by a write or when a schedule starts or ends.\n\nBrowsers may call it with an `evaluate` key: every response allows any origin (`Access-Control-Allow-Origin: *`, exposing `X-Realm-Revision` and `Retry-After`), and a CORS preflight (`OPTIONS` with `Access-Control-Request-Method`) is answered 204 before authentication. A read or write key, or an admin key, sent with an `Origin` header is refused (403).",
         "parameters": [
           {
             "$ref": "#/components/parameters/Watch"
@@ -1276,7 +1276,7 @@
         ],
         "operationId": "listGrants",
         "summary": "List grants",
-        "description": "Admins only. The stored grants, oldest first, then the config's, highest role first. A server without a signing key lists the config's alone.",
+        "description": "Admins only. The stored grants, oldest first, then the config's, highest role first.",
         "responses": {
           "200": {
             "description": "The grants.",
@@ -1317,7 +1317,7 @@
         ],
         "operationId": "addGrant",
         "summary": "Store a grant",
-        "description": "Admins only, signed in or with the admin key, on a server with a signing key. The grant adds to the config's: a user's role on a chamber is the highest any matching grant gives, and a user who matches only stored grants may sign in. Every replica counts it within about 5 seconds. Recorded in the access log (`grantAdded`).",
+        "description": "Admins only, signed in or with the admin key. The grant adds to the config's: a user's role on a chamber is the highest any matching grant gives, and a user who matches only stored grants may sign in. Every replica counts it within about 5 seconds. Recorded in the access log (`grantAdded`).",
         "requestBody": {
           "required": true,
           "content": {
@@ -1390,7 +1390,7 @@
         ],
         "operationId": "removeGrant",
         "summary": "Remove a stored grant",
-        "description": "Admins only, on a server with a signing key. Every replica stops counting it within about 5 seconds. Recorded in the access log (`grantRemoved`).",
+        "description": "Admins only. Every replica stops counting it within about 5 seconds. Recorded in the access log (`grantRemoved`).",
         "responses": {
           "204": {
             "description": "Removed."
@@ -1420,7 +1420,7 @@
         ],
         "operationId": "readAccessLog",
         "summary": "Read the access log",
-        "description": "Admins only. The log of every access change (an API key created or revoked, a config loaded, a checkpoint), newest first, a page at a time. Its entries never show keys' hashes. With `auth.signingKey`, it says whether the log failed its checks, which refuses access changes until an admin repairs it.",
+        "description": "Admins only. The log of every access change (an API key created or revoked, a config loaded, a checkpoint), newest first, a page at a time. Its entries never show keys' hashes. It says whether the log failed its checks, which refuses access changes until an admin repairs it, and whether entries a fallback key signed wait for an admin to confirm them.",
         "parameters": [
           {
             "name": "before",
@@ -1484,6 +1484,49 @@
         "operationId": "repairAccessLog",
         "summary": "Repair the access log",
         "description": "Admins only. When an entry of the access log failed its checks, writes a signed checkpoint of the state as of the last good entry, listing the entries after it as discarded, after which access changes are accepted again.",
+        "responses": {
+          "200": {
+            "description": "The checkpoint written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/AccessLogEntry"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/AccessLogConflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/v1/access/checkpoint": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "confirmAccessLog",
+        "summary": "Confirm the entries a fallback key signed",
+        "description": "Admins only. After the server secret is rotated, writes a checkpoint signed with the key derived from `auth.secret` that adopts the entries a fallback key (`auth.fallbackSecrets`) signed since the newest checkpoint, once an admin has reviewed them, so that the fallback secret can be removed. A server never writes it by itself: a checkpoint re-signs everything it covers, so after it an entry forged with the old key can't be told from a real one.",
         "responses": {
           "200": {
             "description": "The checkpoint written.",
@@ -1935,7 +1978,7 @@
             "format": "date-time"
           },
           "actor": {
-            "description": "Who made the change: a user's email, `key:<name> (<id>)`, `key:admin`, or without auth the X-Realm-Actor the request sent (`anonymous` by default).",
+            "description": "Who made the change: a user's email, `key:<name> (<id>)`, `key:admin (<fingerprint>)` for an admin key, or without auth the X-Realm-Actor the request sent (`anonymous` by default).",
             "type": "string"
           },
           "onBehalfOf": {
@@ -2033,7 +2076,7 @@
             ]
           },
           "id": {
-            "description": "A user's email, a key's id, `admin` for the admin key, or the anonymous caller's name.",
+            "description": "A user's email, a key's id, an admin key's fingerprint, or the anonymous caller's name.",
             "type": "string"
           },
           "name": {
@@ -2044,7 +2087,7 @@
             "type": "string"
           },
           "role": {
-            "description": "A user's role on every chamber (`admin` for the admin key and anonymous callers).",
+            "description": "A user's role on every chamber (`admin` for admin keys and anonymous callers).",
             "enum": [
               "none",
               "viewer",
@@ -2155,7 +2198,7 @@
             }
           },
           "accessLogProblem": {
-            "description": "Why the access log failed its checks, for administrators only, who the UI shows a banner. Absent when it passes them, when it is not signed, and for everyone else.",
+            "description": "Why the access log failed its checks, for administrators only, who the UI shows a banner. Absent when it passes them, and for everyone else.",
             "$ref": "#/components/schemas/AccessLogProblem"
           }
         },
@@ -2257,7 +2300,7 @@
           "token": {
             "description": "The key's token, sent as `Authorization: Bearer <token>`. Shown only once.",
             "type": "string",
-            "pattern": "^realm_[^_]+_[0-9a-f]{64}$"
+            "pattern": "^realm_key_[0-9a-f]{16}_[0-9a-f]{64}$"
           }
         },
         "required": [
@@ -2294,8 +2337,12 @@
             ],
             "additionalProperties": false
           },
-          "signed": {
-            "description": "Whether this server signs the log and checks it (`auth.signingKey`).",
+          "signingKey": {
+            "description": "The fingerprint of the key this server signs with, derived from `auth.secret`.",
+            "type": "string"
+          },
+          "awaitingConfirmation": {
+            "description": "Whether entries since the newest checkpoint, or that checkpoint, were signed by a fallback key (`auth.fallbackSecrets`): an admin confirms them (`POST /v1/access/checkpoint`) before the fallback secret is removed. Present, and true, only then.",
             "type": "boolean"
           },
           "problem": {
@@ -2305,12 +2352,12 @@
         "required": [
           "entries",
           "newest",
-          "signed"
+          "signingKey"
         ],
         "additionalProperties": false
       },
       "AccessLogProblem": {
-        "description": "Why this server ignores entries of the access log, and refuses access changes. Only with `auth.signingKey`.",
+        "description": "Why this server ignores entries of the access log, and refuses access changes.",
         "type": "object",
         "properties": {
           "reason": {
@@ -2371,7 +2418,7 @@
             "type": "string"
           },
           "signedBy": {
-            "description": "The fingerprint of the key that signed the entry; absent when it is unsigned.",
+            "description": "The fingerprint of the key that signed the entry. Absent when it is unsigned, which fails its checks.",
             "type": "string"
           },
           "key": {
@@ -2384,11 +2431,9 @@
             "$ref": "#/components/schemas/AccessSettings"
           },
           "reason": {
-            "description": "Why a checkpoint was written.",
+            "description": "Why a checkpoint was written: `periodic`, every 100 entries; `rotated`, an admin's confirmation of the entries a fallback key signed (`POST /v1/access/checkpoint`); `repaired`, a repair (`POST /v1/access/repair`).",
             "enum": [
               "periodic",
-              "imported",
-              "adopted",
               "rotated",
               "repaired"
             ]
@@ -2430,6 +2475,10 @@
           },
           "ignored": {
             "description": "Whether this server ignores the entry: it, or one before it, failed its checks. Present, and true, only then.",
+            "type": "boolean"
+          },
+          "unconfirmed": {
+            "description": "Whether a fallback key signed the entry, which waits for an admin to confirm it (`POST /v1/access/checkpoint`). Present, and true, only then.",
             "type": "boolean"
           }
         },
@@ -2506,16 +2555,19 @@
               "additionalProperties": false
             }
           },
-          "adminKey": {
-            "description": "A fingerprint of the admin key.",
-            "type": "string"
+          "adminKeys": {
+            "description": "The fingerprints of the admin keys whose hashes the config lists (`auth.adminKeyHashes`), in its order.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "signingKey": {
-            "description": "The fingerprint of the signing key.",
+            "description": "The fingerprint of the signing key derived from `auth.secret`.",
             "type": "string"
           },
-          "previousSigningKeys": {
-            "description": "The fingerprints of the previous signing keys.",
+          "fallbackSigningKeys": {
+            "description": "The fingerprints of the signing keys derived from `auth.fallbackSecrets`, in their order.",
             "type": "array",
             "items": {
               "type": "string"
@@ -2523,7 +2575,8 @@
           }
         },
         "required": [
-          "access"
+          "access",
+          "signingKey"
         ],
         "additionalProperties": false
       },
@@ -2948,7 +3001,7 @@
       "OnBehalfOf": {
         "name": "X-Realm-On-Behalf-Of",
         "in": "header",
-        "description": "The user a delegate key makes this change for, which history records beside the key as the key's claim (`onBehalfOf`): an email, a user ID, anything the caller uses. It is trimmed of surrounding whitespace, and must then be 1 to 256 characters of UTF-8 without control characters, sent once: otherwise 400, and nothing is written. Only a delegate key may send it when auth is on: from any other key, the admin key, or a signed-in user, the write is refused with 403. Without auth, any caller may send it. It grants nothing: the key's access and path decide what it may write.",
+        "description": "The user a delegate key makes this change for, which history records beside the key as the key's claim (`onBehalfOf`): an email, a user ID, anything the caller uses. It is trimmed of surrounding whitespace, and must then be 1 to 256 characters of UTF-8 without control characters, sent once: otherwise 400, and nothing is written. Only a delegate key may send it when auth is on: from any other key, an admin key, or a signed-in user, the write is refused with 403. Without auth, any caller may send it. It grants nothing: the key's access and path decide what it may write.",
         "schema": {
           "type": "string",
           "minLength": 1,
@@ -3136,7 +3189,7 @@
         }
       },
       "AccessLogConflict": {
-        "description": "The access log passes its checks, so there is nothing to repair; or it was rolled back, which only restarting every server clears.",
+        "description": "The access log passes its checks, so there is nothing to repair; or no entry since the newest checkpoint was signed by a fallback key, so there is nothing to confirm; or it failed its checks, which a repair clears before anything is confirmed; or it was rolled back, which only restarting every server clears.",
         "content": {
           "application/json": {
             "schema": {
@@ -3146,7 +3199,7 @@
         }
       },
       "GrantsConflict": {
-        "description": "This server has no signing key (`auth.signingKey`), without which it stores no grants; or the grants kept changing under the write, so try again; or the access log failed its checks, which refuses access changes until an admin repairs it (`POST /v1/access/repair`).",
+        "description": "The grants kept changing under the write, so try again; or the access log failed its checks, which refuses access changes until an admin repairs it (`POST /v1/access/repair`).",
         "content": {
           "application/json": {
             "schema": {
@@ -3160,7 +3213,7 @@
       "apiKey": {
         "type": "http",
         "scheme": "bearer",
-        "description": "An API key's token (`realm_<id>_<secret>`), or the admin key of the server's config. Keys are scoped to a path, with `evaluate`, `read`, or `write` access. A server without an `auth` config takes requests without credentials."
+        "description": "An API key's token (`realm_key_<id>_<secret>`), or an admin key (`realm_admin_…`) whose hash the server's config lists (`auth.adminKeyHashes`). Keys are scoped to a path, with `evaluate`, `read`, or `write` access. A server without an `auth` config takes requests without credentials."
       },
       "session": {
         "type": "apiKey",

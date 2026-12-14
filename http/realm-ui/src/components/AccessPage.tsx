@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Alert, Badge, Button, Modal, ModalBody, ModalFooter, ModalHeader, Spinner } from 'flowbite-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { invalidateAccess, useAccessLog } from '../accessQueries';
-import { repairAccessLog } from '../api';
+import { confirmAccessLog, repairAccessLog } from '../api';
 import type { AccessLogEntry, AccessLogProblem, AccessSettings } from '../models/response';
 import { useSession } from '../session';
 import { describeEntry, describeGrant, describeProvider } from '../utils/accessLog';
@@ -38,7 +38,10 @@ export const AccessPage = () => {
   );
 };
 
-/** The access log, newest first, a page at a time, with why it failed its checks and a way to repair it. */
+/**
+ * The access log, newest first, a page at a time, with why it failed its checks and a way to repair it, and the
+ * entries a fallback key signed, with a way to confirm them.
+ */
 const AccessLog = () => {
   const log = useAccessLog();
 
@@ -58,19 +61,23 @@ const AccessLog = () => {
         access settings of each config loaded. API keys and stored grants are whatever this log says. A server ignores
         an entry that fails its signature or its place in the log, and every entry after it.
       </p>
-      {!first.signed && (
+      {first.problem && <ProblemAlert problem={first.problem} />}
+      {first.awaitingConfirmation && !first.problem && (
         <Notice>
-          This server does not sign the access log, so anyone who can write realm&apos;s storage can add an API key, and
-          it keeps no stored grants. Set <code>auth.signingKey</code> in its config.
+          Entries since the newest checkpoint were signed with a fallback key (<code>auth.fallbackSecrets</code>), so
+          the server secret was rotated, or leaked. Review them, and the API keys and grants as they stand, then confirm
+          them, which signs a checkpoint with this server&apos;s key; then remove the fallback secret. <ConfirmButton />
         </Notice>
       )}
-      {first.problem && <ProblemAlert problem={first.problem} />}
-      {first.newest.seq > 0 && (
-        <p className="text-xs text-gray-500 dark:text-gray-400">
-          Newest entry this server applied: #{first.newest.seq}, hash{' '}
-          <code className="break-all">{first.newest.hash}</code>
-        </p>
-      )}
+      <p className="text-xs text-gray-500 dark:text-gray-400">
+        {first.newest.seq > 0 && (
+          <>
+            Newest entry this server applied: #{first.newest.seq}, hash{' '}
+            <code className="break-all">{first.newest.hash}</code>.{' '}
+          </>
+        )}
+        This server signs with key <code>{first.signingKey}</code>.
+      </p>
       {entries.length === 0 ? (
         <p className="text-gray-500 dark:text-gray-400">No access changes yet.</p>
       ) : (
@@ -128,61 +135,107 @@ const ProblemAlert = ({ problem }: { problem: AccessLogProblem }) => (
   </Alert>
 );
 
-/** Repairs the log, once the admin confirms what a repair discards. */
-const RepairButton = ({ problem }: { problem: AccessLogProblem }) => {
+/**
+ * A button for an admin's checkpoint of the log, a repair or a confirmation: it opens a dialog saying what the
+ * checkpoint does, which writes it once the admin agrees, then reads again what the log decides.
+ */
+const CheckpointButton = ({
+  action,
+  color,
+  className,
+  title,
+  write,
+  children,
+}: {
+  /** The button's label, and the dialog's. */
+  action: string;
+  color: 'failure' | 'warning';
+  className?: string;
+  title: string;
+  write: () => Promise<AccessLogEntry>;
+  /** What the checkpoint does. */
+  children: ReactNode;
+}) => {
   const queryClient = useQueryClient();
-  const [confirming, setConfirming] = useState(false);
-  const repair = useMutation({
-    mutationFn: repairAccessLog,
+  const [open, setOpen] = useState(false);
+  const checkpoint = useMutation({
+    mutationFn: write,
     onSuccess: () => {
-      setConfirming(false);
-      // the keys and grants the discarded entries changed are as they were
+      setOpen(false);
+      // the keys and grants a repair discarded are as they were
       invalidateAccess(queryClient);
       // the banner reads the problem from who is signed in
       void queryClient.invalidateQueries({ queryKey: ['me'] });
     },
   });
   const cancel = () => {
-    setConfirming(false);
-    repair.reset();
+    setOpen(false);
+    checkpoint.reset();
   };
   return (
-    <div>
-      <Button size="xs" color="failure" onClick={() => setConfirming(true)}>
-        Repair…
+    <>
+      <Button size="xs" color={color} className={className} onClick={() => setOpen(true)}>
+        {action}…
       </Button>
-      <Modal show={confirming} size="lg" onClose={repair.isPending ? () => undefined : cancel}>
-        <ModalHeader>Repair the access log?</ModalHeader>
+      <Modal show={open} size="lg" onClose={checkpoint.isPending ? () => undefined : cancel}>
+        <ModalHeader>{title}</ModalHeader>
         <ModalBody>
           <div className="flex flex-col gap-3 text-sm">
-            <p>
-              Repairing writes a signed checkpoint of what the entries before entry {problem.seq} say, and discards
-              entry {problem.seq} and every entry after it, which this server already ignores: keys they created and
-              grants they added stay unusable, and keys they revoked can be used again, as can grants they removed.
-              Revoke and remove those again after the repair.
-            </p>
-            {problem.reason === 'signature' && (
-              <p>
-                If they are unsigned because they were written before the signing key was set, adopt them instead: start
-                one server once with <code>auth.adoptUnsigned</code>, which keeps what they say.
-              </p>
-            )}
-            {repair.error && <Alert color="failure">{repair.error.message}</Alert>}
+            {children}
+            {checkpoint.error && <Alert color="failure">{checkpoint.error.message}</Alert>}
           </div>
         </ModalBody>
         <ModalFooter>
-          <Button color="failure" disabled={repair.isPending} onClick={() => repair.mutate()}>
-            {repair.isPending && <Spinner size="sm" className="mr-2" />}
-            Repair
+          <Button color={color} disabled={checkpoint.isPending} onClick={() => checkpoint.mutate()}>
+            {checkpoint.isPending && <Spinner size="sm" className="mr-2" />}
+            {action}
           </Button>
-          <Button color="light" disabled={repair.isPending} onClick={cancel}>
+          <Button color="light" disabled={checkpoint.isPending} onClick={cancel}>
             Cancel
           </Button>
         </ModalFooter>
       </Modal>
-    </div>
+    </>
   );
 };
+
+/** Repairs the log, once the admin agrees to what a repair discards. */
+const RepairButton = ({ problem }: { problem: AccessLogProblem }) => (
+  <div>
+    <CheckpointButton action="Repair" color="failure" title="Repair the access log?" write={repairAccessLog}>
+      <p>
+        Repairing writes a signed checkpoint of what the entries before entry {problem.seq} say, and discards entry{' '}
+        {problem.seq} and every entry after it, which this server already ignores: keys they created and grants they
+        added stay unusable, and keys they revoked can be used again, as can grants they removed. Revoke and remove
+        those again after the repair.
+      </p>
+      {problem.reason === 'signature' && (
+        <p>
+          If a previous server secret signed them, list it in <code>auth.fallbackSecrets</code> instead, and confirm
+          them, which keeps what they say.
+        </p>
+      )}
+    </CheckpointButton>
+  </div>
+);
+
+/** Confirms the entries a fallback key signed, once the admin has reviewed them. */
+const ConfirmButton = () => (
+  <CheckpointButton
+    action="Confirm"
+    color="warning"
+    className="mt-2"
+    title="Confirm the entries a fallback key signed?"
+    write={confirmAccessLog}
+  >
+    <p>
+      Confirming writes a checkpoint of what the log says, signed with this server&apos;s key, which adopts the entries
+      a fallback key signed. After it, an entry forged with that key can&apos;t be told from a real one, so revoke the
+      keys and remove the grants you don&apos;t recognize first. Confirm only once every server runs with the new secret
+      as <code>auth.secret</code>.
+    </p>
+  </CheckpointButton>
+);
 
 /** One entry of the log: its number, time, actor, what it did, and its signature. */
 const EntryRow = ({ entry }: { entry: AccessLogEntry }) => (
@@ -217,10 +270,24 @@ const EntryRow = ({ entry }: { entry: AccessLogEntry }) => (
   </tr>
 );
 
-/** Whether an entry is signed, and by which key; nothing for an entry that cannot be read. */
+/**
+ * Whether an entry is signed, by which key, and whether a fallback key's signature waits for confirmation; nothing for
+ * an entry that cannot be read.
+ */
 const Signature = ({ entry }: { entry: AccessLogEntry }) => {
   if (entry.kind === 'missing' || entry.kind === 'unreadable') {
     return <span className="text-gray-400">—</span>;
+  }
+  if (entry.unconfirmed) {
+    return (
+      <Badge
+        color="warning"
+        title={`Signed with fallback key ${entry.signedBy ?? ''}: an admin has yet to confirm it`}
+        className="w-fit"
+      >
+        awaiting confirmation
+      </Badge>
+    );
   }
   if (!entry.signedBy) {
     return (
@@ -247,9 +314,9 @@ const SettingsDetails = ({ settings }: { settings: AccessSettings }) => {
   const rows: [string, string[]][] = [
     ...roles.map(([label, role]): [string, string[]] => [label, (settings.access[role] ?? []).map(describeGrant)]),
     ['Sign-in providers', (settings.providers ?? []).map(describeProvider)],
-    ['Admin key', settings.adminKey ? [settings.adminKey] : []],
-    ['Signing key', settings.signingKey ? [settings.signingKey] : []],
-    ['Previous signing keys', settings.previousSigningKeys ?? []],
+    ['Admin keys', settings.adminKeys ?? []],
+    ['Signing key', [settings.signingKey]],
+    ['Fallback signing keys', settings.fallbackSigningKeys ?? []],
   ];
   return (
     <details className="text-xs">

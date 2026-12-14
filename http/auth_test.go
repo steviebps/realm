@@ -32,8 +32,19 @@ func newAuthTestServer(t *testing.T) *authTestServer {
 	})
 }
 
-// testAdminKey is the admin key of the servers newAuthTestServerWith runs.
-const testAdminKey = "admin-0123456789abcdef0123456789abcdef"
+// testAdminKey is the admin key of the servers these tests run with auth,
+// and testAdminActor how history names it.
+const (
+	testAdminKey   = authtest.AdminKey
+	testAdminActor = "key:admin (" + authtest.AdminKeyID + ")"
+)
+
+// adminKeyAuth returns an auth config whose admin key is testAdminKey,
+// without sign-in providers.
+func adminKeyAuth(t *testing.T) *auth.Config {
+	t.Helper()
+	return &auth.Config{Secret: authtest.SecretRef(t), AdminKeyHashes: []string{authtest.AdminKeyHash}}
+}
 
 // newAuthTestServerWith runs a realm server with authentication whose users
 // get the roles access grants, and whose admin key is testAdminKey; each of
@@ -51,11 +62,11 @@ func newAuthTestServerWith(t *testing.T, access auth.AccessConfig, configure ...
 	}
 	inh := storage.NewChambers(stg, true)
 	cfg := &auth.Config{
-		ExternalURL:   srv.URL,
-		SessionSecret: "0123456789abcdef0123456789abcdef",
-		AdminKey:      testAdminKey,
-		Access:        access,
-		Providers:     []auth.ProviderConfig{{Name: "test", Type: auth.ProviderOIDC, Issuer: issuer.URL, ClientID: authtest.ClientID, ClientSecret: authtest.ClientSecret}},
+		Secret:         authtest.SecretRef(t),
+		AdminKeyHashes: []string{authtest.AdminKeyHash},
+		ExternalURL:    srv.URL,
+		Access:         access,
+		Providers:      []auth.ProviderConfig{{Name: "test", Type: auth.ProviderOIDC, Issuer: issuer.URL, ClientID: authtest.ClientID, ClientSecret: authtest.Ref(t, authtest.ClientSecret)}},
 	}
 	for _, c := range configure {
 		c(cfg)
@@ -476,13 +487,13 @@ func TestCatalogLabelingKeys(t *testing.T) {
 // TestAdminKeyOnly runs a server whose auth has an admin key and no sign-in
 // providers, as a headless container would.
 func TestAdminKeyOnly(t *testing.T) {
-	const adminKey = "admin-0123456789abcdef0123456789abcdef"
+	const adminKey = testAdminKey
 	stg, err := storage.NewBigCacheStorage(map[string]string{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	inh := storage.NewChambers(stg, true)
-	handler, err := NewHandler(context.Background(), HandlerConfig{Chambers: inh, Auth: &auth.Config{AdminKey: adminKey}})
+	handler, err := NewHandler(context.Background(), HandlerConfig{Chambers: inh, Auth: adminKeyAuth(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,8 +516,8 @@ func TestAdminKeyOnly(t *testing.T) {
 	if status != http.StatusCreated || json.Unmarshal(out.Data, &created) != nil {
 		t.Fatalf("admin key creates a key: %d %s %v", status, out.Data, out.Errors)
 	}
-	if created.Key.CreatedBy != "key:admin" {
-		t.Errorf("createdBy = %q, want key:admin", created.Key.CreatedBy)
+	if created.Key.CreatedBy != testAdminActor {
+		t.Errorf("createdBy = %q, want %s", created.Key.CreatedBy, testAdminActor)
 	}
 
 	tests := []struct {
@@ -519,6 +530,9 @@ func TestAdminKeyOnly(t *testing.T) {
 		{"created key writes in scope", http.MethodPost, "/v1/chambers/prod/app/", chamberBody, created.Token, http.StatusCreated},
 		{"created key cannot manage keys", http.MethodPost, "/v1/keys", `{"name":"x","access":"read"}`, created.Token, http.StatusForbidden},
 		{"wrong admin key", http.MethodGet, "/v1/keys", "", adminKey + "x", http.StatusUnauthorized},
+		{"an admin key of the old format", http.MethodGet, "/v1/keys", "", "admin-0123456789abcdef0123456789abcdef", http.StatusUnauthorized},
+		{"the server secret", http.MethodGet, "/v1/keys", "", authtest.Secret, http.StatusUnauthorized},
+		{"a key in the old format", http.MethodGet, "/v1/chambers/prod/app/", "", "realm_" + strings.TrimPrefix(created.Token, auth.KeyPrefix), http.StatusUnauthorized},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -527,8 +541,8 @@ func TestAdminKeyOnly(t *testing.T) {
 			}
 		})
 	}
-	if got := lastActor(t, nil, srv.URL+"/v1/history/staging/", adminKey); got != "key:admin" {
-		t.Errorf("history actor = %q, want key:admin", got)
+	if got := lastActor(t, nil, srv.URL+"/v1/history/staging/", adminKey); got != testAdminActor {
+		t.Errorf("history actor = %q, want %s", got, testAdminActor)
 	}
 
 	// the admin key is a secret: browsers may not use it, even to evaluate

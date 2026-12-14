@@ -15,6 +15,9 @@ addr="http://127.0.0.1:${port}"
 log=e2e-server.log
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
+# the CLI reads a config file; never the machine's own
+echo '{}' >"$work/client.json"
+export REALM_CONFIG="$work/client.json"
 pid=
 watcher=
 
@@ -188,25 +191,27 @@ echo "== admin key"
 auth_port=$((port + 1))
 auth_addr="http://127.0.0.1:${auth_port}"
 export REALM_ADDRESS=$auth_addr
-# The config refers to the keys by environment variable, as deployments do.
+# The config refers to the secrets by environment variable, as deployments
+# do, and realm makes them.
 cat >"$work/auth.json" <<EOF
 {"server":{"storage":"bigcache","options":{},"port":"${auth_port}","inheritable":true,
-  "auth":{"adminKey":"\${REALM_ADMIN_KEY}","signingKey":"\${REALM_SIGNING_KEY}"}}}
+  "auth":{"secret":"\${REALM_SECRET}","adminKeyHashes":["\${REALM_ADMIN_KEY_HASH}"]}}}
 EOF
+secret=$("$bin" generate secret)
+{ read -r admin && read -r admin_hash; } < <("$bin" generate admin-key)
+[ -n "$secret" ] && [ -n "$admin_hash" ] || fail "realm generate printed no secret or admin key"
 
-# An unset key must stop the server, not quietly turn auth off.
-REALM_ADMIN_KEY= "$bin" server --config "$work/auth.json" >"$work/bad.log" 2>&1 &
+# An unset secret must stop the server, not quietly turn auth off.
+REALM_SECRET= REALM_ADMIN_KEY_HASH=$admin_hash "$bin" server --config "$work/auth.json" >"$work/bad.log" 2>&1 &
 badpid=$!
 wait_exit "$badpid" 50 || {
   kill "$badpid"
-  fail "server started with an empty admin key"
+  fail "server started with an empty secret"
 }
-if wait "$badpid"; then fail "server exited 0 with an empty admin key"; fi
-grep -q 'adminKey' "$work/bad.log" || fail "empty admin key refused without naming adminKey: $(cat "$work/bad.log")"
+if wait "$badpid"; then fail "server exited 0 with an empty secret"; fi
+grep -q 'auth.secret' "$work/bad.log" || fail "empty secret refused without naming auth.secret: $(cat "$work/bad.log")"
 
-admin=$(openssl rand -hex 32)
-signing=$(openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256)
-REALM_ADMIN_KEY=$admin REALM_SIGNING_KEY=$signing "$bin" server --config "$work/auth.json" >>"$log" 2>&1 &
+REALM_SECRET=$secret REALM_ADMIN_KEY_HASH=$admin_hash "$bin" server --config "$work/auth.json" >>"$log" 2>&1 &
 pid=$!
 wait_ready "$auth_addr"
 
@@ -219,6 +224,7 @@ put_as() { # token path
 
 [ "$(status GET "$auth_addr/v1/chambers/")" = 401 ] || fail "no credentials not refused"
 [ "$(tok=${admin}x status GET "$auth_addr/v1/keys")" = 401 ] || fail "wrong admin key not refused"
+[ "$(tok=$secret status GET "$auth_addr/v1/keys")" = 401 ] || fail "the server secret was taken as a token"
 put_as "$admin" /staging/ || fail "admin key could not write a chamber"
 
 # A key's scope covers the subtree below it, and nothing above it.
@@ -235,7 +241,7 @@ curl -s -H "Authorization: Bearer $reader" "$auth_addr/v1/chambers/e2e-tree/tena
 
 token=$(cli "$admin" keys create --name e2e --access write --path /prod/ 2>"$work/create.err") ||
   fail "admin key could not create a key: $(cat "$work/create.err")"
-case $token in realm_*_*) ;; *) fail "create printed '$token', want a realm_ token" ;; esac
+case $token in realm_key_*_*) ;; *) fail "create printed '$token', want a realm_key_ token" ;; esac
 id=$(sed -n 's/.*(\([0-9a-f]*\)).*/\1/p' "$work/create.err")
 [ -n "$id" ] || fail "create named no key ID: $(cat "$work/create.err")"
 list=$(cli "$admin" keys list)
@@ -271,6 +277,6 @@ echo "== the API's responses against its OpenAPI document, with auth"
 kill -TERM "$pid"
 wait "$pid" 2>/dev/null || true
 pid=
-if grep -qF -e "$admin" -e "${token#realm_*_}" -e "${reader#realm_*_}" -e "${delegate#realm_*_}" "$log"; then fail "a secret was written to the server log"; fi
+if grep -qF -e "$secret" -e "$admin" -e "${token##*_}" -e "${reader##*_}" -e "${delegate##*_}" "$log"; then fail "a secret was written to the server log"; fi
 
 echo "PASS"

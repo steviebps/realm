@@ -51,7 +51,9 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      REALM_POSTGRES_TEST_URL: postgres://realm:realm@localhost:5432/realm_test?sslmode=disable
+      # realm refuses a url that holds a password, so it comes from PGPASSWORD
+      REALM_POSTGRES_TEST_URL: postgres://realm@localhost:5432/realm_test?sslmode=disable
+      PGPASSWORD: realm
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

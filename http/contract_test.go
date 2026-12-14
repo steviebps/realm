@@ -104,14 +104,14 @@ func samplePath(template string) string {
 // data, which the UI reads from the API with the user's session.
 const uiRoute = "/ui/"
 
-const contractAdminKey = "contract-test-admin-key-0123456789abcdef"
+const contractAdminKey = testAdminKey
 
 // newContractServer returns the server's routes, and the handler serving
 // them, with every route registered: auth is configured, with an admin key.
 func newContractServer(t *testing.T) (*router, http.Handler) {
 	t.Helper()
 	inh := storage.NewChambers(newBigCache(t), true)
-	authn, err := auth.New(context.Background(), auth.Config{AdminKey: contractAdminKey}, inh.Store())
+	authn, err := auth.New(context.Background(), *adminKeyAuth(t), inh.Store())
 	if err != nil {
 		t.Fatal(err)
 	}

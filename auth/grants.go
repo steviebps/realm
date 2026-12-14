@@ -23,18 +23,12 @@ const (
 	GrantFromConfig = "config"
 )
 
-var (
-	// ErrInvalidGrant wraps why a grant may not be stored.
-	ErrInvalidGrant = errors.New("invalid grant")
-	// ErrGrantsNeedSigningKey refuses to change stored grants on a server
-	// without a signing key, which ignores them: anyone who can write the
-	// storage could have written an unsigned log.
-	ErrGrantsNeedSigningKey = errors.New("stored grants need a signing key (auth.signingKey)")
-)
+// ErrInvalidGrant wraps why a grant may not be stored.
+var ErrInvalidGrant = errors.New("invalid grant")
 
 // storedRoles are the roles a stored grant may give, by name. The admin
 // role comes only from the config, so that an administrator's session, or
-// the signing key, can never give control of keys and grants.
+// the server secret, can never give control of keys and grants.
 var storedRoles = map[string]Role{"editor": RoleEditor, "viewer": RoleViewer}
 
 // NewGrantRequest is a grant to store: a role, "editor" or "viewer", and
@@ -78,9 +72,6 @@ type GrantStore struct {
 // Add stores the grant req asks for, made by createdBy, and returns it. An
 // invalid request returns an error wrapping ErrInvalidGrant.
 func (s *GrantStore) Add(ctx context.Context, req NewGrantRequest, createdBy string) (StoredGrant, error) {
-	if s.log.signer == nil {
-		return StoredGrant{}, ErrGrantsNeedSigningKey
-	}
 	g, err := s.check(req)
 	if err != nil {
 		return StoredGrant{}, fmt.Errorf("%w: %w", ErrInvalidGrant, err)
@@ -134,9 +125,6 @@ func (s *GrantStore) check(req NewGrantRequest) (Grant, error) {
 
 // Remove removes the stored grant with the given ID, as removedBy.
 func (s *GrantStore) Remove(ctx context.Context, id, removedBy string) error {
-	if s.log.signer == nil {
-		return ErrGrantsNeedSigningKey
-	}
 	_, err := s.log.change(ctx, removedBy, func(st *AccessState) ([]*Entry, error) {
 		g, ok := st.Grants[id]
 		if !ok {
@@ -148,23 +136,20 @@ func (s *GrantStore) Remove(ctx context.Context, id, removedBy string) error {
 }
 
 // List returns the stored grants, oldest first, then the config's, highest
-// role first. A server without a signing key has no stored grants, and none
-// lists a stored grant that gives nothing (see counts).
+// role first. It lists no stored grant that gives nothing (see counts).
 func (s *GrantStore) List(ctx context.Context) ([]ListedGrant, error) {
+	if err := s.log.refresh(ctx); err != nil {
+		return nil, fmt.Errorf("could not read stored grants: %w", err)
+	}
 	list := []ListedGrant{}
-	if s.log.signer != nil {
-		if err := s.log.refresh(ctx); err != nil {
-			return nil, fmt.Errorf("could not read stored grants: %w", err)
+	stored := slices.SortedFunc(maps.Values(s.log.view.Load().state.Grants), func(a, b StoredGrant) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
+	})
+	for _, g := range stored {
+		if _, ok := g.counts(); !ok {
+			continue
 		}
-		stored := slices.SortedFunc(maps.Values(s.log.view.Load().state.Grants), func(a, b StoredGrant) int {
-			return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
-		})
-		for _, g := range stored {
-			if _, ok := g.counts(); !ok {
-				continue
-			}
-			list = append(list, ListedGrant{Source: GrantStored, ID: g.ID, Role: g.Role, Grant: g.Grant, CreatedAt: g.CreatedAt, CreatedBy: g.CreatedBy})
-		}
+		list = append(list, ListedGrant{Source: GrantStored, ID: g.ID, Role: g.Role, Grant: g.Grant, CreatedAt: g.CreatedAt, CreatedBy: g.CreatedBy})
 	}
 	for _, g := range s.cfg.grants {
 		list = append(list, ListedGrant{Source: GrantFromConfig, Role: g.role.String(), Grant: g.grant})

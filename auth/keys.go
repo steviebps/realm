@@ -15,16 +15,6 @@ import (
 	"github.com/steviebps/realm/pkg/storage"
 )
 
-// TokenPrefix begins every API key token, so leaked keys are easy to spot
-// with secret scanners.
-const TokenPrefix = "realm_"
-
-// keysKey is where API keys were stored before the access log. realm reads
-// it once, to move its keys into the log (see openAccessLog), and for one
-// release keeps it current on every change, for older servers sharing the
-// storage. Only hashes of the secrets are kept.
-const keysKey = storage.ReservedPrefix + "keys/"
-
 // keyCacheTTL bounds how long a key revoked through another server sharing
 // the storage keeps working in this one.
 const keyCacheTTL = 30 * time.Second
@@ -69,12 +59,6 @@ func (k *Key) Principal() *Principal {
 // log keeps (see AccessLog).
 type KeyStore struct {
 	log *AccessLog
-}
-
-// NewKeyStore returns a KeyStore over raw (non-inheriting) storage whose
-// access log is unsigned, and so unchecked. Servers open theirs with New.
-func NewKeyStore(strg storage.Storage) *KeyStore {
-	return &KeyStore{log: newAccessLog(strg, nil, nil)}
 }
 
 // NewKeyRequest describes a key to create.
@@ -144,7 +128,7 @@ func (s *KeyStore) Create(ctx context.Context, req NewKeyRequest, createdBy stri
 		return Key{}, "", err
 	}
 	key.Hash = ""
-	return key, TokenPrefix + id + "_" + secret, nil
+	return key, KeyPrefix + id + "_" + secret, nil
 }
 
 // List returns every key, oldest first, without secret hashes.
@@ -182,8 +166,8 @@ func (s *KeyStore) Revoke(ctx context.Context, id, revokedBy string) error {
 
 // Verify returns the key a token belongs to, or ErrInvalidKey.
 func (s *KeyStore) Verify(ctx context.Context, token string) (*Key, error) {
-	id, secret, ok := strings.Cut(strings.TrimPrefix(token, TokenPrefix), "_")
-	if !ok || !strings.HasPrefix(token, TokenPrefix) || id == "" || secret == "" {
+	id, secret, ok := parseKeyToken(token)
+	if !ok {
 		return nil, ErrInvalidKey
 	}
 

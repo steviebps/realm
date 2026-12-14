@@ -2,14 +2,9 @@ package http
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,34 +12,20 @@ import (
 	"testing"
 
 	"github.com/steviebps/realm/auth"
+	"github.com/steviebps/realm/auth/authtest"
 	"github.com/steviebps/realm/pkg/storage"
 )
-
-// testSigningKeyPEM returns a new signing key, as auth.signingKey takes it.
-func testSigningKeyPEM(t *testing.T) string {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
-}
 
 // TestAccessLogAPI checks /v1/access: admins read the access log, newest
 // first and without keys' hashes, and repair it once an entry fails its
 // checks, which until then refuses access changes.
 func TestAccessLogAPI(t *testing.T) {
 	ctx := context.Background()
-	signing := testSigningKeyPEM(t)
 	stg, err := storage.NewBigCacheStorage(map[string]string{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := NewHandler(ctx, HandlerConfig{Chambers: storage.NewChambers(stg, true), Auth: &auth.Config{AdminKey: testAdminKey, SigningKey: signing}})
+	handler, err := NewHandler(ctx, HandlerConfig{Chambers: storage.NewChambers(stg, true), Auth: adminKeyAuth(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +50,8 @@ func TestAccessLogAPI(t *testing.T) {
 		t.Fatalf("create key = %d %s", status, out.Data)
 	}
 	p := page(t, "")
-	if len(p.Entries) != 2 || p.Entries[0].Kind != auth.EntryKeyCreated || p.Entries[0].Actor != "key:admin" ||
-		p.Entries[1].Kind != auth.EntryConfigLoaded || !p.Signed || p.Newest.Seq != 2 || p.Problem != nil {
+	if len(p.Entries) != 2 || p.Entries[0].Kind != auth.EntryKeyCreated || p.Entries[0].Actor != testAdminActor ||
+		p.Entries[1].Kind != auth.EntryConfigLoaded || p.SigningKey != authtest.SecretSigningKey || p.Newest.Seq != 2 || p.Problem != nil {
 		t.Fatalf("page = %+v", p)
 	}
 	if p := page(t, "?limit=1"); len(p.Entries) != 1 || p.Entries[0].Seq != 2 {
@@ -99,6 +80,9 @@ func TestAccessLogAPI(t *testing.T) {
 		{"another method", http.MethodPut, "/v1/access", testAdminKey, http.StatusMethodNotAllowed},
 		{"another path", http.MethodGet, "/v1/access/other", testAdminKey, http.StatusNotFound},
 		{"a good log has nothing to repair", http.MethodPost, "/v1/access/repair", testAdminKey, http.StatusConflict},
+		{"a good log has nothing to confirm", http.MethodPost, "/v1/access/checkpoint", testAdminKey, http.StatusConflict},
+		{"a key confirming", http.MethodPost, "/v1/access/checkpoint", created.Token, http.StatusForbidden},
+		{"reading the checkpoint", http.MethodGet, "/v1/access/checkpoint", testAdminKey, http.StatusMethodNotAllowed},
 	} {
 		if status, out := call(t, nil, tt.method, srv.URL+tt.path, "", tt.token); status != tt.want {
 			t.Errorf("%s: %s %s = %d %v, want %d", tt.name, tt.method, tt.path, status, out.Errors, tt.want)
@@ -151,7 +135,7 @@ func TestAccessLogAPI(t *testing.T) {
 	status, out = call(t, nil, http.MethodPost, srv.URL+"/v1/access/repair", "", testAdminKey)
 	var repair auth.LoggedEntry
 	if status != http.StatusOK || json.Unmarshal(out.Data, &repair) != nil || repair.Reason != auth.CheckpointRepaired ||
-		len(repair.Discarded) != 1 || repair.Discarded[0] != 3 || repair.Actor != "key:admin" || strings.Contains(string(out.Data), `"hash"`) {
+		len(repair.Discarded) != 1 || repair.Discarded[0] != 3 || repair.Actor != testAdminActor || strings.Contains(string(out.Data), `"hash"`) {
 		t.Fatalf("repair = %d %s %v", status, out.Data, out.Errors)
 	}
 	if status, out := call(t, nil, http.MethodPost, srv.URL+"/v1/keys", `{"name":"after","access":"read"}`, testAdminKey); status != http.StatusCreated {
@@ -173,4 +157,63 @@ func meProblem(t *testing.T, base, token string) *auth.LogProblem {
 		t.Fatalf("/v1/auth/me = %d %s", status, out.Data)
 	}
 	return me.AccessLogProblem
+}
+
+// TestAccessCheckpointAPI rotates the server secret across two servers
+// sharing storage: the page lists what the old key signed as unconfirmed,
+// until an admin confirms it with POST /v1/access/checkpoint.
+func TestAccessCheckpointAPI(t *testing.T) {
+	ctx := context.Background()
+	stg, err := storage.NewBigCacheStorage(map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := func(secret string, fallbacks ...string) string {
+		t.Helper()
+		cfg := adminKeyAuth(t)
+		cfg.Secret = authtest.Ref(t, secret)
+		for _, f := range fallbacks {
+			cfg.FallbackSecrets = append(cfg.FallbackSecrets, authtest.Ref(t, f))
+		}
+		handler, err := NewHandler(ctx, HandlerConfig{Chambers: storage.NewChambers(stg, true), Auth: cfg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	page := func(t *testing.T, base string) (auth.AccessLogPage, string) {
+		t.Helper()
+		status, out := call(t, nil, http.MethodGet, base+"/v1/access", "", testAdminKey)
+		var p auth.AccessLogPage
+		if status != http.StatusOK || json.Unmarshal(out.Data, &p) != nil {
+			t.Fatalf("GET /v1/access = %d %s", status, out.Data)
+		}
+		return p, string(out.Data)
+	}
+
+	oldSecret, newSecret := authtest.NewSecret(t), authtest.NewSecret(t)
+	server(oldSecret)
+	rotated := server(newSecret, oldSecret)
+	p, raw := page(t, rotated)
+	if !p.AwaitingConfirmation || !strings.Contains(raw, `"awaitingConfirmation":true`) {
+		t.Fatalf("page = %s, want entries awaiting confirmation", raw)
+	}
+	if first := p.Entries[len(p.Entries)-1]; !first.Unconfirmed || first.SignedBy == p.SigningKey || !strings.Contains(raw, `"unconfirmed":true`) {
+		t.Errorf("first entry = %+v, want it unconfirmed, signed by the old key", first)
+	}
+
+	status, out := call(t, nil, http.MethodPost, rotated+"/v1/access/checkpoint", "", testAdminKey)
+	var cp auth.LoggedEntry
+	if status != http.StatusOK || json.Unmarshal(out.Data, &cp) != nil || cp.Kind != auth.EntryCheckpoint ||
+		cp.Reason != auth.CheckpointRotated || cp.Actor != testAdminActor || cp.SignedBy != p.SigningKey {
+		t.Fatalf("POST /v1/access/checkpoint = %d %s %v", status, out.Data, out.Errors)
+	}
+	if status, out := call(t, nil, http.MethodPost, rotated+"/v1/access/checkpoint", "", testAdminKey); status != http.StatusConflict {
+		t.Errorf("confirming again = %d %v, want 409", status, out.Errors)
+	}
+	if p, raw := page(t, server(newSecret)); p.AwaitingConfirmation || p.Problem != nil || strings.Contains(raw, "unconfirmed") {
+		t.Errorf("page once the old secret is gone = %s", raw)
+	}
 }

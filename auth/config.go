@@ -27,16 +27,18 @@ const DefaultGroupsTTL = time.Hour
 const DefaultGitHubOrgsTTL = DefaultGroupsTTL
 
 // Config enables authentication on the server. Without it every request is
-// allowed. Secrets may reference environment variables as ${NAME}.
+// allowed. Secrets are references (utils.ResolveRef), never written into
+// the config: ${NAME} or $NAME names an environment variable, and
+// ${file:/path} a file.
 //
-// It needs sign-in providers, an admin key, or both. Without providers
-// nobody can sign in to the UI and only API keys authenticate, so
-// externalURL, sessionSecret, and access are not needed.
+// It needs a secret, plus sign-in providers, admin key hashes, or both.
+// Without providers nobody can sign in to the UI and only keys
+// authenticate, so externalURL and access are not needed.
 //
 //	"auth": {
-//	  "adminKey": "${REALM_ADMIN_KEY}",
+//	  "secret": "${REALM_SECRET}",
+//	  "adminKeyHashes": ["sha256:3efb6f962ef0d62f5d154466d42877ca464bed5a998252b475ecb6843c0e92da"],
 //	  "externalURL": "https://realm.example.com",
-//	  "sessionSecret": "${REALM_SESSION_SECRET}",
 //	  "access": {
 //	    "admins":  {"emails": ["owner@example.com"]},
 //	    "editors": [
@@ -48,7 +50,7 @@ const DefaultGitHubOrgsTTL = DefaultGroupsTTL
 //	  },
 //	  "providers": [
 //	    {"name": "google", "type": "oidc", "issuer": "https://accounts.google.com",
-//	     "clientId": "…", "clientSecret": "${GOOGLE_CLIENT_SECRET}",
+//	     "clientId": "…", "clientSecret": "${file:/run/secrets/google_client_secret}",
 //	     "hostedDomains": ["example.com"], "authoritativeDomains": ["example.com"]},
 //	    {"name": "okta", "type": "oidc", "issuer": "https://example.okta.com",
 //	     "clientId": "…", "clientSecret": "${OKTA_CLIENT_SECRET}", "groupsClaim": "groups"},
@@ -56,21 +58,28 @@ const DefaultGitHubOrgsTTL = DefaultGroupsTTL
 //	  ]
 //	}
 type Config struct {
-	// AdminKey, if set, is an API key with administrator rights, presented
-	// as a bearer token like any other. It is declared here rather than
-	// stored, so headless installs have a first credential: it may read and
-	// change every chamber, edit the catalog, and create and revoke the
-	// stored keys. It must be at least 32 characters (for example the output
-	// of `openssl rand -hex 32`) and is usually an environment reference.
-	// Change it and restart the server to rotate it.
-	AdminKey string `json:"adminKey,omitempty"`
+	// Secret is realm's one secret, realm_secret_ and 64 letters and
+	// digits (`realm generate secret`), shared by every replica. realm
+	// derives from it the key of its cookies and the key that signs the
+	// access log. It must be a reference. See docs/design/auth.md,
+	// "Secrets".
+	Secret string `json:"secret"`
+	// FallbackSecrets are secrets being rotated out, references like
+	// Secret. realm accepts the access log entries their keys signed, but
+	// never signs with them, and never opens a cookie with them; an admin
+	// confirms what they signed (AccessLog.Confirm).
+	FallbackSecrets []string `json:"fallbackSecrets,omitempty"`
+	// AdminKeyHashes are the hashes of admin keys, sha256: and the 64 hex
+	// digits of the key's SHA-256 (`realm generate admin-key` prints both),
+	// written into the config or references. An admin key is presented as
+	// a bearer token like an API key: declared here rather than stored, so
+	// headless installs have a first credential, it may read and change
+	// every chamber, edit the catalog, and manage keys and stored grants.
+	AdminKeyHashes []string `json:"adminKeyHashes,omitempty"`
 	// ExternalURL is the address users reach the server at; sign-in
 	// callbacks are registered with providers under it. Required with
 	// providers.
 	ExternalURL string `json:"externalURL,omitempty"`
-	// SessionSecret signs and encrypts session cookies. It must be at least
-	// 32 characters and shared by every replica. Required with providers.
-	SessionSecret string `json:"sessionSecret,omitempty"`
 	// SessionTTL is a Go duration such as "12h"; DefaultSessionTTL if empty.
 	SessionTTL string `json:"sessionTTL,omitempty"`
 	// GroupsTTL is a Go duration bounding how long the groups, GitHub
@@ -83,40 +92,28 @@ type Config struct {
 	GitHubOrgsTTL string           `json:"githubOrgsTTL,omitempty"`
 	Access        AccessConfig     `json:"access"`
 	Providers     []ProviderConfig `json:"providers"`
-	// SigningKey signs the access log: an ECDSA P-256 private key in
-	// PKCS#8 PEM (`openssl genpkey -algorithm EC -pkeyopt
-	// ec_paramgen_curve:P-256`), usually an environment reference, shared
-	// by every replica like SessionSecret. With one, realm ignores entries
-	// that are unsigned or whose signature fails; without one, the log is
-	// unsigned and nothing in it is checked.
-	SigningKey string `json:"signingKey,omitempty"`
-	// PreviousSigningKeys are the public keys (PEM) of signing keys being
-	// rotated out. realm accepts the entries they signed, and signs a
-	// checkpoint with SigningKey, after which they can be removed.
-	PreviousSigningKeys []string `json:"previousSigningKeys,omitempty"`
-	// AdoptUnsigned, for one start, adopts what the access log's unsigned
-	// entries say (those written before SigningKey was set) in a signed
-	// checkpoint. realm refuses to start with it once a signed checkpoint
-	// exists, so it cannot be left on.
-	AdoptUnsigned bool `json:"adoptUnsigned,omitempty"`
 
-	// adminKeyHash is the SHA-256 of AdminKey, or "" without one.
-	adminKeyHash string
-	sessionTTL   time.Duration
-	groupsTTL    time.Duration
-	external     *url.URL
+	// adminKeys are AdminKeyHashes, parsed.
+	adminKeys []adminKeyHash
+	// keys are those derived from Secret.
+	keys serverKeys
+	// secrets are Secret and FallbackSecrets, resolved, so that realm can
+	// tell when one is presented as a bearer token.
+	secrets    []string
+	sessionTTL time.Duration
+	groupsTTL  time.Duration
+	external   *url.URL
 	// domainOwners maps a lowercased email domain to the names of the
 	// providers authoritative for it.
 	domainOwners map[string][]string
 	// grants holds every grant of Access with its role, and its paths and
 	// groups in canonical form.
 	grants []roleGrant
-	// signer signs the access log; nil without SigningKey.
-	signer *logSigner
-	// verifiers are the public keys of SigningKey and PreviousSigningKeys,
-	// by keyID; previousKeyIDs are those of PreviousSigningKeys, in order.
+	// verifiers are the public keys of the signing keys derived from
+	// Secret and FallbackSecrets, by keyID; fallbackKeyIDs are those of
+	// FallbackSecrets, in order.
 	verifiers      map[string]*ecdsa.PublicKey
-	previousKeyIDs []string
+	fallbackKeyIDs []string
 }
 
 // AccessConfig grants roles to signed-in users. Each role takes one grant or
@@ -232,22 +229,21 @@ const (
 // validate checks the configuration, expands environment references in
 // secrets, and fills defaults.
 func (c *Config) validate() error {
-	if c.AdminKey != "" {
-		// A reference to an unset variable expands to "", which must not
-		// quietly turn the admin key off.
-		key := utils.ExpandEnvRef(c.AdminKey)
-		if len(key) < 32 {
-			if key == c.AdminKey {
-				// a literal key: never echo a secret into the log
-				return fmt.Errorf("auth.adminKey must be at least 32 characters (it has %d)", len(key))
-			}
-			return fmt.Errorf("auth.adminKey must be at least 32 characters (%s holds %d)", c.AdminKey, len(key))
-		}
-		c.adminKeyHash = hashSecret(key)
-		c.AdminKey = ""
-	}
-	if err := c.parseSigningKeys(); err != nil {
+	if err := c.parseSecrets(); err != nil {
 		return err
+	}
+	for i, h := range c.AdminKeyHashes {
+		name := fmt.Sprintf("auth.adminKeyHashes[%d]", i)
+		// a hash is no secret, so it may be written into the config
+		v, _, err := utils.ResolveRef(h)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		parsed, err := parseAdminKeyHash(v)
+		if err != nil {
+			return fmt.Errorf("%s %w", name, err)
+		}
+		c.adminKeys = append(c.adminKeys, parsed)
 	}
 	if len(c.Providers) == 0 {
 		// Nobody signs in and access is unused, but a broken grant is still
@@ -255,8 +251,8 @@ func (c *Config) validate() error {
 		if err := c.validateAccess(); err != nil {
 			return err
 		}
-		if c.adminKeyHash == "" {
-			return errors.New("auth needs at least one sign-in provider (auth.providers) or an auth.adminKey")
+		if len(c.adminKeys) == 0 {
+			return errors.New("auth needs at least one sign-in provider (auth.providers) or auth.adminKeyHashes")
 		}
 		return nil
 	}
@@ -265,11 +261,6 @@ func (c *Config) validate() error {
 	if c.external, err = url.Parse(strings.TrimSuffix(c.ExternalURL, "/")); err != nil || c.external.Host == "" ||
 		(c.external.Scheme != "https" && c.external.Scheme != "http") {
 		return errors.New("auth.externalURL must be an absolute http(s) URL")
-	}
-
-	c.SessionSecret = utils.ExpandEnvRef(c.SessionSecret)
-	if len(c.SessionSecret) < 32 {
-		return errors.New("auth.sessionSecret must be at least 32 characters")
 	}
 
 	if c.sessionTTL, err = parseTTL("sessionTTL", c.SessionTTL, DefaultSessionTTL); err != nil {
@@ -301,9 +292,11 @@ func (c *Config) validate() error {
 		if p.DisplayName == "" {
 			p.DisplayName = p.Name
 		}
-		p.ClientSecret = utils.ExpandEnvRef(p.ClientSecret)
 		if p.ClientID == "" || p.ClientSecret == "" {
 			return fmt.Errorf("auth provider %q needs a clientId and clientSecret", p.Name)
+		}
+		if p.ClientSecret, err = utils.ResolveSecretRef(fmt.Sprintf("auth.providers[%d].clientSecret", i), p.ClientSecret); err != nil {
+			return err
 		}
 		switch p.Type {
 		case ProviderOIDC:
@@ -596,40 +589,54 @@ func namesGroup(grants []roleGrant, provider, group string) bool {
 	})
 }
 
-// parseSigningKeys reads SigningKey and PreviousSigningKeys, expanding
-// environment references. Its errors never show a key.
-func (c *Config) parseSigningKeys() error {
-	if c.SigningKey == "" {
-		switch {
-		case len(c.PreviousSigningKeys) > 0:
-			return errors.New("auth.previousSigningKeys needs auth.signingKey, the key that replaces them")
-		case c.AdoptUnsigned:
-			return errors.New("auth.adoptUnsigned needs auth.signingKey, which signs what it adopts")
-		}
-		return nil
+// parseSecrets resolves Secret and FallbackSecrets, checks their format,
+// and derives realm's keys from them. Its errors never show a secret.
+func (c *Config) parseSecrets() error {
+	if c.Secret == "" {
+		return errors.New("auth.secret is required: a reference to realm's secret, which `realm generate secret` makes")
 	}
-	key := utils.ExpandEnvRef(c.SigningKey)
-	if key == "" {
-		// only a reference expands to "", so this shows no key
-		return fmt.Errorf("auth.signingKey: %s is empty", c.SigningKey)
-	}
-	s, err := parseSigningKey(key)
+	secret, err := parseSecret("auth.secret", c.Secret)
 	if err != nil {
-		return fmt.Errorf("auth.signingKey %w", err)
+		return err
 	}
-	c.signer = s
-	c.verifiers = map[string]*ecdsa.PublicKey{s.id: s.public}
-	for i, p := range c.PreviousSigningKeys {
-		pub, err := parsePublicKey(utils.ExpandEnvRef(p))
+	if c.keys, err = deriveKeys(secret); err != nil {
+		return err
+	}
+	c.secrets = []string{secret}
+	c.verifiers = map[string]*ecdsa.PublicKey{c.keys.signer.id: c.keys.signer.public}
+	for i, ref := range c.FallbackSecrets {
+		name := fmt.Sprintf("auth.fallbackSecrets[%d]", i)
+		fallback, err := parseSecret(name, ref)
 		if err != nil {
-			return fmt.Errorf("auth.previousSigningKeys[%d] %w", i, err)
+			return err
 		}
-		id := keyID(pub)
-		c.verifiers[id] = pub
-		c.previousKeyIDs = append(c.previousKeyIDs, id)
+		if sameSecret(fallback, secret) {
+			return errors.New(name + " is auth.secret: a fallback secret is one being rotated out")
+		}
+		s, err := deriveSigner(fallback)
+		if err != nil {
+			return err
+		}
+		c.secrets = append(c.secrets, fallback)
+		c.verifiers[s.id] = s.public
+		c.fallbackKeyIDs = append(c.fallbackKeyIDs, s.id)
 	}
-	c.SigningKey = ""
+	c.Secret, c.FallbackSecrets = "", nil
 	return nil
+}
+
+// parseSecret returns the server secret that ref, the setting name's
+// value, refers to, refusing a secret written into the config and a value
+// that is not a server secret. Its errors never show a secret.
+func parseSecret(name, ref string) (string, error) {
+	secret, err := utils.ResolveSecretRef(name, ref)
+	if err != nil {
+		return "", err
+	}
+	if !isCredential(secret, SecretPrefix) {
+		return "", errors.New(name + " must be " + SecretPrefix + " followed by 64 letters and digits, as `realm generate secret` makes")
+	}
+	return secret, nil
 }
 
 // accessSettings returns the settings of c that decide access, as the
@@ -642,13 +649,10 @@ func (c *Config) accessSettings() *AccessSettings {
 			HostedDomains: p.HostedDomains, AuthoritativeDomains: p.AuthoritativeDomains, GroupsClaim: p.GroupsClaim,
 		})
 	}
-	if c.adminKeyHash != "" {
-		// not adminKeyHash itself, which checks the key
-		s.AdminKey = hashBody([]byte("realm admin key fingerprint:" + c.adminKeyHash))[:16]
+	for _, k := range c.adminKeys {
+		s.AdminKeys = append(s.AdminKeys, k.id)
 	}
-	if c.signer != nil {
-		s.SigningKey = c.signer.id
-		s.PreviousSigningKeys = c.previousKeyIDs
-	}
+	s.SigningKey = c.keys.signer.id
+	s.FallbackSigningKeys = c.fallbackKeyIDs
 	return s
 }

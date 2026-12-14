@@ -30,12 +30,8 @@ export const describeEntry = (entry: AccessLogEntry): string => {
       return 'Cannot be read';
     case 'checkpoint':
       switch (entry.reason) {
-        case 'imported':
-          return `Imported ${keys} kept before the access log`;
-        case 'adopted':
-          return `Adopted ${keys} written before the signing key was set`;
         case 'rotated':
-          return 'Signed a checkpoint with a new signing key';
+          return 'Confirmed the entries a fallback key signed';
         case 'repaired':
           return `Repaired the log, discarding ${entries(entry.discarded)}`;
         default: {

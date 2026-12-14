@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/steviebps/realm/api"
 	"github.com/steviebps/realm/auth"
+	"github.com/steviebps/realm/auth/authtest"
 	"github.com/steviebps/realm/client"
 	realmhttp "github.com/steviebps/realm/http"
 	"github.com/steviebps/realm/pkg/storage"
@@ -43,7 +44,7 @@ func runKeys(t *testing.T, addr, token string, args ...string) (string, string, 
 }
 
 // adminKey is the admin key of the servers keysServer starts.
-const adminKey = "admin-0123456789abcdef0123456789abcdef"
+const adminKey = authtest.AdminKey
 
 // keysServer starts a realm server with authentication on and adminKey as
 // its admin key.
@@ -54,7 +55,7 @@ func keysServer(t *testing.T) *httptest.Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = stg.Close(context.Background()) })
-	h, err := realmhttp.NewHandler(context.Background(), realmhttp.HandlerConfig{Chambers: storage.NewChambers(stg, false), Auth: &auth.Config{AdminKey: adminKey}})
+	h, err := realmhttp.NewHandler(context.Background(), realmhttp.HandlerConfig{Chambers: storage.NewChambers(stg, false), Auth: &auth.Config{Secret: authtest.SecretRef(t), AdminKeyHashes: []string{authtest.AdminKeyHash}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestClientKeys(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	token = strings.TrimSpace(token)
-	if !strings.HasPrefix(token, auth.TokenPrefix) {
+	if !strings.HasPrefix(token, auth.KeyPrefix) {
 		t.Fatalf("create printed %q, want a token", token)
 	}
 	m := regexp.MustCompile(`\(([0-9a-f]+)\)`).FindStringSubmatch(msg)
@@ -84,7 +85,7 @@ func TestClientKeys(t *testing.T) {
 		t.Errorf("list with a write key: err = %v, want refusal", err)
 	}
 	out, _, err := runKeys(t, srv.URL, adminKey, "list")
-	if err != nil || !strings.Contains(out, id) || !strings.Contains(out, "key:admin") {
+	if err != nil || !strings.Contains(out, id) || !strings.Contains(out, "key:admin ("+authtest.AdminKeyID+")") {
 		t.Fatalf("list = %q, %v", out, err)
 	}
 	if _, _, err := runKeys(t, srv.URL, adminKey, "revoke", id); err != nil {
@@ -105,7 +106,7 @@ func TestClientKeys(t *testing.T) {
 		t.Errorf("create an evaluate key with --catalog: err = %v, want refusal", err)
 	}
 	out, _, err = runKeys(t, srv.URL, adminKey, "list")
-	if err != nil || !regexp.MustCompile(`onboarding\s+write\s+/prod/tenants/\s.*\skey:admin\s+yes\s`).MatchString(out) {
+	if err != nil || !regexp.MustCompile(`onboarding\s+write\s+/prod/tenants/\s.*\skey:admin \(`+authtest.AdminKeyID+`\)\s+yes\s`).MatchString(out) {
 		t.Errorf("list = %q, %v; want the onboarding key labeling the catalog", out, err)
 	}
 }

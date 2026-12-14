@@ -12,7 +12,7 @@ import (
 )
 
 // clientKeys manages API keys through a running server. Only administrators
-// may: the admin key declared in the server config, in practice, since
+// may: an admin key whose hash the server config lists, in practice, since
 // signed-in users manage keys in the UI.
 var clientKeys = &cobra.Command{
 	Use:   "keys",
@@ -20,8 +20,9 @@ var clientKeys = &cobra.Command{
 	Long: `Manage the API keys of a running server.
 
 Only an administrator may manage keys, so --token (or $REALM_TOKEN) must be
-the admin key declared as auth.adminKey in the server config. Signed-in
-administrators can also manage keys in the UI.`,
+an admin key whose hash the server config lists in auth.adminKeyHashes (see
+realm generate admin-key). Signed-in administrators can also manage keys in
+the UI.`,
 }
 
 var clientKeysCreate = &cobra.Command{
