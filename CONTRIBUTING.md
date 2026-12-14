@@ -58,7 +58,8 @@ Common tasks are in the `Makefile` (`make help` lists them):
 | Command | What it does |
 |---|---|
 | `make test` | `go test ./...` |
-| `make test-race` | `go test -race ./...` — **the CI gate** |
+| `make test-race` | `go test -race -count=1 ./...` — **the CI gate** |
+| `make stress PKG=./http RUN=TestName` | repeat one package's tests to find flakes |
 | `make lint` | `golangci-lint run` (config in `.golangci.yml`) |
 | `make fmt` | `gofmt -w -s .` |
 | `make vet` | `go vet ./...` |
@@ -105,7 +106,8 @@ These mirror `CLAUDE.md`, which has more detail and recipes:
 - Keep PRs focused; describe the change and how you verified it.
 - Ensure `make test-race` and `make lint` are green.
 - CI (`.github/workflows/ci.yml`) runs the Go tests with `-race` on Linux,
-  macOS, and Windows; the Postgres tests; lint and a `go mod tidy` check; the
+  macOS, and Windows, and each Go test a pull request adds or edits 20
+  times on all three; the Postgres tests; lint and a `go mod tidy` check; the
   TypeScript SDK on Node 22 and 24, plus a smoke test of its build on Node 18
   (the oldest it supports); the UI build with the embedded-UI Go
   build; and `scripts/e2e.sh` against a real server. `ci-ok` sums them up.

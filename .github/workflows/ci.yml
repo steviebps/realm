@@ -34,6 +34,47 @@ jobs:
       - name: Test (race)
         run: go test -race -count=1 ./...
 
+  # The Go tests a pull request adds or edits, each run 20 times in a
+  # shuffled order with the race detector, on every OS: a flaky test shows
+  # here before it reaches master. scripts/changedtests finds them; locally,
+  # make stress repeats one package's. Other events have no change to
+  # measure, and pass.
+  stress:
+    name: stress changed tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # a pull request's checkout is its merge commit, whose first parent
+      # is the base branch
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-go@v7
+        if: github.event_name == 'pull_request'
+        with:
+          go-version-file: go.mod
+      - name: Repeat the tests this change adds or edits (race)
+        if: github.event_name == 'pull_request'
+        run: |
+          tests=$(go run ./scripts/changedtests -base HEAD^1)
+          if [ -z "$tests" ]; then
+            echo "no Go tests added or edited"
+            exit 0
+          fi
+          echo "$tests"
+          status=0
+          while read -r pkg run; do
+            go test -race -count=20 -shuffle=on -timeout=30m -run "$run" "$pkg" < /dev/null || status=1
+          done <<< "$tests"
+          exit $status
+
   postgres:
     runs-on: ubuntu-latest
     services:
@@ -296,7 +337,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [go, postgres, etcd, s3, gcs, lint, govulncheck, typescript-sdk, typescript-sdk-node18, ui, e2e]
+    needs: [go, stress, postgres, etcd, s3, gcs, lint, govulncheck, typescript-sdk, typescript-sdk-node18, ui, e2e]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

@@ -234,7 +234,8 @@ Prefer the `Makefile` targets:
 make build        # go build (no UI)
 make build-ui     # build React UI, then go build -tags=ui (UI embedded)
 make test         # go test ./...
-make test-race    # go test -race ./...   (CI's gate)
+make test-race    # go test -race -count=1 ./...   (CI's gate)
+make stress       # repeat one package's tests: PKG=./http RUN=TestName
 make lint         # golangci-lint run
 make fmt          # gofmt -w
 make vet          # go vet ./...
@@ -378,6 +379,32 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   norm; use `t.Run(name, …)` for subtests.
 - Add `RunParallel` benchmarks for hot evaluation paths (see `pkg/rule_test.go`,
   `pkg/targeting_test.go`); evaluation is allocation-free — keep it that way.
+- **Time is the test's.** A test of code that depends on timers, backoff,
+  staleness, timeouts, or the order of timestamps runs inside
+  `synctest.Test` (`testing/synctest`; see `TestChangeFeedHealth`). In the
+  bubble the clock moves only when every goroutine in it is blocked: a
+  `time.Sleep` there moves it exactly, and two `time.Now()` calls without
+  one return the same time on every OS, as they can on Windows' coarse
+  clock.
+- **No sleeping to wait, no real-time limits.** Outside a synctest bubble,
+  a test never calls `time.Sleep` to wait for something to happen, and
+  never asserts how much real time passed: under `-race` on a shared CI
+  runner, a sleep overshoots by more than any margin. It waits on a
+  channel, an event, or `synctest.Wait`; a timeout that only ends a test
+  that would otherwise hang is fine.
+- **Wait for the last thing you check.** Before asserting, a test waits for
+  the event that comes after everything its assertions read (the stream's
+  `synced` event, the log line, the writer's result), never for an earlier
+  sign that the work began. A goroutine a test starts reports back over a
+  channel, not through `t`, and the test receives that report before it
+  returns or cancels the goroutine's context.
+- **A test that checks an order sets the keys it sorts by.** When the code
+  orders by time, the test sets the times (in a synctest bubble, a sleep
+  between the two), never counting on two `time.Now()` calls to differ.
+- **Repeat what you add.** Each test a change adds or edits passes
+  `make stress` (step 6 of "How a change is made"), and CI's `stress` job
+  runs it 20 times on every OS. `/code-review` (step 4) holds a change's
+  tests to these norms.
 - The S3 integration test runs only when `REALM_S3_TEST_ENDPOINT` and
   `REALM_S3_TEST_BUCKET` are set (see `pkg/storage/s3_test.go`); the GCS one
   only when `REALM_GCS_TEST_BUCKET` is set (with `STORAGE_EMULATOR_HOST` for
@@ -434,11 +461,15 @@ reason.
    stop and bring the user what each attempt showed.
 4. **Review** a medium or large change with `/code-review`, and fix each
    finding, with a test when the fix changes behavior, or say in the PR
-   why not.
+   why not. The review holds the change's tests to the Testing norms on
+   time, waiting, and order.
 5. **Simplify** every change, of any size, with `/simplify`, after the
    review's fixes.
 6. **Verify**, after the review's fixes and the simplify pass:
-   `make test-race` and `make lint` for a Go change; `make sdk-test` or
+   `make test-race` and `make lint` for a Go change, and
+   `make stress PKG=… RUN=…` for each package whose tests it adds or edits
+   (`go run ./scripts/changedtests` lists them, as CI's `stress` job runs
+   them); `make sdk-test` or
    `make ui-test` when the change reaches the TypeScript SDK or the UI;
    `make e2e` for a change to evaluation, the HTTP API, the CLI, or an
    SDK, and when it does not exercise the new behavior, exercise that by
