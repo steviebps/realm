@@ -172,7 +172,7 @@ func TestShutdownLetsRequestsFinish(t *testing.T) {
 		BaseContext: func(net.Listener) context.Context { return baseCtx },
 	}
 	drainStreams := make(chan struct{})
-	drainOnShutdown(server, drainStreams, time.Minute, time.Minute, cancelBase)
+	drainOnShutdown(server, drainStreams)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -146,18 +146,18 @@ type eventStream struct {
 	// retry schedules a failed attempt to produce what the stream sends.
 	retry *streamBackoff
 	// drain ends the stream when the server shuts down.
-	drain streamDrain
+	drain StreamDrain
 	// release undoes what opening the stream did, last first.
 	release []func()
 }
 
-// streamDrain ends a server's streams once it starts shutting down: each at
-// a random moment within period after start closes (at once when period is
-// zero), so their clients reconnect to other replicas a few at a time rather
-// than all at once. A nil start never closes.
-type streamDrain struct {
-	start  <-chan struct{}
-	period time.Duration
+// StreamDrain ends a server's watch streams once it starts shutting down:
+// each at a random moment within Period after Start closes (at once when
+// Period is zero), so their clients reconnect to other replicas a few at a
+// time rather than all at once. A nil Start never closes.
+type StreamDrain struct {
+	Start  <-chan struct{}
+	Period time.Duration
 }
 
 // openStream opens a server-sent event stream on w, ended by drain, in the
@@ -180,7 +180,7 @@ type streamDrain struct {
 // responded; otherwise the caller closes the stream when it ends. A step
 // that fails or panics has what came before it undone, so a panic the
 // request lifecycle recovers from does not keep a broker subscription.
-func openStream(ctx context.Context, w http.ResponseWriter, drain streamDrain, subscribe func() (<-chan struct{}, func(), bool), prepare func(http.ResponseWriter) (http.ResponseWriter, func(), bool)) *eventStream {
+func openStream(ctx context.Context, w http.ResponseWriter, drain StreamDrain, subscribe func() (<-chan struct{}, func(), bool), prepare func(http.ResponseWriter) (http.ResponseWriter, func(), bool)) *eventStream {
 	if _, ok := w.(http.Flusher); !ok {
 		respondErr(ctx, w, errors.New("streaming is not supported"))
 		return nil
@@ -231,7 +231,7 @@ func (st *eventStream) close() {
 func (st *eventStream) run(ctx context.Context, onSignal, onRefresh func() bool, recheck <-chan time.Time) {
 	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
-	drain := st.drain.start
+	drain := st.drain.Start
 
 	for {
 		var ok bool
@@ -241,13 +241,10 @@ func (st *eventStream) run(ctx context.Context, onSignal, onRefresh func() bool,
 		case <-st.conn.lifetime.C:
 			return
 		case <-drain:
-			if st.drain.period <= 0 {
-				return
-			}
 			// end at a moment of its own, so clients reconnect a few at a time
-			st.conn.lifetime.Reset(rand.N(st.drain.period))
+			st.conn.lifetime.Reset(rand.N(st.drain.Period + 1))
 			drain = nil
-			ok = true
+			continue
 		case <-st.signals:
 			ok = onSignal()
 		case <-recheck:

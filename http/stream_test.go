@@ -227,7 +227,7 @@ func TestOpenStreamOrder(t *testing.T) {
 						t.Errorf("recovered %v", v)
 					}
 				}()
-				st = openStream(ctx, w, streamDrain{}, subscribe(tt.subscribe), prepare(tt.prepare))
+				st = openStream(ctx, w, StreamDrain{}, subscribe(tt.subscribe), prepare(tt.prepare))
 			}()
 			if (st != nil) != tt.opens {
 				t.Fatalf("opened = %v, want %v", st != nil, tt.opens)
@@ -245,15 +245,6 @@ func TestOpenStreamOrder(t *testing.T) {
 	}
 }
 
-// discardStream is a ResponseWriter that can stream and keeps nothing, so a
-// stream can run inside a synctest bubble, with no network.
-type discardStream struct{ header http.Header }
-
-func (d *discardStream) Header() http.Header         { return d.header }
-func (d *discardStream) Write(p []byte) (int, error) { return len(p), nil }
-func (d *discardStream) WriteHeader(int)             {}
-func (d *discardStream) Flush()                      {}
-
 // TestStreamsDrain verifies that once a server starts shutting down, each of
 // its streams ends at a random moment within the drain period, so their
 // clients reconnect elsewhere a few at a time rather than all at once, and
@@ -265,12 +256,13 @@ func TestStreamsDrain(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start := make(chan struct{})
 				brk := newBroker(0)
-				brk.drain = streamDrain{start: start, period: period}
+				brk.drain = StreamDrain{Start: start, Period: period}
 				ended := make(chan time.Time, streams)
 				for range streams {
 					go func() {
 						r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/chambers/a/?watch=true", nil)
-						streamEvents(&discardStream{header: http.Header{}}, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
+						// a writer with no network, so the stream runs in the bubble
+						streamEvents(&discardWriter{header: http.Header{}}, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
 							return streamPayload{data: []byte(`{"rules":{}}`)}, nil
 						})
 						ended <- time.Now()

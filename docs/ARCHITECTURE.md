@@ -319,7 +319,7 @@ shutdown, once the server stops accepting connections, each stream ends at a
 random moment within 15 seconds (`HandlerConfig.StreamDrain`), so clients
 reconnect to other replicas a few at a time; requests in flight finish, and
 the requests' base context (`http.Server.BaseContext`) is cancelled only
-after that. The Go SDK (`pkg/refresh.go`), and the TypeScript SDK alike (`src/transport.ts`, with the same constants), reopens a stream that receives nothing (not even
+once `Shutdown` returns. The Go SDK (`pkg/refresh.go`), and the TypeScript SDK alike (`src/transport.ts`, with the same constants), reopens a stream that receives nothing (not even
 a heartbeat) for 75 seconds and retries with jittered backoff, honoring
 `Retry-After` (up to 5 minutes) and waiting minutes after 401, 403, or 404. While the stream is
 down (three attempts in a row, or a minute, without a delivery, a stream open
