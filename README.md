@@ -520,8 +520,10 @@ docker run -p 8080:8080 \
 ### Run in production
 
 - **Shutdown.** On `SIGTERM` the server fails `/readyz`, waits
-  `shutdownDelay`, closes open streams (clients reconnect to another replica),
-  and lets in-flight requests finish for up to 20 seconds. Keep
+  `shutdownDelay`, and stops accepting connections. It then closes its open
+  streams over 15 seconds, each at a random moment, so their clients
+  reconnect to other replicas a few at a time rather than all at once (with
+  `--dev`, at once), and lets in-flight requests finish. Keep
   `terminationGracePeriodSeconds` above `shutdownDelay` + 20s.
 - **Logs** are one JSON object per line on standard error. On a terminal they
   are human-readable instead; set `REALM_LOG_FORMAT` to `json` or `console` to
