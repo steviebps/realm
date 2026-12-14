@@ -6,9 +6,11 @@
 #   docker run -p 8080:8080 realm server --dev
 #   docker run -p 8080:8080 -v ./realm.json:/etc/realm/realm.json:ro realm
 #
-# To require authentication without setting up sign-in, declare an admin key
-# in the config ("auth": {"adminKey": "${REALM_ADMIN_KEY}"}), pass it in with
-# -e REALM_ADMIN_KEY, and make API keys through the running server:
+# To require authentication without setting up sign-in, make a server
+# secret and an admin key (realm generate secret, realm generate admin-key),
+# refer to them in the config ("auth": {"secret": "${REALM_SECRET}",
+# "adminKeyHashes": ["sha256:…"]}), pass the secret in with -e REALM_SECRET,
+# and make API keys through the running server:
 #
 #   REALM_TOKEN=$REALM_ADMIN_KEY realm client keys create --name sdk --access read
 #

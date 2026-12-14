@@ -287,3 +287,7 @@ export const getAccessLog = async (before?: number) =>
 /** Repairs an access log that failed its checks, returning the checkpoint written. */
 export const repairAccessLog = async () =>
   (await request<AccessLogEntry>('/v1/access/repair', { method: 'POST' })).data;
+
+/** Confirms the entries a fallback key signed, returning the checkpoint written. */
+export const confirmAccessLog = async () =>
+  (await request<AccessLogEntry>('/v1/access/checkpoint', { method: 'POST' })).data;

@@ -74,7 +74,7 @@ export type Lineage = {
 export type Revision = {
   revision: number;
   time: string;
-  /** Who made the change, as realm authenticated them: a user's email, `key:<name> (<id>)`, or `key:admin`. */
+  /** Who made the change, as realm authenticated them: a user's email, `key:<name> (<id>)`, or `key:admin (<fingerprint>)`. */
   actor: string;
   /**
    * The user a delegate key said it made the change for: the key's claim, which realm does not verify. Omitted when
@@ -103,7 +103,7 @@ export type Principal = {
   id: string;
   name?: string;
   provider?: string;
-  /** A signed-in user's role on every chamber (`admin` for the admin key and anonymous callers). */
+  /** A signed-in user's role on every chamber (`admin` for admin keys and anonymous callers). */
   role: Role;
   /**
    * The higher roles a signed-in user holds on the chambers at and beneath some paths, sorted by path. Each is higher
@@ -201,7 +201,7 @@ export type AccessLogEntryKind =
   | 'unreadable';
 
 /** Why a checkpoint was written. */
-export type CheckpointReason = 'periodic' | 'imported' | 'adopted' | 'rotated' | 'repaired';
+export type CheckpointReason = 'periodic' | 'rotated' | 'repaired';
 
 /** A grant of a role, as the config writes it. */
 export type AccessGrant = {
@@ -273,11 +273,12 @@ export type ProviderSettings = {
 export type AccessSettings = {
   access: GrantSettings;
   providers?: ProviderSettings[];
-  /** A fingerprint of the admin key. */
-  adminKey?: string;
-  /** The fingerprint of the signing key. */
-  signingKey?: string;
-  previousSigningKeys?: string[];
+  /** The fingerprints of the admin keys whose hashes the config lists (`auth.adminKeyHashes`). */
+  adminKeys?: string[];
+  /** The fingerprint of the signing key derived from `auth.secret`. */
+  signingKey: string;
+  /** The fingerprints of the signing keys derived from `auth.fallbackSecrets`. */
+  fallbackSigningKeys?: string[];
 };
 
 /** What the log says as of a checkpoint. */
@@ -313,6 +314,8 @@ export type AccessLogEntry = {
   discarded?: number[];
   /** Whether the server ignores the entry: it, or one before it, failed its checks. */
   ignored?: boolean;
+  /** Whether a fallback key signed the entry, which waits for an admin to confirm it. */
+  unconfirmed?: boolean;
 };
 
 /** An entry of the log, by number and hash. */
@@ -326,7 +329,9 @@ export type AccessLogPage = {
   entries: AccessLogEntry[];
   /** The newest entry the server has applied, which monitoring can compare across servers. */
   newest: LogPosition;
-  /** Whether the server signs the log and checks it (`auth.signingKey`). */
-  signed: boolean;
+  /** The fingerprint of the key the server signs with, derived from `auth.secret`. */
+  signingKey: string;
+  /** Whether entries a fallback key signed wait for an admin to confirm them (POST /v1/access/checkpoint). */
+  awaitingConfirmation?: boolean;
   problem?: AccessLogProblem;
 };

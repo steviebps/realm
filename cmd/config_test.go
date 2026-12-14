@@ -2,6 +2,9 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,6 +202,59 @@ func TestNewClientAddress(t *testing.T) {
 			}
 			if req.URL.Host != tt.want {
 				t.Fatalf("request host = %q, want %q", req.URL.Host, tt.want)
+			}
+		})
+	}
+}
+
+// TestNewClientToken checks the references client.token takes. Unlike the
+// server's, an unset variable means no token, so the CLI still works
+// against a server without auth.
+func TestNewClientToken(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header.Get("Authorization") }))
+	t.Cleanup(srv.Close)
+	file := writeConfig(t, filepath.Join(t.TempDir(), "token"), "token-from-file\n")
+	empty := writeConfig(t, filepath.Join(t.TempDir(), "empty"), "\n")
+	tests := []struct {
+		name, token, env, want, err string
+	}{
+		{name: "a variable", token: "${REALM_TEST_TOKEN}", env: "token-from-env", want: "Bearer token-from-env"},
+		{name: "a variable, unbraced", token: "$REALM_TEST_TOKEN", env: "token-from-env", want: "Bearer token-from-env"},
+		{name: "an unset variable means no token", token: "${REALM_TEST_TOKEN}"},
+		{name: "a file", token: "${file:" + file + "}", want: "Bearer token-from-file"},
+		{name: "an empty file", token: "${file:" + empty + "}", err: "client.token: ${file:" + empty + "}"},
+		{name: "a file that cannot be read", token: "${file:/nonexistent/realm/token}", err: "client.token: ${file:/nonexistent/realm/token}"},
+		{name: "written into the config", token: "token-as-written", want: "Bearer token-as-written"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			userPath, _ := isolateConfig(t)
+			// a file reference is a path, with backslashes on Windows
+			config, err := json.Marshal(map[string]any{"client": map[string]string{"token": tt.token}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeConfig(t, userPath, string(config))
+			t.Setenv("REALM_TEST_TOKEN", tt.env)
+			c, err := newClient(testCmd(t, "--address", srv.URL))
+			if tt.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.err) {
+					t.Fatalf("newClient = %v, want an error naming %q", err, tt.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = "unsent"
+			res, err := c.PerformRequest(context.Background(), http.MethodGet, "/v1/chambers/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if got != tt.want {
+				t.Errorf("Authorization = %q, want %q", got, tt.want)
 			}
 		})
 	}

@@ -88,8 +88,10 @@ export class FakeRealm {
   catalog: Catalog = {};
   /** The access log, oldest first, as a server with sign-in keeps it. */
   accessLog: AccessLogEntry[] = [];
-  /** Whether the server signs the access log, without which it keeps no stored grants. */
-  signed = true;
+  /** The fingerprint of the key the server signs the access log with. */
+  signingKey = '0123456789abcdef';
+  /** The fingerprints of the fallback keys: the entries they signed since the newest checkpoint await confirmation. */
+  fallbackSigningKeys: string[] = [];
   /** Why the access log failed its checks, if it did: admins see it in /v1/auth/me. */
   accessLogProblem?: AccessLogProblem;
   /** Every request, in the order sent. */
@@ -181,19 +183,17 @@ export class FakeRealm {
     if (path === '/v1/access' || path.startsWith('/v1/access/')) {
       if (path === '/v1/access' && method === 'GET') return this.readAccessLog(call.query);
       if (path === '/v1/access/repair' && method === 'POST') return this.repairAccessLog();
+      if (path === '/v1/access/checkpoint' && method === 'POST') return this.confirmAccessLog();
     }
-    // stored grants also need a signing key
     if (path === '/v1/grants' || path.startsWith('/v1/grants/')) {
       if (path === '/v1/grants' && method === 'GET') {
-        const stored = this.signed ? this.storedGrants.map((g): ListedGrant => ({ source: 'stored', ...g })) : [];
+        const stored = this.storedGrants.map((g): ListedGrant => ({ source: 'stored', ...g }));
         return reply(200, [...stored, ...this.configGrants]);
       }
       if (method === 'POST' || method === 'DELETE') {
         const id = path.slice('/v1/grants/'.length);
         if ((method === 'POST') !== (path === '/v1/grants')) return failure(405, 'method not allowed');
-        const refused =
-          (this.signed ? undefined : failure(409, 'stored grants need a signing key (auth.signingKey)')) ??
-          this.refusesChanges();
+        const refused = this.refusesChanges();
         if (refused) return refused;
         return method === 'POST' ? this.addGrant(call.body as NewGrant) : this.removeGrant(id);
       }
@@ -332,7 +332,7 @@ export class FakeRealm {
       seq: this.newestSeq() + 1,
       time: '2026-01-02T00:00:00Z',
       actor: this.me.user?.id ?? 'anonymous',
-      ...(this.signed ? { signedBy: '0123456789abcdef' } : {}),
+      signedBy: this.signingKey,
       ...entry,
     };
     this.accessLog = [...this.accessLog, logged];
@@ -353,18 +353,55 @@ export class FakeRealm {
     const limit = Math.min(Number(query.get('limit') || 50), 200);
     const before = Number(query.get('before') || 0);
     const newest = this.newestSeq();
+    const checkpoint = this.newestCheckpoint();
     const entries = [...this.accessLog]
       .reverse()
       .filter((e) => before === 0 || e.seq < before)
       .slice(0, limit)
-      .map((e) => (this.ignored(e) ? { ...e, ignored: true } : e));
+      .map((e) =>
+        this.ignored(e) ? { ...e, ignored: true } : this.unconfirmed(e, checkpoint) ? { ...e, unconfirmed: true } : e
+      );
     const page: AccessLogPage = {
       entries,
       newest: { seq: newest, hash: `hash-${newest}` },
-      signed: this.signed,
+      signingKey: this.signingKey,
+      ...(this.awaitingConfirmation() ? { awaitingConfirmation: true } : {}),
       ...(this.accessLogProblem ? { problem: this.accessLogProblem } : {}),
     };
     return reply(200, page);
+  }
+
+  /** Whether a fallback key signed the entry, at or after the newest checkpoint, as GET /v1/access marks it. */
+  private unconfirmed(entry: AccessLogEntry, checkpoint: number) {
+    return (
+      entry.seq >= checkpoint &&
+      !this.ignored(entry) &&
+      entry.signedBy !== undefined &&
+      this.fallbackSigningKeys.includes(entry.signedBy)
+    );
+  }
+
+  /** The newest checkpoint's number; 0 without one. */
+  private newestCheckpoint() {
+    return this.accessLog.reduce((seq, e) => (e.kind === 'checkpoint' ? e.seq : seq), 0);
+  }
+
+  /** Whether entries a fallback key signed since the newest checkpoint wait for confirmation. */
+  private awaitingConfirmation() {
+    const checkpoint = this.newestCheckpoint();
+    return this.accessLog.some((e) => this.unconfirmed(e, checkpoint));
+  }
+
+  private confirmAccessLog(): Response {
+    const refused = this.refusesChanges();
+    if (refused) return refused;
+    if (!this.awaitingConfirmation()) {
+      return failure(
+        409,
+        'the access log has nothing to confirm: no entry since the newest checkpoint was signed by a fallback key'
+      );
+    }
+    return reply(200, this.logged({ kind: 'checkpoint', reason: 'rotated', state: { keys: {} } }));
   }
 
   private repairAccessLog(): Response {

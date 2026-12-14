@@ -500,9 +500,12 @@ docker run -p 8080:8080 \
 ```
 
 - The image runs as a non-root user.
-- To require authentication without setting up sign-in, set an admin key
-  (refer to [Make the first API key](#make-the-first-api-key)) and pass its
-  variable into the container with `docker run -e REALM_ADMIN_KEY`.
+- To require authentication without setting up sign-in, set a server secret
+  and an admin key's hash (refer to
+  [Make the first API key](#make-the-first-api-key)), and pass their
+  variables into the container with
+  `docker run -e REALM_SECRET -e REALM_ADMIN_KEY_HASH`, or mount them as
+  files and refer to them as `${file:/run/secrets/…}`.
 
 - To keep data from the `file` or `boltdb` backends, set `path` to a
   directory in `/var/lib/realm`. That directory is a volume.
@@ -1084,36 +1087,42 @@ Authentication has three parts:
   A key gives access to its path and to all chambers below it. A `read` or
   `write` key made with `--catalog` may also label values in the attribute
   catalog, so automation can name the tenants or locations it creates.
-- **An admin key**, declared in the server config, for headless installs and
-  automation. It can do everything an `admin` user can, including making and
+- **An admin key**, whose hash the server config lists, for headless
+  installs and automation. It can do everything an `admin` user can, including making and
   revoking API keys.
 
 To turn authentication on, add an `auth` block to the server settings with
-sign-in, an admin key, or both. Without sign-in, nobody can use the web UI and
-only API keys work, which suits a container that only serves SDKs.
+a server `secret`, and sign-in, an admin key, or both. Without sign-in,
+nobody can use the web UI and only API keys work, which suits a container
+that only serves SDKs.
 
-Set a `signingKey` as well. realm records every access change (a key created
-or revoked, a grant stored or removed, a config loaded) in a signed access
-log, and its API keys and stored grants are what that log says. With a signing key, someone who can write realm's
-storage but doesn't hold the key cannot add an API key. Make one, and give
-it to every server as an environment variable, like the other secrets:
+realm makes its secrets, and the config refers to them, never holding them:
+realm refuses to start with a secret written into it. Keep each in a secret
+manager, and let the platform put it in realm's environment (`${NAME}`) or
+in a file (`${file:/path}`):
 
 ```bash
-export REALM_SIGNING_KEY=$(openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256)
+realm generate secret      # realm_secret_…, which every server shares
+realm generate admin-key   # realm_admin_…, then its sha256: hash
 ```
 
 ```json
 "auth": {
-  "adminKey": "${REALM_ADMIN_KEY}",
-  "signingKey": "${REALM_SIGNING_KEY}"
+  "secret": "${REALM_SECRET}",
+  "adminKeyHashes": ["sha256:…"]
 }
 ```
 
-Admins read the log on the UI's Access page (Access, in the user menu), or
-with `GET /v1/access`. To add a signing key to a server
-that already has API keys, or to rotate it, refer to
-[The signing key](docs/design/auth.md#the-signing-key) and
-[Upgrading](docs/design/auth.md#upgrading).
+realm derives from `secret` the key of its cookies, and the key that signs
+its access log. realm records every access change (a key created or
+revoked, a grant stored or removed, a config loaded) in that log, and its
+API keys and stored grants are what the log says, so someone who can write
+realm's storage but doesn't hold the secret cannot add an API key. The
+config lists only each admin key's hash. Admins read the log on the UI's
+Access page (Access, in the user menu), or with `GET /v1/access`. To rotate
+the secret, refer to [Rotating](docs/design/auth.md#rotating); for
+Terraform and secret managers, to
+[Supplying secrets](docs/design/auth.md#supplying-secrets).
 
 | Role | Can |
 |---|---|
@@ -1123,10 +1132,9 @@ that already has API keys, or to rotate it, refer to
 
 Sign-in needs `providers` (OIDC issuers or GitHub, each with a client ID and
 secret), an `externalURL` whose `/v1/auth/callback/<provider name>` you
-register with each provider, a `sessionSecret` that every replica shares, and
-`access`, whose grants give roles by email, email domain, GitHub
-organization, or group (an OIDC provider's groups claim, or GitHub teams).
-With a signing key, admins may also store grants of the `editor` and
+register with each provider, and `access`, whose grants give roles by
+email, email domain, GitHub organization, or group (an OIDC provider's
+groups claim, or GitHub teams). Admins may also store grants of the `editor` and
 `viewer` roles, which add to the config's, with `POST /v1/grants` (and
 remove them with `DELETE /v1/grants/<id>`), or on the UI's Access page;
 `GET /v1/grants` lists them with the config's. A user who matches no grant cannot sign in. Refer to
@@ -1139,18 +1147,22 @@ remove them with `DELETE /v1/grants/<id>`), or on the UI's Access page;
 Administrators who sign in manage keys in the web UI (**API keys** in the
 header menu). Without the UI, use the admin key:
 
-1. Make a secret of at least 32 characters, and give it to the server as an
-   environment variable:
+1. Make a server secret and an admin key. Keep the key for the automation
+   that uses it, and give the secret and the key's hash to the server as
+   environment variables:
 
    ```bash
-   export REALM_ADMIN_KEY=$(openssl rand -hex 32)
+   export REALM_SECRET=$(realm generate secret)
+   { read -r REALM_ADMIN_KEY; read -r REALM_ADMIN_KEY_HASH; } < <(realm generate admin-key)
+   export REALM_ADMIN_KEY_HASH
    ```
 
-2. Refer to it in the server config, and start the server:
+2. Refer to them in the server config, and start the server:
 
    ```json
    "auth": {
-     "adminKey": "${REALM_ADMIN_KEY}"
+     "secret": "${REALM_SECRET}",
+     "adminKeyHashes": ["${REALM_ADMIN_KEY_HASH}"]
    }
    ```
 

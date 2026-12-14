@@ -232,6 +232,7 @@ func handleGrants(grants *auth.GrantStore) http.Handler {
 //
 //	GET  /v1/access?before=<seq>&limit=<n>  → a page of the log, newest first
 //	POST /v1/access/repair                  → repairs a log that failed its checks
+//	POST /v1/access/checkpoint              → confirms the entries a fallback key signed
 func handleAccess(log *auth.AccessLog) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
@@ -258,15 +259,19 @@ func handleAccess(log *auth.AccessLog) http.Handler {
 			}
 			handleOkJSON(ctx, w, page)
 
-		case sub == "repair" && r.Method == http.MethodPost:
-			entry, err := log.Repair(ctx, auth.FromContext(ctx).Actor())
+		case (sub == "repair" || sub == "checkpoint") && r.Method == http.MethodPost:
+			write := log.Repair
+			if sub == "checkpoint" {
+				write = log.Confirm
+			}
+			entry, err := write(ctx, auth.FromContext(ctx).Actor())
 			if err != nil {
 				fail(err)
 				return
 			}
 			handleOkJSON(ctx, w, entry)
 
-		case sub == "" || sub == "repair":
+		case sub == "" || sub == "repair" || sub == "checkpoint":
 			fail(errMethodNotAllowed)
 
 		default:

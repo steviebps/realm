@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"iter"
 	"net"
+	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -117,14 +119,61 @@ CREATE TABLE IF NOT EXISTS realm_revision (
 // seedRevision creates the revision counter's row.
 const seedRevision = `INSERT INTO realm_revision (id, rev) VALUES (true, 0) ON CONFLICT DO NOTHING;`
 
+// passwordParam finds a password, or an SSL key's password, in a
+// connection string: a keyword, or a URL's query parameter.
+var passwordParam = regexp.MustCompile(`(?i)(^|[\s?&])(ssl)?password\s*=`)
+
+// postgresURL returns the connection string that the option url gives: a
+// reference resolved, or a string written into the config, which may not
+// hold a password. Its errors never show the string.
+func postgresURL(v string) (string, error) {
+	s, isRef, err := utils.ResolveRef(v)
+	if err != nil {
+		return "", fmt.Errorf("postgres 'url': %w", err)
+	}
+	if isRef || !holdsPassword(s) {
+		return s, nil
+	}
+	return "", errors.New("postgres 'url' holds a password, written into the config: make the whole url a reference, " +
+		"such as ${REALM_POSTGRES_URL} or ${file:/run/secrets/postgres_url}, or leave the password out of it and set PGPASSWORD or a passfile (PGPASSFILE)")
+}
+
+// holdsPassword reports whether the connection string s holds a password:
+// in a URL's user info, or as a password or sslpassword keyword or
+// parameter. User info that does not parse is taken for one.
+func holdsPassword(s string) bool {
+	if passwordParam.MatchString(s) {
+		return true
+	}
+	if !strings.HasPrefix(s, "postgres://") && !strings.HasPrefix(s, "postgresql://") {
+		return false
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return strings.Contains(s, "@")
+	}
+	for k := range u.Query() {
+		// keys as the driver reads them, decoded: pass%77ord is password
+		if k = strings.ToLower(k); k == "password" || k == "sslpassword" {
+			return true
+		}
+	}
+	password, _ := u.User.Password()
+	// a "#" or "/" in a password ends the user info early when unescaped
+	return password != "" || strings.Contains(u.Host, "@") || strings.Contains(u.Fragment, "@")
+}
+
 // NewPostgresStorage creates PostgreSQL-backed storage, creating its tables
 // if needed. Options:
 //
-//	url        connection string (postgres://user@host:5432/db?sslmode=…);
-//	           when empty, the standard PG* environment variables are used
+//	url        connection string (postgres://user@host:5432/db?sslmode=…),
+//	           or a reference to one (utils.ResolveRef); when empty, the
+//	           standard PG* environment variables are used
 //	max_conns  optional maximum size of the connection pool
 //
-// Prefer PGPASSWORD or a .pgpass file to putting a password in the url.
+// A url written into the config may not hold a password: make the whole
+// url a reference, or leave the password out of it and set PGPASSWORD or a
+// passfile (PGPASSFILE).
 // Watching needs one connection that is not behind a transaction-pooling
 // proxy (such as PgBouncer in transaction mode), because LISTEN holds a
 // session.
@@ -134,7 +183,11 @@ const seedRevision = `INSERT INTO realm_revision (id, rev) VALUES (true, 0) ON C
 // Sessions get the timeouts in sessionDefaults unless the server, database,
 // role, or url sets them.
 func NewPostgresStorage(conf map[string]string) (Storage, error) {
-	cfg, err := pgxpool.ParseConfig(conf["url"])
+	connString, err := postgresURL(conf["url"])
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := pgxpool.ParseConfig(connString)
 	if err != nil {
 		return nil, fmt.Errorf("invalid postgres 'url': %w", err)
 	}

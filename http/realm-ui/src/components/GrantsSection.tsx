@@ -2,16 +2,14 @@ import { useState } from 'react';
 import { Alert, Button, Label, Select, Spinner, TextInput } from 'flowbite-react';
 import { HiTrash } from 'react-icons/hi';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { accessKeys, invalidateAccess, useAccessLogSigned } from '../accessQueries';
+import { accessKeys, invalidateAccess } from '../accessQueries';
 import { addGrant, listGrants, removeGrant } from '../api';
 import type { ListedGrant, NewGrant } from '../models/response';
 import { describeGrant } from '../utils/accessLog';
-import { Notice } from './Notice';
 
 /** The grants that give signed-in users their roles: administrators add and remove the stored ones. */
 export const GrantsSection = () => {
   const queryClient = useQueryClient();
-  const signed = useAccessLogSigned();
   const grants = useQuery({ queryKey: accessKeys.grants, queryFn: listGrants });
   const remove = useMutation({ mutationFn: removeGrant, onSettled: () => invalidateAccess(queryClient) });
 
@@ -26,13 +24,7 @@ export const GrantsSection = () => {
         viewers: the admin role comes only from the config. A change reaches users at their next request, and a group
         grant reaches users already signed in at their next sign-in.
       </p>
-      {signed === false && (
-        <Notice>
-          Stored grants need a signing key, without which anyone who can write realm&apos;s storage could add one. Set{' '}
-          <code>auth.signingKey</code> in the config; until then, only the config grants roles.
-        </Notice>
-      )}
-      {signed && <AddGrantForm />}
+      <AddGrantForm />
       {grants.error instanceof Error && (
         <Alert color="failure">Could not read the grants: {grants.error.message}</Alert>
       )}

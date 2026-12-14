@@ -231,7 +231,6 @@ func testReplicasKeepCompleteHistory(t *testing.T, a, b *httptest.Server) {
 // once, so every key is in a chain that both servers check and accept.
 func TestReplicasShareTheAccessLog(t *testing.T) {
 	ctx := context.Background()
-	signing := testSigningKeyPEM(t)
 	for name, prepare := range sharedBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			open := prepare(t)
@@ -242,7 +241,7 @@ func TestReplicasShareTheAccessLog(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = strg.Close(ctx) })
-				if servers[i], err = auth.New(ctx, auth.Config{AdminKey: testAdminKey, SigningKey: signing}, strg); err != nil {
+				if servers[i], err = auth.New(ctx, *adminKeyAuth(t), strg); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/steviebps/realm/api"
-	"github.com/steviebps/realm/auth"
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 )
@@ -322,8 +321,8 @@ func TestSubtreeRefusedCombinations(t *testing.T) {
 // TestSubtreeKeyScope verifies that reading a subtree needs read access to
 // its root, which a key scoped above it covers.
 func TestSubtreeKeyScope(t *testing.T) {
-	const adminKey = "admin-0123456789abcdef0123456789abcdef"
-	base := subtreeTestServer(t, newBigCache(t), func(c *HandlerConfig) { c.Auth = &auth.Config{AdminKey: adminKey} })
+	const adminKey = testAdminKey
+	base := subtreeTestServer(t, newBigCache(t), func(c *HandlerConfig) { c.Auth = adminKeyAuth(t) })
 	for _, c := range subtreeTree {
 		if status, out := call(t, nil, http.MethodPost, base+"/v1/chambers"+c.path, c.body, adminKey); status != http.StatusCreated {
 			t.Fatalf("seed %s: %d %v", c.path, status, out.Errors)

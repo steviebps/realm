@@ -70,7 +70,13 @@ func newClient(cmd *cobra.Command) (*client.HttpClient, error) {
 		token = os.Getenv(TokenEnv)
 	}
 	if token == "" {
-		token = utils.ExpandEnvRef(realmConfig.Client.Token)
+		// Unlike the server, the CLI takes a reference to an unset variable
+		// for no token, so that it works against a server without auth.
+		var err error
+		token, _, err = utils.ResolveRef(realmConfig.Client.Token)
+		if err != nil && !errors.Is(err, utils.ErrEmptyRef) {
+			return nil, fmt.Errorf("client.token: %w", err)
+		}
 	}
 	return client.NewHttpClient(&client.HttpClientConfig{Address: addr, Token: token})
 }

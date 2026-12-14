@@ -2,13 +2,7 @@ package auth
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"slices"
 	"strconv"
@@ -18,57 +12,39 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steviebps/realm/auth/authtest"
 	"github.com/steviebps/realm/pkg/storage"
 	"go.opentelemetry.io/otel"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
-// testAdminKey is the admin key of the servers these tests start: auth
-// needs a provider or an admin key.
-const testAdminKey = testSecret + "-admin"
-
-// testSigningKey returns a new P-256 signing key as PKCS#8 PEM, and its
-// public key as PEM.
-func testSigningKey(t *testing.T) (private, public string) {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pemOf(t, k), publicPEM(t, &k.PublicKey)
-}
-
-func pemOf(t *testing.T, k any) string {
-	t.Helper()
-	der, err := x509.MarshalPKCS8PrivateKey(k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
-}
-
-func publicPEM(t *testing.T, k any) string {
-	t.Helper()
-	der, err := x509.MarshalPKIXPublicKey(k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
-}
-
 // startServer starts an Authenticator over strg as a server starts one:
-// another replica, or the same one restarted.
+// another replica, or the same one restarted. Its secret is
+// authtest.Secret unless cfg names one, and it lists authtest.AdminKey's
+// hash unless cfg has providers or hashes: auth needs one or the other.
 func startServer(t *testing.T, strg storage.Storage, cfg Config) *Authenticator {
 	t.Helper()
-	if cfg.AdminKey == "" {
-		cfg.AdminKey = testAdminKey
+	if len(cfg.Providers) == 0 && len(cfg.AdminKeyHashes) == 0 {
+		cfg.AdminKeyHashes = []string{authtest.AdminKeyHash}
 	}
+	withRefs(t, &cfg)
 	a, err := New(context.Background(), cfg, strg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return a
+}
+
+// secrets returns a config whose secret is secret, and whose fallback
+// secrets are fallbacks, as references.
+func secrets(t *testing.T, secret string, fallbacks ...string) Config {
+	t.Helper()
+	c := Config{Secret: authtest.Ref(t, secret)}
+	for _, f := range fallbacks {
+		c.FallbackSecrets = append(c.FallbackSecrets, authtest.Ref(t, f))
+	}
+	return c
 }
 
 // logOf returns the newest page of a's access log.
@@ -120,19 +96,20 @@ func storedBody(t *testing.T, strg storage.Storage, seq uint64) []byte {
 	return r.Body
 }
 
-// writeEntry stores e at e.Seq, signed with signer (unsigned when it is
-// empty), and points the log's head at it: what someone who can write the
-// storage, but holds no signing key, can do.
-func writeEntry(t *testing.T, strg storage.Storage, e Entry, signer string) {
+// writeEntry stores e at e.Seq, signed with the key derived from the
+// server secret secret (unsigned when it is empty), and points the log's
+// head at it: what someone who can write the storage can do, holding that
+// secret or none.
+func writeEntry(t *testing.T, strg storage.Storage, e Entry, secret string) {
 	t.Helper()
 	ctx := context.Background()
 	if e.Seq > 1 && e.Prev == "" {
 		e.Prev = hashBody(storedBody(t, strg, e.Seq-1))
 	}
 	var s *logSigner
-	if signer != "" {
+	if secret != "" {
 		var err error
-		if s, err = parseSigningKey(signer); err != nil {
+		if s, err = deriveSigner(secret); err != nil {
 			t.Fatal(err)
 		}
 		e.SignedBy = s.id
@@ -141,9 +118,11 @@ func writeEntry(t *testing.T, strg storage.Storage, e Entry, signer string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := s.record(body)
-	if err != nil {
-		t.Fatal(err)
+	rec := []byte(`{"body":` + string(body) + `}`)
+	if s != nil {
+		if rec, err = s.record(body); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := strg.Put(ctx, storage.StorageEntry{Key: entryKey(e.Seq), Value: rec}); err != nil {
 		t.Fatal(err)
@@ -154,23 +133,26 @@ func writeEntry(t *testing.T, strg storage.Storage, e Entry, signer string) {
 	}
 }
 
-// plantedToken belongs to planted, a key someone wrote into storage.
-const plantedToken = TokenPrefix + "feedfacefeedface_s"
+// plantedSecret and plantedToken belong to planted, a key someone wrote
+// into storage.
+const (
+	plantedSecret = "5ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7"
+	plantedToken  = KeyPrefix + "feedfacefeedface_" + plantedSecret
+)
 
-var planted = Key{ID: "feedfacefeedface", Name: "planted", Access: AccessWrite, Path: "/", CreatedBy: "attacker", Hash: hashSecret("s")}
+var planted = Key{ID: "feedfacefeedface", Name: "planted", Access: AccessWrite, Path: "/", CreatedBy: "attacker", Hash: hashSecret(plantedSecret)}
 
 func TestAccessLogRecordsChanges(t *testing.T) {
 	ctx := context.Background()
 	strg := newStorage(t)
-	signing, _ := testSigningKey(t)
-	cfg := Config{SigningKey: signing}
+	cfg := Config{}
 	a := startServer(t, strg, cfg)
 
 	k1, token1, err := a.Keys().Create(ctx, NewKeyRequest{Name: "sdk", Access: AccessRead, Path: "/prod/"}, "admin@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, token2, err := a.Keys().Create(ctx, NewKeyRequest{Name: "ci", Access: AccessWrite}, "key:admin")
+	_, token2, err := a.Keys().Create(ctx, NewKeyRequest{Name: "ci", Access: AccessWrite}, "key:admin ("+authtest.AdminKeyID+")")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,14 +171,14 @@ func TestAccessLogRecordsChanges(t *testing.T) {
 			t.Errorf("entry %d = seq %d, signed by %q, prev %q", i, e.Seq, e.SignedBy, e.Prev)
 		}
 	}
-	if want := []string{"admin@example.com", "key:admin", "admin@example.com", "config"}; !slices.Equal(actors, want) {
+	if want := []string{"admin@example.com", "key:admin (" + authtest.AdminKeyID + ")", "admin@example.com", "config"}; !slices.Equal(actors, want) {
 		t.Errorf("actors = %v, want %v", actors, want)
 	}
 	if e := page.Entries[0]; e.Key == nil || e.Key.ID != k1.ID || e.Key.Name != "sdk" {
 		t.Errorf("revocation = %+v, want it to name the key revoked", e.Key)
 	}
-	if !page.Signed || page.Problem != nil || page.Newest.Seq != 4 || page.Newest.Hash == "" {
-		t.Errorf("page = signed %v, problem %v, newest %+v", page.Signed, page.Problem, page.Newest)
+	if page.SigningKey != authtest.SecretSigningKey || page.AwaitingConfirmation || page.Problem != nil || page.Newest.Seq != 4 || page.Newest.Hash == "" {
+		t.Errorf("page = signing key %q, awaiting confirmation %v, problem %v, newest %+v", page.SigningKey, page.AwaitingConfirmation, page.Problem, page.Newest)
 	}
 
 	// Neither the log's API nor its storage shows a secret, and the API
@@ -208,8 +190,11 @@ func TestAccessLogRecordsChanges(t *testing.T) {
 		}
 	}
 	for seq := uint64(1); seq <= 4; seq++ {
-		if body := string(storedBody(t, strg, seq)); strings.Contains(body, testAdminKey) || strings.Contains(body, "PRIVATE KEY") {
-			t.Errorf("entry %d holds a secret: %s", seq, body)
+		body := string(storedBody(t, strg, seq))
+		for _, secret := range []string{authtest.Secret, authtest.AdminKey, authtest.AdminKeyHash[len("sha256:"):]} {
+			if strings.Contains(body, secret) {
+				t.Errorf("entry %d holds a secret, or the admin key's hash: %s", seq, body)
+			}
 		}
 	}
 
@@ -232,16 +217,29 @@ func TestAccessLogRecordsChanges(t *testing.T) {
 	page = logOf(t, startServer(t, strg, changed))
 	e := page.Entries[0]
 	if e.Kind != EntryConfigLoaded || e.Seq != 5 || e.Config == nil || len(e.Config.Access.Viewers) != 1 ||
-		e.Config.AdminKey == "" || e.Config.SigningKey == "" || e.Config.SigningKey != e.SignedBy {
+		!slices.Equal(e.Config.AdminKeys, []string{authtest.AdminKeyID}) || e.Config.SigningKey != authtest.SecretSigningKey ||
+		e.Config.FallbackSigningKeys != nil || e.SignedBy != authtest.SecretSigningKey {
 		t.Errorf("newest entry = %+v (config %+v), want the changed config, with its keys' fingerprints", e, e.Config)
+	}
+}
+
+// TestSecretKnownAnswer holds realm to the signing key it derives from a
+// secret, whose fingerprint was computed apart from realm (HKDF with
+// OpenSSL, P-256 by hand): a change to how realm derives its keys would
+// break every install's access log, and sign everyone out.
+func TestSecretKnownAnswer(t *testing.T) {
+	a := startServer(t, newStorage(t), secrets(t, authtest.Secret))
+	page := logOf(t, a)
+	e := page.Entries[0]
+	if page.SigningKey != "3cce23b45a231628" || e.SignedBy != "3cce23b45a231628" || e.Config.SigningKey != "3cce23b45a231628" {
+		t.Errorf("signing key = %q, config entry signed by %q, recording %q; want 3cce23b45a231628", page.SigningKey, e.SignedBy, e.Config.SigningKey)
 	}
 }
 
 func TestAccessLogTampering(t *testing.T) {
 	ctx := context.Background()
-	signing, _ := testSigningKey(t)
-	other, _ := testSigningKey(t)
-	cfg := Config{SigningKey: signing}
+	other := authtest.NewSecret(t)
+	cfg := Config{}
 
 	// Each case starts from a log of a config loaded (1) and two keys
 	// created (2, 3).
@@ -368,11 +366,10 @@ func TestAccessLogFailureMetric(t *testing.T) {
 	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
 	t.Cleanup(func() { otel.SetMeterProvider(prev) })
 
-	signing, _ := testSigningKey(t)
 	strg := newStorage(t)
-	startServer(t, strg, Config{SigningKey: signing})
+	startServer(t, strg, Config{})
 	writeEntry(t, strg, Entry{Seq: 2, Time: time.Now(), Actor: "attacker", Kind: EntryKeyCreated, Key: &planted}, "")
-	a := startServer(t, strg, Config{SigningKey: signing})
+	a := startServer(t, strg, Config{})
 	// the same problem, seen again, is counted once
 	refreshed(t, a)
 
@@ -399,8 +396,7 @@ func TestAccessLogFailureMetric(t *testing.T) {
 
 func TestAccessLogRepair(t *testing.T) {
 	ctx := context.Background()
-	signing, _ := testSigningKey(t)
-	cfg := Config{SigningKey: signing}
+	cfg := Config{}
 	strg := newStorage(t)
 	a := startServer(t, strg, cfg)
 	_, token, err := a.Keys().Create(ctx, NewKeyRequest{Name: "sdk", Access: AccessRead}, "admin@example.com")
@@ -444,8 +440,7 @@ func TestAccessLogRepair(t *testing.T) {
 
 func TestAccessLogRollback(t *testing.T) {
 	ctx := context.Background()
-	signing, _ := testSigningKey(t)
-	cfg := Config{SigningKey: signing}
+	cfg := Config{}
 	strg := newStorage(t)
 	a := startServer(t, strg, cfg)
 	key, token, err := a.Keys().Create(ctx, NewKeyRequest{Name: "leaked", Access: AccessWrite}, "admin@example.com")
@@ -494,42 +489,49 @@ func TestAccessLogRollback(t *testing.T) {
 	}
 }
 
+// TestAccessLogRotation rotates the server secret as docs/design/auth.md
+// says: every server accepts the new secret's key, then signs with it, and
+// an admin confirms what the old key signed before it goes.
 func TestAccessLogRotation(t *testing.T) {
 	ctx := context.Background()
-	key1, pub1 := testSigningKey(t)
-	key2, pub2 := testSigningKey(t)
+	oldSecret, newSecret := authtest.NewSecret(t), authtest.NewSecret(t)
 	strg := newStorage(t)
-	a := startServer(t, strg, Config{SigningKey: key1})
+	a := startServer(t, strg, secrets(t, oldSecret))
 	_, token, err := a.Keys().Create(ctx, NewKeyRequest{Name: "sdk", Access: AccessRead}, "admin@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
+	oldKey := logOf(t, a).SigningKey
 
-	// The new key alone cannot check what the old one signed.
-	if p := startServer(t, strg, Config{SigningKey: key2}).AccessLog().Problem(); p == nil || p.Reason != "signature" || p.Seq != 1 {
-		t.Errorf("Problem with only the new key = %+v, want a signature failure at entry 1", p)
+	// The new secret alone cannot check what the old one's key signed.
+	if p := startServer(t, strg, secrets(t, newSecret)).AccessLog().Problem(); p == nil || p.Reason != "signature" || p.Seq != 1 {
+		t.Errorf("Problem with only the new secret = %+v, want a signature failure at entry 1", p)
 	}
 
-	// A rolling rotation first has every server accept the new key while
-	// still signing with the old one ...
-	rolling := startServer(t, strg, Config{SigningKey: key1, PreviousSigningKeys: []string{pub2}})
-
-	// ... then signs with the new key, the old one listed: realm checks
-	// with both, and signs a checkpoint with the new key, which the servers
-	// still signing with the old key accept.
-	b := startServer(t, strg, Config{SigningKey: key2, PreviousSigningKeys: []string{pub1}})
+	// 1. Every server accepts the new secret's key, still signing with the
+	// old one ...
+	rolling := startServer(t, strg, secrets(t, oldSecret, newSecret))
+	// 2. ... then signs with the new one, the old one a fallback.
+	b := startServer(t, strg, secrets(t, newSecret, oldSecret))
 	if p := b.AccessLog().Problem(); p != nil {
 		t.Fatalf("Problem while rotating = %+v", p)
 	}
 	page := logOf(t, b)
-	if got, want := kinds(page)[:2], []string{"configLoaded", "checkpoint:rotated"}; !slices.Equal(got, want) {
-		t.Errorf("newest entries = %v, want %v", kinds(page), want)
+	newKey := page.SigningKey
+	if slices.Contains(kinds(page), "checkpoint:rotated") {
+		t.Errorf("entries = %v: a server adopted the old key's entries by itself", kinds(page))
 	}
-	newKey := page.Entries[0].SignedBy
-	if cp := page.Entries[1]; cp.SignedBy != newKey || newKey == page.Entries[len(page.Entries)-1].SignedBy {
-		t.Errorf("the checkpoint is signed by %q, the newest entry by %q, the first by %q", cp.SignedBy, newKey, page.Entries[len(page.Entries)-1].SignedBy)
+	if !page.AwaitingConfirmation {
+		t.Error("the page does not say entries await confirmation")
 	}
-
+	for _, e := range page.Entries {
+		if fromOld := e.SignedBy == oldKey; e.Unconfirmed != fromOld || (!fromOld && e.SignedBy != newKey) {
+			t.Errorf("entry %d (%s) signed by %q: unconfirmed %v; want entries the old key %q signed unconfirmed", e.Seq, e.Kind, e.SignedBy, e.Unconfirmed, oldKey)
+		}
+	}
+	if e := page.Entries[0]; e.Kind != EntryConfigLoaded || e.SignedBy != newKey || !slices.Equal(e.Config.FallbackSigningKeys, []string{oldKey}) {
+		t.Errorf("newest entry = %+v, want the new config, signed with the new key, listing the old one as a fallback", e)
+	}
 	if p := refreshed(t, rolling).Problem(); p != nil {
 		t.Errorf("a server still signing with the old key: Problem = %+v", p)
 	}
@@ -537,130 +539,99 @@ func TestAccessLogRotation(t *testing.T) {
 		t.Errorf("Create on a server still signing with the old key: %v", err)
 	}
 
-	// Once every server signs with the new key, one more start with the old
-	// key still listed signs a checkpoint over what the old key signed
-	// last; then the old key can go.
-	startServer(t, strg, Config{SigningKey: key2, PreviousSigningKeys: []string{pub1}})
-	c := startServer(t, strg, Config{SigningKey: key2})
+	// Removing the old secret before an admin confirms fails what its key
+	// signed.
+	early := startServer(t, strg, secrets(t, newSecret))
+	if p := early.AccessLog().Problem(); p == nil || p.Reason != "signature" {
+		t.Errorf("Problem without the old secret, unconfirmed = %+v, want a signature failure", p)
+	}
+	if _, err := early.AccessLog().Confirm(ctx, "admin@example.com"); !errors.Is(err, ErrAccessChangesRefused) {
+		t.Errorf("Confirm on a log that fails its checks = %v, want ErrAccessChangesRefused", err)
+	}
+
+	// 3. An admin confirms them: a checkpoint signed with the new key.
+	cp, err := b.AccessLog().Confirm(ctx, "admin@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.Kind != EntryCheckpoint || cp.Reason != CheckpointRotated || cp.Actor != "admin@example.com" || cp.SignedBy != newKey || cp.State == nil || len(cp.State.Keys) != 2 {
+		t.Errorf("confirmation = %+v, want a checkpoint of both keys by the admin, signed with the new key", cp)
+	}
+	if _, err := b.AccessLog().Confirm(ctx, "admin@example.com"); !errors.Is(err, ErrNothingToConfirm) {
+		t.Errorf("Confirm again = %v, want ErrNothingToConfirm", err)
+	}
+
+	// Then the old secret can go.
+	c := startServer(t, strg, secrets(t, newSecret))
 	if p := c.AccessLog().Problem(); p != nil {
-		t.Errorf("Problem after the old key is gone = %+v", p)
+		t.Errorf("Problem after the old secret is gone = %+v", p)
+	}
+	if logOf(t, c).AwaitingConfirmation {
+		t.Error("entries still await confirmation")
 	}
 	if _, err := c.Keys().Verify(ctx, token); err != nil {
 		t.Errorf("a key created before the rotation: %v", err)
 	}
 }
 
-func TestAccessLogUpgrade(t *testing.T) {
+// TestAccessLogAfterALeak follows docs/design/auth.md's "After a leak":
+// whoever holds the old secret can sign entries of their own, which wait,
+// unconfirmed, for an admin to review them.
+func TestAccessLogAfterALeak(t *testing.T) {
 	ctx := context.Background()
-	oldKey := `{"id":"0123456789abcdef","name":"old","access":"write","path":"/","createdAt":"2026-01-02T03:04:05Z","createdBy":"admin@example.com","hash":"` + hashSecret("s") + `"}`
-	token := TokenPrefix + "0123456789abcdef_s"
-	storeKeysDocument := func(t *testing.T, strg storage.Storage, doc string) {
-		t.Helper()
-		if err := strg.Put(ctx, storage.StorageEntry{Key: keysKey, Value: []byte(doc)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	keysDocument := func(t *testing.T, strg storage.Storage) map[string]Key {
-		t.Helper()
-		keys := map[string]Key{}
-		if _, err := storage.ReadJSON(ctx, strg, keysKey, &keys); err != nil {
-			t.Fatal(err)
-		}
-		return keys
+	leaked, newSecret := authtest.NewSecret(t), authtest.NewSecret(t)
+	strg := newStorage(t)
+	startServer(t, strg, secrets(t, leaked))
+	b := startServer(t, strg, secrets(t, newSecret, leaked))
+
+	// someone holding the leaked secret plants a key
+	writeEntry(t, strg, Entry{Seq: logOf(t, b).Newest.Seq + 1, Time: time.Now().UTC(), Actor: "attacker", Kind: EntryKeyCreated, Key: &planted}, leaked)
+	page := logOf(t, b)
+	if e := page.Entries[0]; e.Key == nil || e.Key.ID != planted.ID || !e.Unconfirmed || e.SignedBy == page.SigningKey {
+		t.Fatalf("newest entry = %+v, want the planted key, unconfirmed, signed by the leaked secret's key", e)
 	}
 
-	t.Run("without a signing key, keys move into the log", func(t *testing.T) {
-		strg := newStorage(t)
-		storeKeysDocument(t, strg, `{"0123456789abcdef":`+oldKey+`}`)
-		a := startServer(t, strg, Config{})
-		old, err := a.Keys().Verify(ctx, token)
-		if err != nil || old.Delegate {
-			// stored before delegate keys existed, it is not one
-			t.Fatalf("Verify(a key from before the log) = %+v, %v", old, err)
-		}
-		page := logOf(t, a)
-		first := page.Entries[len(page.Entries)-1]
-		if first.Seq != 1 || first.Kind != EntryCheckpoint || first.Reason != CheckpointImported || first.SignedBy != "" ||
-			first.State == nil || first.State.Keys["0123456789abcdef"].Name != "old" {
-			t.Errorf("first entry = %+v, want an unsigned checkpoint importing the old key", first)
-		}
+	// the admin revokes what they don't recognize, then confirms
+	if err := b.Keys().Revoke(ctx, planted.ID, "admin@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.AccessLog().Confirm(ctx, "admin@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	c := startServer(t, strg, secrets(t, newSecret))
+	if p := c.AccessLog().Problem(); p != nil {
+		t.Errorf("Problem once the leaked secret is gone = %+v", p)
+	}
+	if _, err := c.Keys().Verify(ctx, plantedToken); err == nil {
+		t.Error("the planted key is accepted")
+	}
 
-		// Older replicas still read the keys document, kept current on
-		// every change.
-		created, _, err := a.Keys().Create(ctx, NewKeyRequest{Name: "new", Access: AccessRead}, "admin@example.com")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := a.Keys().Revoke(ctx, "0123456789abcdef", "admin@example.com"); err != nil {
-			t.Fatal(err)
-		}
-		doc := keysDocument(t, strg)
-		if _, ok := doc["0123456789abcdef"]; ok || doc[created.ID].Hash == "" || len(doc) != 1 {
-			t.Errorf("keys document = %+v, want only the new key, with its hash", doc)
-		}
+	// what the leaked key signs now fails its checks
+	writeEntry(t, strg, Entry{Seq: logOf(t, c).Newest.Seq + 1, Time: time.Now().UTC(), Actor: "attacker", Kind: EntryKeyCreated, Key: &planted}, leaked)
+	if p := refreshed(t, c).Problem(); p == nil || p.Reason != "signature" {
+		t.Errorf("Problem = %+v, want the leaked key's entry refused", p)
+	}
+}
 
-		// Once the log exists, the keys document is never read.
-		storeKeysDocument(t, strg, `{"feedfacefeedface":{"id":"feedfacefeedface","name":"planted","access":"write","path":"/","hash":"`+hashSecret("s")+`"}}`)
-		if _, err := startServer(t, strg, Config{}).Keys().Verify(ctx, plantedToken); err == nil {
-			t.Error("a key written to the keys document after the upgrade is accepted")
-		}
-	})
-
-	t.Run("with a signing key, unsigned keys need adopting", func(t *testing.T) {
-		signing, _ := testSigningKey(t)
-		strg := newStorage(t)
-		storeKeysDocument(t, strg, `{"0123456789abcdef":`+oldKey+`}`)
-		a := startServer(t, strg, Config{SigningKey: signing})
-		if p := a.AccessLog().Problem(); p == nil || p.Reason != "signature" || p.Seq != 1 || !strings.Contains(p.Message, "adoptUnsigned") {
-			t.Errorf("Problem = %+v, want entry 1 unsigned, naming adoptUnsigned", p)
-		}
-		if _, err := a.Keys().Verify(ctx, token); err == nil {
-			t.Error("an unsigned key is accepted")
-		}
-		// a refused change points to adoptUnsigned, and says a repair discards
-		if _, _, err := a.Keys().Create(ctx, NewKeyRequest{Name: "x", Access: AccessRead}, "admin@example.com"); err == nil ||
-			!strings.Contains(err.Error(), "adoptUnsigned") || !strings.Contains(err.Error(), "Otherwise, an admin must repair") || !strings.Contains(err.Error(), "discards") {
-			t.Errorf("Create = %v, want it refused, pointing to adoptUnsigned before a repair", err)
-		}
-
-		b := startServer(t, strg, Config{SigningKey: signing, AdoptUnsigned: true})
-		if p := b.AccessLog().Problem(); p != nil {
-			t.Fatalf("Problem after adopting = %+v", p)
-		}
-		page := logOf(t, b)
-		var adopted *LoggedEntry
-		for i := range page.Entries {
-			if page.Entries[i].Reason == CheckpointAdopted {
-				adopted = &page.Entries[i]
-			}
-		}
-		if adopted == nil || adopted.SignedBy == "" || adopted.State == nil || adopted.State.Keys["0123456789abcdef"].Name != "old" {
-			t.Fatalf("entries = %v, want a signed checkpoint adopting the old key", kinds(page))
-		}
-		for name, srv := range map[string]*Authenticator{"adopting": b, "running": a} {
-			refreshed(t, srv)
-			if _, err := srv.Keys().Verify(ctx, token); err != nil {
-				t.Errorf("%s server: the adopted key: %v", name, err)
-			}
-		}
-
-		// adoptUnsigned cannot be left on.
-		if _, err := New(ctx, Config{AdminKey: testAdminKey, SigningKey: signing, AdoptUnsigned: true}, strg); err == nil || !strings.Contains(err.Error(), "adoptUnsigned") {
-			t.Errorf("starting again with adoptUnsigned: %v, want it refused", err)
-		}
-		c := startServer(t, strg, Config{SigningKey: signing})
-		if _, _, err := c.Keys().Create(ctx, NewKeyRequest{Name: "after", Access: AccessRead}, "admin@example.com"); err != nil {
-			t.Errorf("Create after adopting: %v", err)
-		}
-	})
+// TestKeysDocumentIgnored: realm never reads where keys were kept before
+// the access log, so writing keys there gives nothing.
+func TestKeysDocumentIgnored(t *testing.T) {
+	ctx := context.Background()
+	strg := newStorage(t)
+	doc := `{"feedfacefeedface":{"id":"feedfacefeedface","name":"planted","access":"write","path":"/","hash":"` + planted.Hash + `"}}`
+	if err := strg.Put(ctx, storage.StorageEntry{Key: storage.ReservedPrefix + "keys/", Value: []byte(doc)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startServer(t, strg, Config{}).Keys().Verify(ctx, plantedToken); err == nil {
+		t.Error("a key of the keys document is accepted")
+	}
 }
 
 func TestAccessLogCheckpoints(t *testing.T) {
 	defer func(n uint64) { checkpointEvery = n }(checkpointEvery)
 	checkpointEvery = 3
 	ctx := context.Background()
-	signing, _ := testSigningKey(t)
-	cfg := Config{SigningKey: signing}
+	cfg := Config{}
 	strg := newStorage(t)
 	a := startServer(t, strg, cfg)
 	var tokens []string
@@ -693,96 +664,42 @@ func TestAccessLogCheckpoints(t *testing.T) {
 	}
 }
 
-func TestAccessLogUnsigned(t *testing.T) {
+// TestAccessLogCheckpointsWaitForConfirmation: while entries a fallback
+// key signed await confirmation, realm writes no periodic checkpoint,
+// which would adopt them unseen.
+func TestAccessLogCheckpointsWaitForConfirmation(t *testing.T) {
+	defer func(n uint64) { checkpointEvery = n }(checkpointEvery)
+	checkpointEvery = 3
 	ctx := context.Background()
+	oldSecret, newSecret := authtest.NewSecret(t), authtest.NewSecret(t)
 	strg := newStorage(t)
-	a := startServer(t, strg, Config{})
-	if _, _, err := a.Keys().Create(ctx, NewKeyRequest{Name: "sdk", Access: AccessRead}, "admin@example.com"); err != nil {
-		t.Fatal(err)
-	}
-	page := logOf(t, a)
-	if page.Signed || page.Entries[0].SignedBy != "" {
-		t.Errorf("page = signed %v, newest signed by %q, want nothing signed", page.Signed, page.Entries[0].SignedBy)
-	}
-	if _, err := a.AccessLog().Repair(ctx, "admin@example.com"); !errors.Is(err, ErrNothingToRepair) {
-		t.Errorf("Repair = %v, want ErrNothingToRepair", err)
-	}
-
-	// Nothing is checked: whoever can write the storage can add a key, as
-	// before the log.
-	writeEntry(t, strg, Entry{Seq: 3, Time: time.Now(), Actor: "attacker", Kind: EntryKeyCreated, Key: &planted}, "")
-	for name, srv := range map[string]*Authenticator{"running": a, "started after": startServer(t, strg, Config{})} {
-		if p := refreshed(t, srv).Problem(); p != nil {
-			t.Errorf("%s server: Problem = %+v", name, p)
-		}
-		if _, err := srv.Keys().Verify(ctx, plantedToken); err != nil {
-			t.Errorf("%s server: the stored key: %v", name, err)
+	startServer(t, strg, secrets(t, oldSecret))
+	b := startServer(t, strg, secrets(t, newSecret, oldSecret))
+	create := func(n int) {
+		for i := range n {
+			if _, _, err := b.Keys().Create(ctx, NewKeyRequest{Name: "k" + strconv.Itoa(i), Access: AccessRead}, "admin@example.com"); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-}
-
-func TestSigningKeyConfig(t *testing.T) {
-	signing, _ := testSigningKey(t)
-	_, otherPublic := testSigningKey(t)
-	t.Setenv("REALM_TEST_SIGNING_KEY", signing)
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
+	create(5)
+	if got := kinds(logOf(t, b)); slices.Contains(got, "checkpoint:periodic") {
+		t.Errorf("entries = %v, want no periodic checkpoint before confirmation", got)
+	}
+	if _, err := b.AccessLog().Confirm(ctx, "admin@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tests := []struct {
-		name   string
-		modify func(*Config)
-		err    string
-	}{
-		{"none", func(c *Config) {}, ""},
-		{"signing key", func(c *Config) { c.SigningKey = signing }, ""},
-		{"from the environment", func(c *Config) { c.SigningKey = "${REALM_TEST_SIGNING_KEY}" }, ""},
-		{"unset in the environment", func(c *Config) { c.SigningKey = "${REALM_TEST_UNSET}" }, "auth.signingKey"},
-		{"not PEM", func(c *Config) { c.SigningKey = "not a key" }, "auth.signingKey"},
-		{"RSA", func(c *Config) { c.SigningKey = pemOf(t, rsaKey) }, "P-256"},
-		{"P-384", func(c *Config) { c.SigningKey = pemOf(t, p384) }, "P-256"},
-		{"a public key", func(c *Config) { c.SigningKey = otherPublic }, "auth.signingKey"},
-		{"previous keys", func(c *Config) { c.SigningKey = signing; c.PreviousSigningKeys = []string{otherPublic} }, ""},
-		{"previous keys without a signing key", func(c *Config) { c.PreviousSigningKeys = []string{otherPublic} }, "previousSigningKeys"},
-		{"a private key among previous keys", func(c *Config) { c.SigningKey = signing; c.PreviousSigningKeys = []string{signing} }, "previousSigningKeys"},
-		{"a P-384 previous key", func(c *Config) {
-			c.SigningKey = signing
-			c.PreviousSigningKeys = []string{publicPEM(t, &p384.PublicKey)}
-		}, "P-256"},
-		{"adoptUnsigned without a signing key", func(c *Config) { c.AdoptUnsigned = true }, "adoptUnsigned"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := Config{AdminKey: testAdminKey}
-			tt.modify(&c)
-			err := c.validate()
-			if tt.err == "" {
-				if err != nil {
-					t.Fatalf("validate = %v", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tt.err) {
-				t.Fatalf("validate = %v, want an error naming %q", err, tt.err)
-			}
-			// an error never shows a key
-			if strings.Contains(err.Error(), "KEY-----") || strings.Contains(err.Error(), "MIG") {
-				t.Errorf("the error shows a key: %v", err)
-			}
-		})
+	create(3)
+	if got := kinds(logOf(t, b)); !slices.Contains(got, "checkpoint:periodic") {
+		t.Errorf("entries = %v, want a periodic checkpoint after confirmation", got)
 	}
 }
 
 // TestAccessLogCurrentProblem checks that CurrentProblem reads the log
 // again once this server's view is a few seconds old, and not before.
 func TestAccessLogCurrentProblem(t *testing.T) {
-	signing, _ := testSigningKey(t)
 	strg := newStorage(t)
-	a := startServer(t, strg, Config{SigningKey: signing})
+	a := startServer(t, strg, Config{})
 	l := a.AccessLog()
 	ctx := context.Background()
 
@@ -806,14 +723,6 @@ func TestAccessLogCurrentProblem(t *testing.T) {
 		t.Errorf("CurrentProblem read a failing log %d times, want once", n)
 	}
 	l.strg = strg
-
-	// an unsigned log has no problem to find, so it is never read for one
-	u := startServer(t, newStorage(t), Config{}).AccessLog()
-	age(u, time.Hour)
-	before := u.view.Load()
-	if p := u.CurrentProblem(ctx); p != nil || u.view.Load() != before {
-		t.Errorf("CurrentProblem of an unsigned log = %+v, read again: %v", p, u.view.Load() != before)
-	}
 }
 
 // age makes l's view as old as d, as if this server read the log that long
@@ -840,9 +749,8 @@ func (f *failingGets) Get(context.Context, string) (*storage.StorageEntry, error
 // failing storage again in turn.
 func TestAccessLogWaitersShareAFailedRead(t *testing.T) {
 	ctx := context.Background()
-	private, _ := testSigningKey(t)
 	strg := newStorage(t)
-	l := startServer(t, strg, Config{SigningKey: private}).AccessLog()
+	l := startServer(t, strg, Config{}).AccessLog()
 	failing := &failingGets{Storage: strg}
 	l.strg = failing
 	age(l, time.Hour)

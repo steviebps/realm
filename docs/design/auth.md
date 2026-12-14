@@ -5,7 +5,7 @@ realm has two kinds of callers, and each authenticates differently:
 | Caller | Credential | Can do |
 |---|---|---|
 | Applications (SDKs, browsers), automation, the CLI | **API key**, sent as `Authorization: Bearer realm_…` | `evaluate`, `read`, or `write` chambers at or beneath the key's **path**; with the **catalog** capability, also label catalog values |
-| Headless installs and provisioning | the **admin key** declared in the config, sent the same way | everything an admin may do, including managing API keys |
+| Headless installs and provisioning | an **admin key** whose hash the config lists, sent the same way | everything an admin may do, including managing API keys |
 | People using the UI | **Sign-in** with an OIDC provider or GitHub, kept in a session cookie | depends on their **role**: viewer, editor, or admin, on every chamber or on the chambers beneath some **paths** |
 
 Authentication is **off unless the server config has an `auth` block**. Without
@@ -23,10 +23,9 @@ The code lives in `auth/` (keys, sessions, providers, roles) and
     "storage": "s3",
     "options": { "bucket": "my-realm" },
     "auth": {
-      "adminKey": "${REALM_ADMIN_KEY}",
-      "signingKey": "${REALM_SIGNING_KEY}",
+      "secret": "${REALM_SECRET}",
+      "adminKeyHashes": ["sha256:3efb6f962ef0d62f5d154466d42877ca464bed5a998252b475ecb6843c0e92da"],
       "externalURL": "https://realm.example.com",
-      "sessionSecret": "${REALM_SESSION_SECRET}",
       "sessionTTL": "12h",
       "groupsTTL": "1h",
       "access": {
@@ -72,30 +71,24 @@ The code lives in `auth/` (keys, sessions, providers, roles) and
 }
 ```
 
-- **`adminKey`**: optional; see [The admin key](#the-admin-key).
+- **`secret`**: realm's one secret, from which it derives the key of its
+  cookies and the key that signs the [access log](#the-access-log), so
+  every replica must share it. Required. Changing it signs everyone out.
+  It must be a reference, never the secret itself, as must each provider's
+  `clientSecret`: see [Secrets](#secrets).
+- **`adminKeyHashes`**: optional; see [The admin key](#the-admin-key).
 - **`externalURL`**: the address users reach realm at. Sign-in callbacks are
   `<externalURL>/v1/auth/callback/<provider name>`; register that URL with each
   provider. When it is `https`, cookies are marked `Secure` and named with the
   `__Host-` prefix (`__Host-realm_session`), so a site on a sibling subdomain
   cannot plant one.
-- **`sessionSecret`**: at least 32 characters, for example
-  `openssl rand -hex 32`. It encrypts session cookies, so every replica must
-  share it. Changing it signs everyone out.
-- **Secrets** (`adminKey`, `sessionSecret`, `clientSecret`) may reference environment
-  variables as `${NAME}`. This keeps them out of the config file and works
-  with Docker and Kubernetes secrets. Only a reference that is the whole value
-  expands, so a literal secret containing `$` is used as written.
 
-[Secrets](#secrets), designed but not built, replaces `sessionSecret`,
-`signingKey`, and `adminKey` with one injected `secret` and the hashes of
-admin keys.
-
-The block needs `providers`, an `adminKey`, or both. With no providers nobody
-can sign in, only API keys authenticate, and `externalURL`, `sessionSecret`,
-and `access` are not needed:
+The block needs `secret`, plus `providers`, `adminKeyHashes`, or both. With
+no providers nobody can sign in, only API keys authenticate, and
+`externalURL` and `access` are not needed:
 
 ```json
-"auth": { "adminKey": "${REALM_ADMIN_KEY}" }
+"auth": { "secret": "${REALM_SECRET}", "adminKeyHashes": ["sha256:…"] }
 ```
 
 ### Providers
@@ -297,8 +290,8 @@ are:
   A key scoped to the root path `/` may also read the attribute catalog.
 - `write`, for automation: it may also change chambers.
 
-Each level includes the ones before it, but `read` and `write` keys (and the
-admin key) are secrets: the evaluate endpoint refuses them on requests from a
+Each level includes the ones before it, but `read` and `write` keys (and
+admin keys) are secrets: the evaluate endpoint refuses them on requests from a
 browser (those with an `Origin` header), so one cannot be shipped in
 front-end code by mistake.
 
@@ -335,17 +328,18 @@ Changing the catalog is for administrators, except labeling values. An
 admin may give a `read` or `write` key the **catalog capability** when
 creating it (`"catalog": true`, or `--catalog` on the CLI), so that, for
 example, onboarding automation can label each location it creates without
-the admin key. Whatever its path, such a key may set and remove the labels
+an admin key. Whatever its path, such a key may set and remove the labels
 of the values it names (`PATCH /v1/catalog/<attribute>`). It cannot read
 the catalog unless it is scoped to `/`, so it is answered with the labels of
 those values only, and it cannot replace or remove a whole attribute, whose
 other labels it may not see. `evaluate` keys are public, so they cannot have the capability.
 
-Tokens look like `realm_<id>_<secret>`. realm stores only a SHA-256 hash of
-the secret, under the reserved `/_realm/keys/` prefix, and shows the token
+Tokens look like `realm_key_<id>_<secret>`: an id of 16 hex digits, and a
+secret of 64 ([Formats](#formats)). realm keeps only a SHA-256 hash of the
+secret, in the signed [access log](#the-access-log), and shows the token
 once, when the key is created.
 
-Admins (signed-in admins, or the admin key) manage keys in the UI ("API keys"
+Admins (signed-in admins, or an admin key) manage keys in the UI ("API keys"
 in the header) or with the API:
 
 ```text
@@ -357,7 +351,7 @@ DELETE /v1/keys/<id>      revoke
 ```
 
 `realm client keys create|list|revoke` calls the same API, so a script holding
-the admin key can provision keys:
+an admin key can provision keys:
 
 ```bash
 export REALM_TOKEN=$REALM_ADMIN_KEY
@@ -372,20 +366,21 @@ the storage see new keys within 5 seconds and revocations within 30.
 
 ### The admin key
 
-`adminKey` declares one key with the administrator role, so a server without
-sign-in still has a first credential, and automation can manage keys without
-a person. It is presented as a bearer token like any API key and may do
-anything an admin user may: read and change every chamber, edit the catalog,
-and create and revoke API keys. Keys it creates are ordinary stored keys
-(`evaluate`, `read`, or `write`); there is no way to store another admin key,
-so rotating the admin key revokes all administrator access by key.
+`adminKeyHashes` lists the hashes of keys with the administrator role, so a
+server without sign-in still has a first credential, and automation can
+manage keys without a person. An admin key is presented as a bearer token
+like any API key and may do anything an admin user may: read and change
+every chamber, edit the catalog, and create and revoke API keys. Keys it
+creates are ordinary stored keys (`evaluate`, `read`, or `write`); there is
+no way to store another admin key.
 
-It is never written to storage: at startup the server hashes it and compares
-presented tokens against that hash in constant time. It must be at least 32
-characters (`openssl rand -hex 32`). A `${NAME}` reference to an unset
-variable is an error, so a missing secret cannot silently switch the admin key
-off. To rotate or revoke it, change the value and restart every replica.
-History records its changes as `key:admin`.
+The config holds each key's hash, never the key ([Admin keys](#admin-keys)),
+and realm never writes either to storage. `realm generate admin-key` makes a
+key and prints its hash. A reference to an unset variable is an error, so a
+missing hash cannot silently switch a key off. To rotate a key, add the new
+key's hash, move automation to the new key, then remove the old hash, each
+step a config change on every replica. History records an admin key's
+changes as `key:admin (<fingerprint>)`.
 
 There is deliberately no command that writes keys straight into the storage
 named by a config file. A second process writing the server's storage cannot
@@ -539,7 +534,7 @@ Routes are private by default: only `/healthz`, `/ui/`, and `/v1/auth/` are
 reachable without credentials (`publicPaths` in `http/auth.go`), so a new
 route needs no opt-in to be protected. Requests with no credentials get `401`. Requests with credentials that lack
 permission get `403`. When auth is on, history records the authenticated
-identity (an email, `key:<name> (<key id>)`, or `key:admin`) and ignores the self-reported
+identity (an email, `key:<name> (<key id>)`, or `key:admin (<fingerprint>)`) and ignores the self-reported
 `X-Realm-Actor` header. A delegate key may also name the user it acts for,
 which history records beside it as the key's claim: see
 [Delegate keys](#delegate-keys).
@@ -561,7 +556,7 @@ which history records beside it as the key's claim: see
 - **Removal from an organization or a group** takes effect within
   `groupsTTL`, not immediately, because memberships are kept in the
   session.
-- **Replicas.** Sessions work on any replica that shares `sessionSecret`. Key
+- **Replicas.** Sessions work on any replica that shares `secret`. Key
   verification caches keys for up to 30 seconds per process. With the
   `postgres` or `etcd` backend, writes (concurrency checks, history, catalog, key
   creation) are checked in the database, so any number of replicas is safe;
@@ -571,10 +566,11 @@ which history records beside it as the key's claim: see
 ### Hardening storage
 
 realm trusts its storage. Whoever can write to it can do what an
-administrator can, without signing in: change chambers directly, rewrite
-their history, and, unless realm has a [signing key](#the-signing-key), add
-an API key to the access log under `/_realm/access/`. Treat write access to the storage as admin access
-to realm, and limit and watch it:
+administrator can, without signing in: change chambers directly, and
+rewrite their history. The [access log](#the-access-log) under
+`/_realm/access/` is signed, so they cannot add an API key or a grant to it,
+but they can delete its entries, which realm notices. Treat write access to
+the storage as admin access to realm, and limit and watch it:
 
 - **Only realm writes.** Give write access to realm's own identity alone:
   - `s3` and `gcs`: the IAM role or service account realm runs as.
@@ -598,11 +594,11 @@ to realm, and limit and watch it:
   - buckets: turn on object versioning.
   - Postgres: turn on point-in-time recovery.
   - etcd, and the files of `file` and `boltdb`: back them up.
-- **Keep secrets out of reach.** `sessionSecret` forges any user's session,
-  `adminKey` is an administrator, and `signingKey` forges entries of the
-  access log. Keep them, and each provider's
-  `clientSecret`, in a secret manager, reference them as `${NAME}`, and let
-  only realm's identity read them.
+- **Keep secrets out of reach.** `secret` forges any user's session and
+  entries of the access log, and an admin key is an administrator. Keep
+  them, and each provider's `clientSecret`, in a secret manager, reference
+  them ([Supplying secrets](#supplying-secrets)), and let only realm's
+  identity read them.
 - **Review the config.** Whoever can change the config chooses the
   administrators. Keep it in version control, and change it through review.
 
@@ -640,12 +636,12 @@ grants. Signing with a KMS comes later, in [phase 2](#phase-2).
 
 | Who | What realm does |
 |---|---|
-| Someone who can write realm's storage, but doesn't hold realm's secrets | **Stops them**, when a signing key is configured. Nothing they write grants access or adds a key, including an older copy of the log restored to bring back a revoked key. Running replicas catch such a rollback; after every replica has restarted, only phase 2 catches it. They can still delete records: realm notices, but can't prevent it. |
+| Someone who can write realm's storage, but doesn't hold realm's secrets | **Stops them.** Nothing they write grants access or adds a key, including an older copy of the log restored to bring back a revoked key. Running replicas catch such a rollback; after every replica has restarted, only phase 2 catches it. They can still delete records: realm notices, but can't prevent it. |
 | Someone who can change the config or the deployment | **Makes it visible.** The access log records the access settings of each config realm starts with. They choose the code and secrets realm runs with, so realm can't stop them. |
 | An administrator, or an attacker inside a running server | **Makes it visible.** Every access change is a signed entry naming who made it. In phase 2, each signature also leaves a record in the KMS's audit log, outside realm. |
 | Someone who writes chambers or their history in storage directly | **Not covered yet.** Chamber history may join the signed log later. |
 
-The signing key is a secret, like `sessionSecret`, so whoever holds it can
+The signing key is derived from `secret`, so whoever holds `secret` can
 forge entries. Until phase 2 moves it into a KMS, the log protects against
 people who can write the storage, not against people who hold realm's
 secrets.
@@ -659,10 +655,11 @@ Every access change is an entry in one append-only log, stored under
 - a stored grant added or removed
 - a config loaded: the auth settings that decide access (grants, and each
   provider's issuer, domains, and groups claim), with fingerprints of the
-  admin key and the signing key. It never holds a secret. A replica records
+  admin key hashes and of the signing keys. It never holds a secret. A replica records
   one only when these settings differ from the last config recorded, so
   restarts and scaling add nothing.
-- keys adopted, and repairs (both below)
+- confirmations of the entries a fallback key signed, and repairs (both
+  below)
 
 Each entry holds:
 
@@ -712,26 +709,14 @@ the failure once it reads that checkpoint. A log that passes its checks has
 nothing to repair, and neither does a rollback: both answer `409`.
 
 realm does not refuse to start; otherwise anyone who can write the storage
-could stop realm by changing one byte. Administrators in the config and the
-admin key never depend on the log, so there is always a way in.
+could stop realm by changing one byte. Administrators in the config and
+admin keys never depend on the log, so there is always a way in.
 
 ### The signing key
 
-```json
-"auth": {
-  "signingKey": "${REALM_SIGNING_KEY}",
-  …
-}
-```
-
-`signingKey` is an ECDSA P-256 private key (PKCS#8 PEM), shared by every
-replica like `sessionSecret`:
-
-```bash
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256
-```
-
-realm checks signatures itself, with the public key, so no request waits on
+realm signs the log with an ECDSA P-256 key that it derives from `secret`
+([The server secret](#the-server-secret)), so every replica holds the same
+key. realm checks signatures itself, with the public key, so no request waits on
 signing; it signs only when access changes. It signs through Go's
 `crypto.Signer` (public key, sign), which a KMS key also offers. Entries,
 and the config it records, name a key by its fingerprint: the first 16 hex
@@ -739,25 +724,14 @@ digits of the SHA-256 of its public key (PKIX DER). P-256 is the one algorithm e
 KMS supports, hardware keys included, so phase 2's KMS keys are checked the
 same way.
 
-- **Without a signing key,** the log is the same, but unsigned, and nothing
-  is checked: whoever can write the storage can add a key, as today. With
-  auth on, realm warns at startup and refuses stored grants. `--dev` needs
-  no key.
-- **With one,** realm ignores unsigned entries, and entries whose signature
-  fails.
-- **Rotating it:** a server rejects entries signed by a key it doesn't
-  know, so rotate in steps, each rolled out to every server before the next
-  (public keys are PEM, from `openssl pkey -pubout`):
-  1. Keep signing with the old key, and list the new key's public key under
-     `previousSigningKeys`, so every server accepts what the new key signs.
-  2. Sign with the new key, and list the old key's public key instead. A
-     server starting with a log the old key signed since its newest
-     checkpoint writes a checkpoint signed with the new key.
-  3. Once every server signs with the new key, restart one of them, still
-     with step 2's config, so its checkpoint covers what the old key signed
-     last. Then remove the old public key.
-  Entries name the key that signed them. If the old key leaked, entries
-  forged with it are in the log already, so review the log when rotating.
+- realm ignores unsigned entries, entries whose signature fails, and
+  entries signed by a key derived neither from `secret` nor from one of
+  `fallbackSecrets`. `--dev` has no `auth` block, so it keeps no log.
+- **Rotating it** is rotating `secret` ([Rotating](#rotating)). Since the
+  newest checkpoint, `GET /v1/access` marks each entry a fallback key
+  signed `unconfirmed`, and says the log is `awaitingConfirmation`. realm
+  writes no periodic checkpoint meanwhile, since a checkpoint would adopt
+  them, until an admin confirms them with `POST /v1/access/checkpoint`.
 
 ### Stored grants
 
@@ -781,11 +755,8 @@ the stored grant, its values trimmed, and refuses (`400`) the admin role, a fiel
 not have, an empty value, and a grant that names nobody. `DELETE` answers
 `204`, or `404` for an `id` no stored grant has.
 
-- **Who manages them:** only administrators, signed in or with the admin
-  key, and only when a signing key is configured. Without one, `POST` and
-  `DELETE` answer `409`, and realm ignores the stored grants it finds in the
-  log, since anyone who can write the storage could have written them. With
-  auth off, `/v1/grants` answers `404`.
+- **Who manages them:** only administrators, signed in or with an admin
+  key. With auth off, `/v1/grants` answers `404`.
 - **No editing:** remove a grant and add another, as with keys.
 - **They add to the config's grants:** a user's role on a chamber is the
   highest that any matching grant gives. A user who matches only stored
@@ -809,44 +780,23 @@ not have, an empty value, and a grant that names nobody. `DELETE` answers
 The **Access page** (`/ui/_realm/access`: under `/_realm/`, which no
 chamber's path can be) is for admins only. It lists:
 
-- stored grants, which admins can add and remove (without a signing key,
-  a note says why there are none)
+- stored grants, which admins can add and remove
 - the config's grants, read-only and marked as from the config
 - the access log: who changed what, and when, config loads and their
   settings included, a page at a time. When the log fails its checks, the
   page says why, marks the entries ignored, and offers a repair (not for a
   rollback); every other page shows admins a banner, from
-  `accessLogProblem` in `/v1/auth/me`.
+  `accessLogProblem` in `/v1/auth/me`. When entries a fallback key signed
+  wait for confirmation, it marks them, with the key that signed each, and
+  offers to confirm them.
 
 It never shows key hashes.
 
 ### Upgrading
 
-- **API keys move into the log** on upgrade: the first server of this
-  version to start writes them as the log's first entry, an unsigned
-  checkpoint (`imported`). After that, realm never reads `/_realm/keys/`.
-- **Adding a signing key to an install with keys.** Its existing keys are
-  unsigned, so realm would refuse them all. Start one server once with
-  `"adoptUnsigned": true`: realm writes a signed checkpoint adopting the
-  current keys, listing each one, so SDKs keep working. Until then, realm
-  serves none of them, and its startup log, and `problem` in
-  `GET /v1/access`, name `adoptUnsigned`; a repair would discard them. Once
-  a signed checkpoint exists, realm refuses to start while the flag is set,
-  so it can't be left on. Left on, someone who deleted the signed entries
-  could get keys they had planted adopted at the next restart.
-  - With several servers, give the flag to one, and start the others after
-    it, with the signing key and without the flag: a server started with
-    the flag after the adoption refuses to start.
-  - Add the key to every server before anyone changes keys. A server
-    without it writes unsigned entries, which the servers with it reject.
-- **Older replicas** read today's keys document, not the log. For one
-  release, realm keeps that document current on every key change (it
-  never reads it after the upgrade), so an older replica sees new keys and
-  revocations during a rolling upgrade or a rollback. The release after removes it.
-  - Keys created or revoked on an older replica never reach newer ones, so
-    manage keys only once every replica runs the new version.
-  - Older replicas ignore groups and stored grants, so users get fewer
-    rights there, never more.
+realm is not in production yet, so an install from before
+[Secrets](#secrets) has no migration path: see
+[Moving to it](#moving-to-it).
 
 ### Phase 2
 
@@ -877,19 +827,18 @@ Later, and not planned yet:
 
 ## Secrets
 
-Status: **designed, not built**. It replaces `sessionSecret`, `signingKey`,
-`previousSigningKeys`, `adoptUnsigned`, and `adminKey`. When it lands, the
-sections above that describe them are rewritten to match. realm is not in
-production yet, so this design breaks configs, API keys, access logs, and
-the name history gives the admin key, rather than supporting old and new
-side by side.
+Status: **built**. It replaced `sessionSecret`, `signingKey`,
+`previousSigningKeys`, `adoptUnsigned`, and `adminKey`. realm is not in
+production yet, so it broke configs, API keys, access logs, and the name
+history gives the admin key, rather than supporting old and new side by
+side.
 
-Today an install with sign-in needs up to three secrets that the operator
-makes for realm: `adminKey`, `sessionSecret`, and `signingKey`, a multi-line
-PEM from `openssl genpkey`. Each provider's `clientSecret` comes from the
-provider, and storage credentials come from the database or the platform.
-This design changes how the config refers to those, and replaces realm's
-own:
+Before it, an install with sign-in needed up to three secrets that the
+operator made for realm: `adminKey`, `sessionSecret`, and `signingKey`, a
+multi-line PEM from `openssl genpkey`. Each provider's `clientSecret` comes
+from the provider, and storage credentials come from the database or the
+platform. This design changed how the config refers to those, and replaced
+realm's own:
 
 - **One secret per install.** A server holds one secret of realm's,
   `secret`, and derives from it a separate key for each purpose. The admin
@@ -978,11 +927,11 @@ realm derives each key it needs from `secret` with HKDF-SHA256 (RFC 5869),
 under a label of its own, so no key serves two purposes:
 
 - `realm cookie key v1`: 32 bytes, the AES-256-GCM key of session and
-  sign-in cookies. It replaces `sessionSecret`.
+  sign-in cookies. It replaced `sessionSecret`.
 - `realm access log signing key v1`: 40 bytes, reduced to an ECDSA P-256
   private key as FIPS 186-5 (A.2.1) does with extra random bits. It
-  replaces `signingKey`. Its fingerprint is computed as today, from its
-  public key.
+  replaced `signingKey`, and its fingerprint is computed as that key's was,
+  from its public key.
 
 Every replica derives the same keys from the same secret, so replicas need
 to share nothing else. realm never writes the secret, or a key derived from
@@ -1002,7 +951,7 @@ The config lists the SHA-256 hash of each admin key, never the key:
   control and reviewed, as [Hardening storage](#hardening-storage) advises.
 - Listing several hashes lets the key be rotated without an outage.
 
-An admin key is presented as a bearer token, as today. realm refuses a token
+An admin key is presented as a bearer token. realm refuses a token
 that is not `realm_admin_` followed by 64 letters and digits before hashing
 it, and compares the hash with each listed one in constant time. One round
 of SHA-256 is enough for a key of 256 random bits. It would not be enough
@@ -1011,16 +960,15 @@ for a password, but the format refuses passwords.
 History names the admin key a change was made with, as
 `key:admin (<fingerprint>)`, just as it names an API key
 `key:<name> (<id>)`. The fingerprint is the one the log's config entries
-record for the key's hash. Today's `key:admin` can't say which key it was,
-which matters once there can be several. This changes the actor that
-history shows, and that `sdk/schema/openapi.json` describes.
+record for the key's hash. The `key:admin` it replaced couldn't say which
+key it was, which matters once there can be several.
 
 ### Supplying secrets
 
 A value in the config may be a reference, which realm resolves once, at
 startup:
 
-- `${NAME}`, or `$NAME`: the environment variable `NAME`, as today.
+- `${NAME}`, or `$NAME`: the environment variable `NAME`.
 - `${file:/path}`: the contents of the file at that absolute path, with
   surrounding whitespace trimmed. This is for platforms that mount secrets
   as files: Kubernetes secret volumes, Docker and Compose secrets, systemd
@@ -1030,14 +978,13 @@ References work in `secret`, `fallbackSecrets`, `adminKeyHashes`,
 `clientSecret`, Postgres's `url`, etcd's `password`, and the CLI's
 `client.token`. The server refuses to start if a reference names an unset
 or empty variable, or a file it cannot read. The error names the
-reference, never the value. The CLI keeps today's behavior: an unset
-variable in `client.token` means no token, so `realm client` still works
+reference, never the value. The CLI is lenient: an unset variable in
+`client.token` means no token, so `realm client` still works
 against a server without auth.
 
 **Storage credentials.** Buckets (`s3`, `gcs`) authenticate as the
 platform identity realm runs as, so their config holds no secret. A
-Postgres password goes in `url`, which realm reads as written today. Either
-make the whole `url` a reference (`"url": "${REALM_POSTGRES_URL}"`), or
+Postgres password goes in `url`. Either make the whole `url` a reference (`"url": "${REALM_POSTGRES_URL}"`), or
 leave the password out of it and let the driver read `PGPASSWORD` or a
 passfile (`PGPASSFILE`). realm refuses to start with a `url` written into
 the config that holds a password, in its user info or as a `password` or
@@ -1112,7 +1059,7 @@ resource "aws_secretsmanager_secret_version" "realm_secret" {
 
 **The secret.** Rotating `secret` changes every key derived from it.
 Servers encrypt and open cookies with `secret` alone, so a rotation signs
-everyone out, as changing `sessionSecret` does today. `fallbackSecrets`
+everyone out, as changing `sessionSecret` did. `fallbackSecrets`
 serve the access log alone: realm accepts the entries their keys signed,
 but never signs with them, and adopts what they signed only once an admin
 confirms it. Servers move to a new secret one at a time:
@@ -1128,8 +1075,8 @@ confirms it. Servers move to a new secret one at a time:
    `POST /v1/access/checkpoint`. realm writes a checkpoint signed with the
    new key, adopting them. Then remove the old secret.
 
-A server no longer writes that checkpoint by itself when it starts, as it
-does today with `previousSigningKeys`. A checkpoint re-signs everything it
+A server never writes that checkpoint by itself, as it did on starting
+with `previousSigningKeys`. A checkpoint re-signs everything it
 covers, so after it, an entry forged with the old key can't be told from a
 real one: someone has to look first. If the old secret is removed before
 an admin confirms, the entries it signed fail their checks, and a repair
@@ -1164,7 +1111,7 @@ change on every server.
 ### Signing always on
 
 With an `auth` block, realm always has a signing key, so the parts of the
-design that exist for unsigned logs go:
+design that existed for unsigned logs went:
 
 - the unsigned mode, and its startup warning
 - `adoptUnsigned`
@@ -1207,7 +1154,7 @@ realm is not in production yet, so there is no migration path:
 signing always on. In addition:
 
 - Whoever holds `secret` can forge sessions and log entries, as whoever
-  holds `sessionSecret` and `signingKey` can today. Keep it in a secret
+  held `sessionSecret` and `signingKey` could. Keep it in a secret
   manager that only realm's identity can read.
 - One secret ties the cookie key to the signing key: rotating one rotates
   both, and every rotation signs everyone out. The same servers hold both,
@@ -1228,15 +1175,13 @@ signing always on. In addition:
 - **Deriving the admin key from `secret`.** The admin key could then be
   made only where the secret is, and could not be rotated without
   rotating the secret.
-- **Deriving the cookie key from today's PEM signing key.** It keeps the
+- **Deriving the cookie key from the PEM signing key.** It keeps the
   PEM, and stops working once the signing key moves into a KMS, which never
   lets it out.
 - **Checksums:** see [Formats](#formats).
 
 ## Not yet built
 
-- One injected secret per install, admin key hashes, and the new credential
-  formats: see [Secrets](#secrets).
 - `realm login` for people using the CLI (OIDC device flow); the CLI uses keys.
 - Administrators of a path, who would manage the keys scoped beneath it.
 - Key expiry and last-used timestamps.

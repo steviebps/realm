@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,18 +12,18 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/steviebps/realm/auth/authtest"
+	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/utils"
 	"golang.org/x/oauth2"
 )
-
-const testSecret = "0123456789abcdef0123456789abcdef"
 
 func newStorage(t *testing.T) storage.Storage {
 	t.Helper()
@@ -82,7 +83,7 @@ func TestPrincipalPermissions(t *testing.T) {
 		{"nested paths, the outer", nested, "/prod/app/", true, false, false, true},
 		{"nested paths, the inner", nested, "prod/tenants/acme", true, true, false, true},
 		{"anonymous", Anonymous, "/prod/", true, true, true, true},
-		{"admin key", &adminKeyPrincipal, "/prod/", true, true, true, true},
+		{"admin key", adminKeyPrincipal(authtest.AdminKeyID), "/prod/", true, true, true, true},
 		{"nil", none, "/prod/", false, false, false, false},
 	}
 	for _, tt := range tests {
@@ -119,7 +120,7 @@ func TestCanLabelCatalog(t *testing.T) {
 		label, read bool
 	}{
 		{"admin", &Principal{Kind: KindUser, Role: RoleAdmin}, true, true},
-		{"admin key", &adminKeyPrincipal, true, true},
+		{"admin key", adminKeyPrincipal(authtest.AdminKeyID), true, true},
 		{"anonymous", Anonymous, true, true},
 		{"editor", &Principal{Kind: KindUser, Role: RoleEditor}, false, true},
 		{"path editor", &Principal{Kind: KindUser, Paths: []PathRole{{Path: "/prod/", Role: RoleEditor}}}, false, false},
@@ -145,7 +146,7 @@ func TestCanLabelCatalog(t *testing.T) {
 }
 
 func TestRolesFor(t *testing.T) {
-	cfg := validConfig()
+	cfg := validConfig(t)
 	cfg.Providers = []ProviderConfig{
 		{Name: "corp", Type: ProviderOIDC, Issuer: "https://idp.example.com", ClientID: "id", ClientSecret: "s", AuthoritativeDomains: []string{"@Example.com"}},
 		{Name: "partner", Type: ProviderOIDC, Issuer: "https://idp.partner.io", ClientID: "id", ClientSecret: "s"},
@@ -156,6 +157,7 @@ func TestRolesFor(t *testing.T) {
 		Editors: Grants{{Domains: []string{"example.com", "@partner.io"}}},
 		Viewers: Grants{{GitHubOrgs: []string{"Example-Org"}}},
 	}
+	withRefs(t, &cfg)
 	if err := cfg.validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +201,7 @@ func TestRolesFor(t *testing.T) {
 // return equal results (which the expiry of organization memberships relies
 // on, see Authenticate).
 func TestRolesForPaths(t *testing.T) {
-	cfg := validConfig()
+	cfg := validConfig(t)
 	cfg.Providers = []ProviderConfig{
 		{Name: "corp", Type: ProviderOIDC, Issuer: "https://idp.example.com", ClientID: "id", ClientSecret: "s", AuthoritativeDomains: []string{"example.com"}},
 		{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s"},
@@ -226,6 +228,7 @@ func TestRolesForPaths(t *testing.T) {
 			{Emails: []string{"messy@other.io"}, Paths: []string{"/b/"}},
 		},
 	}
+	withRefs(t, &cfg)
 	if err := cfg.validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +273,7 @@ func TestRolesForPaths(t *testing.T) {
 // of the provider it names, by exact value, except that GitHub teams ignore
 // case, as GitHub names do.
 func TestRolesForGroups(t *testing.T) {
-	cfg := validConfig()
+	cfg := validConfig(t)
 	cfg.Providers = []ProviderConfig{
 		{Name: "okta", Type: ProviderOIDC, Issuer: "https://example.okta.com", ClientID: "id", ClientSecret: "s", GroupsClaim: "groups"},
 		{Name: "keycloak", Type: ProviderOIDC, Issuer: "https://sso.example.com", ClientID: "id", ClientSecret: "s", GroupsClaim: "groups"},
@@ -287,6 +290,7 @@ func TestRolesForGroups(t *testing.T) {
 			{Emails: []string{"lead@example.com"}},
 		},
 	}
+	withRefs(t, &cfg)
 	if err := cfg.validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -322,40 +326,67 @@ func TestRolesForGroups(t *testing.T) {
 	}
 }
 
-func validConfig() Config {
+func validConfig(t *testing.T) Config {
+	t.Helper()
 	return Config{
-		ExternalURL:   "https://realm.example.com",
-		SessionSecret: testSecret,
-		Providers:     []ProviderConfig{{Name: "google", Type: ProviderOIDC, Issuer: "https://accounts.google.com", ClientID: "id", ClientSecret: "secret"}},
+		Secret:      authtest.SecretRef(t),
+		ExternalURL: "https://realm.example.com",
+		Providers:   []ProviderConfig{{Name: "google", Type: ProviderOIDC, Issuer: "https://accounts.google.com", ClientID: "id", ClientSecret: authtest.Ref(t, "secret")}},
 	}
 }
 
+// TestConfigValidate checks the configs New refuses, and that its errors
+// never show a secret.
 func TestConfigValidate(t *testing.T) {
-	t.Setenv("REALM_TEST_SECRET", testSecret)
+	t.Setenv("REALM_TEST_SECRET", authtest.Secret)
+	t.Setenv("REALM_TEST_ADMIN_KEY_HASH", authtest.AdminKeyHash)
+	other := authtest.NewSecret(t)
+	cs := authtest.Ref(t, "s")
+	adminOnly := func(c *Config) { *c = Config{Secret: c.Secret, AdminKeyHashes: []string{authtest.AdminKeyHash}} }
 	tests := []struct {
 		name   string
 		modify func(*Config)
 		err    string
 	}{
 		{"valid", func(c *Config) {}, ""},
-		{"secret from env", func(c *Config) { c.SessionSecret = "${REALM_TEST_SECRET}" }, ""},
-		{"short secret", func(c *Config) { c.SessionSecret = "short" }, "sessionSecret"},
-		{"missing env secret", func(c *Config) { c.SessionSecret = "${REALM_TEST_UNSET}" }, "sessionSecret"},
+		{"secret from env", func(c *Config) { c.Secret = "${REALM_TEST_SECRET}" }, ""},
+		{"secret from env, unbraced", func(c *Config) { c.Secret = "$REALM_TEST_SECRET" }, ""},
+		{"no secret", func(c *Config) { c.Secret = "" }, "auth.secret is required"},
+		{"a secret written into the config", func(c *Config) { c.Secret = authtest.Secret }, "auth.secret must be a reference"},
+		{"a secret from an unset variable", func(c *Config) { c.Secret = "${REALM_TEST_UNSET}" }, "auth.secret: ${REALM_TEST_UNSET}"},
+		{"a secret from a missing file", func(c *Config) { c.Secret = "${file:/nonexistent/realm/secret}" }, "auth.secret: ${file:/nonexistent/realm/secret}"},
+		{"a secret that is not one", func(c *Config) { c.Secret = authtest.Ref(t, "correct horse battery staple") }, "auth.secret must be realm_secret_"},
+		{"a secret cut short", func(c *Config) { c.Secret = authtest.Ref(t, authtest.Secret[:70]) }, "auth.secret must be realm_secret_"},
+		{"a secret with symbols", func(c *Config) { c.Secret = authtest.Ref(t, authtest.Secret[:72]+"+/==") }, "auth.secret must be realm_secret_"},
+		{"an admin key as the secret", func(c *Config) { c.Secret = authtest.Ref(t, authtest.AdminKey) }, "auth.secret must be realm_secret_"},
+		{"fallback secrets", func(c *Config) { c.FallbackSecrets = []string{authtest.Ref(t, other)} }, ""},
+		{"a fallback secret written into the config", func(c *Config) { c.FallbackSecrets = []string{other} }, "auth.fallbackSecrets[0] must be a reference"},
+		{"a fallback secret that is the secret", func(c *Config) { c.FallbackSecrets = []string{authtest.SecretRef(t)} }, "auth.fallbackSecrets[0] is auth.secret"},
+		{"a fallback secret that is not one", func(c *Config) {
+			c.FallbackSecrets = []string{authtest.Ref(t, other), authtest.Ref(t, "short")}
+		}, "auth.fallbackSecrets[1] must be realm_secret_"},
+		{"admin key hashes", func(c *Config) { c.AdminKeyHashes = []string{authtest.AdminKeyHash} }, ""},
+		{"an admin key hash from env", func(c *Config) { c.AdminKeyHashes = []string{"${REALM_TEST_ADMIN_KEY_HASH}"} }, ""},
+		{"an admin key hash in capitals", func(c *Config) { c.AdminKeyHashes = []string{"sha256:" + strings.ToUpper(authtest.AdminKeyHash[7:])} }, ""},
+		{"an admin key for its hash", func(c *Config) { c.AdminKeyHashes = []string{authtest.AdminKey} }, "auth.adminKeyHashes[0] must be sha256:"},
+		{"an admin key hash without its algorithm", func(c *Config) { c.AdminKeyHashes = []string{authtest.AdminKeyHash[7:]} }, "auth.adminKeyHashes[0] must be sha256:"},
+		{"an admin key hash cut short", func(c *Config) {
+			c.AdminKeyHashes = []string{authtest.AdminKeyHash, authtest.AdminKeyHash[:70]}
+		}, "auth.adminKeyHashes[1] must be sha256:"},
+		{"an admin key hash from an unset variable", func(c *Config) { c.AdminKeyHashes = []string{"${REALM_TEST_UNSET}"} }, "auth.adminKeyHashes[0]: ${REALM_TEST_UNSET}"},
+		{"admin key hashes without providers", adminOnly, ""},
+		{"neither providers nor admin key hashes", func(c *Config) { *c = Config{Secret: c.Secret} }, "auth needs at least one sign-in provider (auth.providers) or auth.adminKeyHashes"},
+		{"admin key hashes still need a secret", func(c *Config) { adminOnly(c); c.Secret = "" }, "auth.secret is required"},
 		{"relative url", func(c *Config) { c.ExternalURL = "/realm" }, "externalURL"},
 		{"bad ttl", func(c *Config) { c.SessionTTL = "-1h" }, "sessionTTL"},
-		{"no providers", func(c *Config) { c.Providers = nil }, "providers"},
-		{"admin key", func(c *Config) { c.AdminKey = testSecret }, ""},
-		{"admin key from env", func(c *Config) { c.AdminKey = "${REALM_TEST_SECRET}" }, ""},
-		{"short admin key", func(c *Config) { c.AdminKey = "short" }, "adminKey"},
-		{"missing env admin key", func(c *Config) { c.AdminKey = "${REALM_TEST_UNSET}" }, "adminKey"},
-		{"admin key without providers", func(c *Config) { *c = Config{AdminKey: testSecret} }, ""},
-		{"providers need a session secret", func(c *Config) { c.AdminKey = testSecret; c.SessionSecret = "" }, "sessionSecret"},
+		{"no client secret", func(c *Config) { c.Providers[0].ClientSecret = "" }, `auth provider "google" needs a clientId and clientSecret`},
+		{"a client secret written into the config", func(c *Config) { c.Providers[0].ClientSecret = "s3cret-literal" }, `auth.providers[0].clientSecret must be a reference`},
+		{"a client secret from an unset variable", func(c *Config) { c.Providers[0].ClientSecret = "${REALM_TEST_UNSET}" }, `auth.providers[0].clientSecret: ${REALM_TEST_UNSET}`},
 		{"duplicate provider", func(c *Config) { c.Providers = append(c.Providers, c.Providers[0]) }, "duplicate"},
 		{"unknown type", func(c *Config) { c.Providers[0].Type = "saml" }, "unknown type"},
 		{"oidc without issuer", func(c *Config) { c.Providers[0].Issuer = "" }, "issuer"},
-		{"no client secret", func(c *Config) { c.Providers[0].ClientSecret = "" }, "clientSecret"},
 		{"github", func(c *Config) {
-			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s"}
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: cs}
 		}, ""},
 		{"github orgs ttl", func(c *Config) { c.GitHubOrgsTTL = "15m" }, ""},
 		{"bad github orgs ttl", func(c *Config) { c.GitHubOrgsTTL = "0s" }, "githubOrgsTTL"},
@@ -366,10 +397,10 @@ func TestConfigValidate(t *testing.T) {
 		{"empty hosted domain", func(c *Config) { c.Providers[0].HostedDomains = []string{""} }, "hostedDomains"},
 		{"email as authoritative domain", func(c *Config) { c.Providers[0].AuthoritativeDomains = []string{"me@example.com"} }, "authoritativeDomains"},
 		{"github cannot be authoritative", func(c *Config) {
-			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s", AuthoritativeDomains: []string{"example.com"}}
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: cs, AuthoritativeDomains: []string{"example.com"}}
 		}, "apply only"},
 		{"github has no hosted domain", func(c *Config) {
-			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s", HostedDomains: []string{"example.com"}}
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: cs, HostedDomains: []string{"example.com"}}
 		}, "apply only"},
 		{"grants with paths", func(c *Config) {
 			c.Access.Editors = Grants{{Domains: []string{"example.com"}, Paths: []string{"/prod/tenants/", "staging"}}}
@@ -385,7 +416,7 @@ func TestConfigValidate(t *testing.T) {
 		{"reserved path in disguise", func(c *Config) { c.Access.Viewers = Grants{{Paths: []string{"//./_REALM"}}} }, "reserved"},
 		{"errors name the grant", func(c *Config) { c.Access.Editors = Grants{{}, {Paths: []string{}}} }, "auth.access.editors[1]"},
 		{"access is checked without providers", func(c *Config) {
-			*c = Config{AdminKey: testSecret, Access: AccessConfig{Admins: Grants{{Paths: []string{"/x/"}}}}}
+			*c = Config{Secret: c.Secret, AdminKeyHashes: []string{authtest.AdminKeyHash}, Access: AccessConfig{Admins: Grants{{Paths: []string{"/x/"}}}}}
 		}, "cannot have paths"},
 		{"groups ttl", func(c *Config) { c.GroupsTTL = "30m" }, ""},
 		{"bad groups ttl", func(c *Config) { c.GroupsTTL = "soon" }, "groupsTTL"},
@@ -393,11 +424,11 @@ func TestConfigValidate(t *testing.T) {
 		{"groups claim", func(c *Config) { c.Providers[0].GroupsClaim = "groups" }, ""},
 		{"URL-shaped groups claim", func(c *Config) { c.Providers[0].GroupsClaim = "https://realm.example.com/groups" }, ""},
 		{"github has no groups claim", func(c *Config) {
-			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s", GroupsClaim: "groups"}
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: cs, GroupsClaim: "groups"}
 		}, "groupsClaim applies only"},
 		{"group grants", func(c *Config) {
 			c.Providers[0].GroupsClaim = "groups"
-			c.Providers = append(c.Providers, ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s"})
+			c.Providers = append(c.Providers, ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: cs})
 			c.Access.Admins = Grants{{Groups: []string{"google:realm-admins"}}}
 			c.Access.Editors = Grants{{Groups: []string{"google:/eng/release", "gh:Example-Org/release"}, Paths: []string{"/prod/"}}}
 		}, ""},
@@ -417,19 +448,19 @@ func TestConfigValidate(t *testing.T) {
 			c.Access.Editors = Grants{{Groups: []string{"google:release"}}}
 		}, `provider "google" has no groupsClaim`},
 		{"a GitHub group that is not a team", func(c *Config) {
-			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s"}
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: cs}
 			c.Access.Editors = Grants{{Groups: []string{"gh:example-org"}}}
 		}, "<org>/<team-slug>"},
 		{"a GitHub team with too many parts", func(c *Config) {
-			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s"}
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: cs}
 			c.Access.Editors = Grants{{Groups: []string{"gh:example-org/eng/release"}}}
 		}, "<org>/<team-slug>"},
 		{"GitHub teams need read:org", func(c *Config) {
-			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s", Scopes: []string{"read:user", "user:email"}}
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: cs, Scopes: []string{"read:user", "user:email"}}
 			c.Access.Editors = Grants{{Groups: []string{"gh:example-org/release"}}}
 		}, "needs the read:org scope"},
 		{"GitHub teams with read:org among other scopes", func(c *Config) {
-			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "s", Scopes: []string{"read:user", "user:email", "read:org"}}
+			c.Providers[0] = ProviderConfig{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: cs, Scopes: []string{"read:user", "user:email", "read:org"}}
 			c.Access.Editors = Grants{{Groups: []string{"gh:example-org/release"}}}
 		}, ""},
 		{"a provider whose name has a colon", func(c *Config) {
@@ -438,19 +469,26 @@ func TestConfigValidate(t *testing.T) {
 			c.Access.Editors = Grants{{Groups: []string{"corp:sso:eng"}}}
 		}, `whose name has a ":"`},
 		{"groups are checked without providers", func(c *Config) {
-			*c = Config{AdminKey: testSecret, Access: AccessConfig{Admins: Grants{{Groups: []string{"okta:realm-admins"}}}}}
+			*c = Config{Secret: c.Secret, AdminKeyHashes: []string{authtest.AdminKeyHash}, Access: AccessConfig{Admins: Grants{{Groups: []string{"okta:realm-admins"}}}}}
 		}, "names no provider"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := validConfig()
+			c := validConfig(t)
 			tt.modify(&c)
-			err := c.validate()
+			_, err := New(context.Background(), c, newStorage(t))
 			if tt.err == "" && err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
 				t.Fatalf("error = %v, want one mentioning %q", err, tt.err)
+			}
+			if err != nil {
+				for _, secret := range []string{authtest.Secret, other, "s3cret-literal", "correct horse"} {
+					if strings.Contains(err.Error(), secret) {
+						t.Errorf("error %q shows a secret", err)
+					}
+				}
 			}
 		})
 	}
@@ -476,9 +514,14 @@ func TestGrantsJSON(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// the server reads its config strictly, as utils.ReadInterfaceWith does
+			// the server reads its config strictly, as utils.ReadInterfaceWith does;
+			// the reference is a path, with backslashes on Windows
+			secret, err := json.Marshal(authtest.SecretRef(t))
+			if err != nil {
+				t.Fatal(err)
+			}
 			var cfg Config
-			err := utils.ReadInterfaceWith(strings.NewReader(`{"adminKey": "`+testSecret+`", "access": `+tt.access+`}`), &cfg)
+			err = utils.ReadInterfaceWith(strings.NewReader(`{"secret": `+string(secret)+`, "adminKeyHashes": ["`+authtest.AdminKeyHash+`"], "access": `+tt.access+`}`), &cfg)
 			if tt.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.err) {
 					t.Fatalf("error = %v, want one mentioning %q", err, tt.err)
@@ -499,7 +542,7 @@ func TestGrantsJSON(t *testing.T) {
 }
 
 func TestSealer(t *testing.T) {
-	s, err := newSealer(testSecret)
+	s, err := newSealer([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,16 +562,22 @@ func TestSealer(t *testing.T) {
 	if err := s.open("a", string(tampered), &got); err == nil {
 		t.Error("a tampered value opened")
 	}
-	other, _ := newSealer(strings.Repeat("z", 32))
+	other, _ := newSealer([]byte(strings.Repeat("z", 32)))
 	if err := other.open("a", sealed, &got); err == nil {
 		t.Error("a value opened with a different secret")
 	}
 }
 
+// keysOn returns the key store of a server over strg.
+func keysOn(t *testing.T, strg storage.Storage) *KeyStore {
+	t.Helper()
+	return startServer(t, strg, Config{}).Keys()
+}
+
 func TestKeyStore(t *testing.T) {
 	ctx := context.Background()
 	strg := newStorage(t)
-	keys := NewKeyStore(strg)
+	keys := keysOn(t, strg)
 
 	if _, _, err := keys.Create(ctx, NewKeyRequest{Name: "", Access: AccessRead}, "t"); err == nil {
 		t.Error("created a key without a name")
@@ -544,18 +593,24 @@ func TestKeyStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(token, TokenPrefix) || key.Hash != "" || key.Path != "/prod/" || key.CreatedBy != "owner@example.com" {
+	if !regexp.MustCompile(`^realm_key_[0-9a-f]{16}_[0-9a-f]{64}$`).MatchString(token) || !strings.Contains(token, "_"+key.ID+"_") ||
+		key.Hash != "" || key.Path != "/prod/" || key.CreatedBy != "owner@example.com" {
 		t.Fatalf("unexpected key %+v / token %q", key, token)
 	}
 
 	// another server process sees the key immediately
-	other := NewKeyStore(strg)
+	other := keysOn(t, strg)
 	got, err := other.Verify(ctx, token)
 	if err != nil || got.ID != key.ID || got.Principal().Path != "/prod/" {
 		t.Fatalf("Verify = %+v, %v", got, err)
 	}
 
-	for _, bad := range []string{"", "realm_", "realm_" + key.ID, "realm_" + key.ID + "_wrong", "other_" + key.ID + "_x", "realm_nope_x"} {
+	secret := token[strings.LastIndex(token, "_")+1:]
+	for _, bad := range []string{
+		"", "realm_key_", "realm_key_" + key.ID, "realm_key_" + key.ID + "_wrong", "other_" + key.ID + "_" + secret, "realm_key_nope_x",
+		"realm_" + key.ID + "_" + secret, // the format before realm_key_
+		token[:len(token)-1], token + "0", strings.ToUpper(token), "realm_key_" + strings.ToUpper(key.ID) + "_" + secret,
+	} {
 		if _, err := keys.Verify(ctx, bad); !errors.Is(err, ErrInvalidKey) {
 			t.Errorf("Verify(%q) = %v, want ErrInvalidKey", bad, err)
 		}
@@ -591,7 +646,7 @@ func TestKeyStore(t *testing.T) {
 // public, cannot have it.
 func TestKeyCatalogCapability(t *testing.T) {
 	ctx := context.Background()
-	keys := NewKeyStore(newStorage(t))
+	keys := keysOn(t, newStorage(t))
 
 	if _, _, err := keys.Create(ctx, NewKeyRequest{Name: "browser", Access: AccessEvaluate, Path: "/", Catalog: true}, "t"); !errors.Is(err, ErrInvalidKeyRequest) {
 		t.Errorf("created an evaluate key with the catalog capability: %v", err)
@@ -604,7 +659,7 @@ func TestKeyCatalogCapability(t *testing.T) {
 		if !key.Catalog {
 			t.Errorf("%s key = %+v, want the catalog capability", access, key)
 		}
-		got, err := NewKeyStore(keys.log.strg).Verify(ctx, token)
+		got, err := keysOn(t, keys.log.strg).Verify(ctx, token)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -617,7 +672,7 @@ func TestKeyCatalogCapability(t *testing.T) {
 func TestDelegateKeys(t *testing.T) {
 	ctx := context.Background()
 	strg := newStorage(t)
-	keys := NewKeyStore(strg)
+	keys := keysOn(t, strg)
 
 	tests := []struct {
 		name     string
@@ -646,7 +701,7 @@ func TestDelegateKeys(t *testing.T) {
 				t.Errorf("created key's Delegate = %v, want %v", key.Delegate, tt.delegate)
 			}
 			// another server process verifies the key with its capability
-			got, err := NewKeyStore(strg).Verify(ctx, token)
+			got, err := keysOn(t, strg).Verify(ctx, token)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -682,7 +737,7 @@ func TestCanNameUser(t *testing.T) {
 		{"a write key without the capability", &Principal{Kind: KindKey, ID: "k2", Access: AccessWrite, Path: "/prod/"}, false},
 		// only write keys may be delegate keys, whatever was stored
 		{"a read key marked delegate", &Principal{Kind: KindKey, ID: "k3", Access: AccessRead, Path: "/", Delegate: true}, false},
-		{"the admin key", &adminKeyPrincipal, false},
+		{"the admin key", adminKeyPrincipal(authtest.AdminKeyID), false},
 		{"a signed-in admin", &Principal{Kind: KindUser, ID: "admin@example.com", Role: RoleAdmin}, false},
 		{"no caller", nil, false},
 	}
@@ -746,8 +801,9 @@ func realmServerOn(t *testing.T, strg storage.Storage, configure func(*Config)) 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(srv.Close)
 
-	cfg := Config{ExternalURL: srv.URL, SessionSecret: testSecret}
+	cfg := Config{ExternalURL: srv.URL}
 	configure(&cfg)
+	withRefs(t, &cfg)
 	a, err := New(context.Background(), cfg, strg)
 	if err != nil {
 		t.Fatal(err)
@@ -971,11 +1027,20 @@ func TestSafeReturnTo(t *testing.T) {
 }
 
 func TestBearerTokens(t *testing.T) {
-	const adminKey = "admin-0123456789abcdef0123456789abcdef"
+	adminKey := authtest.AdminKey
+	rotated, rotatedHash, err := NewAdminKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	a, _ := realmServer(t, func(c *Config) {
 		c.Providers = []ProviderConfig{{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "secret"}}
-		c.AdminKey = adminKey
+		c.AdminKeyHashes = []string{authtest.AdminKeyHash, rotatedHash}
 	})
+	// the fingerprint the log's config entry records
+	rotatedID := logOf(t, a).Entries[0].Config.AdminKeys[1]
+	if rotatedID == authtest.AdminKeyID {
+		t.Fatalf("two admin keys have the fingerprint %q", rotatedID)
+	}
 	key, token, err := a.Keys().Create(context.Background(), NewKeyRequest{Name: "ci", Access: AccessWrite, Path: "/prod/"}, "t")
 	if err != nil {
 		t.Fatal(err)
@@ -995,11 +1060,18 @@ func TestBearerTokens(t *testing.T) {
 		{"bearer " + token, nil, "key:ci (" + key.ID + ")"},
 		{"BEARER " + token, nil, "key:ci (" + key.ID + ")"},
 		{"Bearer " + impostorToken, nil, "key:admin (" + impostor.ID + ")"},
-		{"Bearer " + adminKey, nil, "key:admin"},
-		{"bearer " + adminKey, nil, "key:admin"},
+		{"Bearer " + adminKey, nil, "key:admin (" + authtest.AdminKeyID + ")"},
+		{"bearer " + adminKey, nil, "key:admin (" + authtest.AdminKeyID + ")"},
+		// each admin key listed is named by its own fingerprint
+		{"Bearer " + rotated, nil, "key:admin (" + rotatedID + ")"},
 		{"Bearer", ErrInvalidKey, ""},
 		{"Bearer ", ErrInvalidKey, ""},
 		{"Bearer " + adminKey + "x", ErrInvalidKey, ""},
+		{"Bearer " + adminKey[:len(adminKey)-1] + "C", ErrInvalidKey, ""},
+		{"Bearer " + strings.TrimPrefix(adminKey, AdminKeyPrefix), ErrInvalidKey, ""},
+		// a key in the old format, which only had to be long
+		{"Bearer admin-0123456789abcdef0123456789abcdef", ErrInvalidKey, ""},
+		{"Bearer " + authtest.Secret, ErrInvalidKey, ""},
 		{"Bearer realm_bogus_token", ErrInvalidKey, ""},
 		{"Basic " + token, ErrInvalidKey, ""},
 		{"", nil, ""},
@@ -1417,7 +1489,9 @@ func TestSessionsFollowProviderConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			a, err := New(context.Background(), Config{ExternalURL: srv.URL, SessionSecret: testSecret, Access: access, Providers: tt.providers}, newStorage(t))
+			cfg := Config{ExternalURL: srv.URL, Access: access, Providers: tt.providers}
+			withRefs(t, &cfg)
+			a, err := New(context.Background(), cfg, newStorage(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1645,8 +1719,8 @@ func TestSessionsBeforeGroups(t *testing.T) {
 // providers: the admin key administers, stored keys work, and session
 // cookies are ignored rather than opened.
 func TestAdminKeyOnly(t *testing.T) {
-	const adminKey = "admin-0123456789abcdef0123456789abcdef"
-	a, err := New(context.Background(), Config{AdminKey: adminKey}, newStorage(t))
+	adminKey := authtest.AdminKey
+	a, err := New(context.Background(), Config{Secret: authtest.SecretRef(t), AdminKeyHashes: []string{authtest.AdminKeyHash}}, newStorage(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1693,12 +1767,13 @@ func TestAdminKeyOnly(t *testing.T) {
 // them, and that an unprefixed cookie is ignored.
 func TestHostPrefixedCookies(t *testing.T) {
 	issuer := authtest.NewIssuer(t, "owner@example.com")
-	a, err := New(context.Background(), Config{
-		ExternalURL:   "https://realm.example",
-		SessionSecret: testSecret,
-		Access:        AccessConfig{Admins: Grants{{Emails: []string{"owner@example.com"}}}},
-		Providers:     []ProviderConfig{{Name: "test", Type: ProviderOIDC, Issuer: issuer.URL, ClientID: authtest.ClientID, ClientSecret: authtest.ClientSecret}},
-	}, newStorage(t))
+	cfg := Config{
+		ExternalURL: "https://realm.example",
+		Access:      AccessConfig{Admins: Grants{{Emails: []string{"owner@example.com"}}}},
+		Providers:   []ProviderConfig{{Name: "test", Type: ProviderOIDC, Issuer: issuer.URL, ClientID: authtest.ClientID, ClientSecret: authtest.ClientSecret}},
+	}
+	withRefs(t, &cfg)
+	a, err := New(context.Background(), cfg, newStorage(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1729,6 +1804,106 @@ func TestHostPrefixedCookies(t *testing.T) {
 		p, err := a.Authenticate(r)
 		if err != nil || (p != nil) != tt.signedIn {
 			t.Errorf("cookie %s: principal = %+v, %v; want signed in: %v", tt.cookie, p, err, tt.signedIn)
+		}
+	}
+}
+
+// withRefs gives cfg, as a test writes it, what realm needs of a config:
+// a reference to authtest.Secret unless it names a secret, and its
+// providers' client secrets as references.
+func withRefs(t *testing.T, cfg *Config) {
+	t.Helper()
+	if cfg.Secret == "" {
+		cfg.Secret = authtest.SecretRef(t)
+	}
+	for i := range cfg.Providers {
+		if cs := &cfg.Providers[i].ClientSecret; *cs != "" && !strings.HasPrefix(*cs, "$") {
+			*cs = authtest.Ref(t, *cs)
+		}
+	}
+}
+
+// TestLeakedSecret: realm refuses its server secret, or a fallback secret,
+// presented as a bearer token, and logs that it has leaked.
+func TestLeakedSecret(t *testing.T) {
+	fallback := authtest.NewSecret(t)
+	a := startServer(t, newStorage(t), secrets(t, authtest.Secret, fallback))
+	tests := []struct {
+		name, token, logged string
+	}{
+		{"the secret", authtest.Secret, `"setting":"auth.secret"`},
+		{"a fallback secret", fallback, `"setting":"auth.fallbackSecrets[0]"`},
+		{"another secret", authtest.NewSecret(t), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			r := httptest.NewRequest(http.MethodGet, "/v1/chambers/", nil)
+			r = r.WithContext(logging.New(&logs).WithContext(r.Context()))
+			r.Header.Set("Authorization", "Bearer "+tt.token)
+			if p, err := a.Authenticate(r); p != nil || !errors.Is(err, ErrInvalidKey) {
+				t.Errorf("Authenticate = %+v, %v; want ErrInvalidKey", p, err)
+			}
+			got := logs.String()
+			if tt.logged == "" {
+				if got != "" {
+					t.Errorf("logged %s, want nothing", got)
+				}
+				return
+			}
+			if !strings.Contains(got, `"level":"error"`) || !strings.Contains(got, tt.logged) || !strings.Contains(got, "leaked") {
+				t.Errorf("logged %q, want an error naming %s, saying it leaked", got, tt.logged)
+			}
+			if strings.Contains(got, tt.token) {
+				t.Errorf("the log shows the secret: %s", got)
+			}
+		})
+	}
+}
+
+// TestCookiesAcrossSecrets: a server opens the cookies of a server with the
+// same secret, and never those of its fallback secrets, so a rotation, or a
+// leak, ends every session made with the old secret.
+func TestCookiesAcrossSecrets(t *testing.T) {
+	issuer := authtest.NewIssuer(t, "owner@example.com")
+	oldSecret, newSecret := authtest.NewSecret(t), authtest.NewSecret(t)
+	strg := newStorage(t)
+	server := func(secret string, fallbacks ...string) *httptest.Server {
+		s := secrets(t, secret, fallbacks...)
+		_, srv := realmServerOn(t, strg, func(c *Config) {
+			c.Secret, c.FallbackSecrets = s.Secret, s.FallbackSecrets
+			c.Access = AccessConfig{Admins: Grants{{Emails: []string{"owner@example.com"}}}}
+			c.Providers = []ProviderConfig{testOIDCProvider(c, "test", issuer)}
+		})
+		return srv
+	}
+	signedIn := server(oldSecret)
+	browser := authtest.Browser(t)
+	if status, _ := get(t, browser, signedIn.URL+"/v1/auth/login/test"); status != http.StatusOK {
+		t.Fatalf("sign-in = %d", status)
+	}
+	u, _ := url.Parse(signedIn.URL)
+	cookies := browser.Jar.Cookies(u)
+	for _, tt := range []struct {
+		name   string
+		srv    *httptest.Server
+		status int
+	}{
+		{"a replica with the same secret", server(oldSecret), http.StatusOK},
+		{"a server with the old secret as a fallback", server(newSecret, oldSecret), http.StatusUnauthorized},
+		{"a server with another secret", server(newSecret), http.StatusUnauthorized},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, tt.srv.URL+"/whoami", nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != tt.status {
+			t.Errorf("%s: whoami = %d, want %d", tt.name, res.StatusCode, tt.status)
 		}
 	}
 }

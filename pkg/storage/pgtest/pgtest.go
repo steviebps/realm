@@ -14,6 +14,8 @@ import (
 
 // EnvURL names the environment variable holding the test database's
 // connection string. Tests that need PostgreSQL are skipped when it is unset.
+// Its password, if any, belongs in PGPASSWORD: realm refuses a url that holds
+// one, as a config written by hand would.
 const EnvURL = "REALM_POSTGRES_TEST_URL"
 
 // URL returns a connection string for a fresh, empty schema in the database

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -64,24 +65,80 @@ func OpenFile(fileName string) (io.ReadCloser, error) {
 	return file, nil
 }
 
-// ExpandEnvRef returns the value of the environment variable that s names as
-// ${NAME} (or $NAME), or s itself when it is not such a reference. Only a
-// reference that is the whole of s expands, so a literal secret containing
-// "$" is used as written. An unset variable expands to "".
-func ExpandEnvRef(s string) string {
+// ErrEmptyRef is wrapped by ResolveRef's error for a reference that names an
+// unset or empty environment variable.
+var ErrEmptyRef = errors.New("names nothing: the variable is unset or empty")
+
+// filePrefix begins a file reference, ${file:/path}.
+const filePrefix = "file:"
+
+// ResolveRef returns the value that s refers to, and whether s is a
+// reference: ${NAME} or $NAME names the environment variable NAME, and
+// ${file:/path} the contents of the file at that absolute path, without
+// surrounding whitespace. Only a reference that is the whole of s resolves,
+// so a literal value containing "$" is returned as written, with isRef
+// false.
+//
+// Its errors name the reference, never a value. A reference to an unset or
+// empty variable, or to an empty file, returns an error wrapping
+// ErrEmptyRef.
+func ResolveRef(s string) (value string, isRef bool, err error) {
 	name, ok := strings.CutPrefix(s, "$")
 	if !ok {
-		return s
+		return s, false, nil
 	}
 	if inner, braced := strings.CutPrefix(name, "{"); braced {
 		if name, ok = strings.CutSuffix(inner, "}"); !ok {
-			return s
+			return s, false, nil
+		}
+		if p, isFile := strings.CutPrefix(name, filePrefix); isFile {
+			return readRef(s, p)
 		}
 	}
 	if !isEnvName(name) {
-		return s
+		return s, false, nil
 	}
-	return os.Getenv(name)
+	if value = os.Getenv(name); value == "" {
+		return "", true, fmt.Errorf("%s %w", s, ErrEmptyRef)
+	}
+	return value, true, nil
+}
+
+// readRef returns the contents, without surrounding whitespace, of the file
+// at p, which the reference ref names.
+func readRef(ref, p string) (string, bool, error) {
+	if !path.IsAbs(p) && !filepath.IsAbs(p) {
+		return "", true, fmt.Errorf("%s: a file reference needs an absolute path", ref)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		var pe *os.PathError
+		if errors.As(err, &pe) {
+			// the path is in ref already
+			err = pe.Err
+		}
+		return "", true, fmt.Errorf("%s: could not read the file: %w", ref, err)
+	}
+	value := strings.TrimSpace(string(b))
+	if value == "" {
+		return "", true, fmt.Errorf("%s: the file is empty", ref)
+	}
+	return value, true, nil
+}
+
+// ResolveSecretRef returns the secret that ref, the value of the setting
+// name, refers to (ResolveRef). A secret must be a reference, so that none
+// is written into a config. Its errors name the setting and the reference,
+// never a secret.
+func ResolveSecretRef(name, ref string) (string, error) {
+	v, isRef, err := ResolveRef(ref)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("%s: %w", name, err)
+	case !isRef:
+		return "", fmt.Errorf("%s must be a reference, such as ${NAME} or ${file:/path}, never the secret itself", name)
+	}
+	return v, nil
 }
 
 // isEnvName reports whether s is a portable environment variable name.
