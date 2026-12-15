@@ -194,8 +194,9 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   entry's `error`, or a layer's) is told only to callers who may read that
   chamber (`mayKnowWhy`); others get the bare status, "a chamber it inherits
   from cannot be parsed", or, of a layer, "the chamber cannot be parsed".
-  Ordinary requests read storage directly; streams share reads
-  (`sharedViews`).
+  Ordinary requests read storage directly; streams, and evaluations with an
+  evaluate key (which cannot write, so has no write of its own to see),
+  share reads (`sharedViews`).
 - **Writes** — every PUT, PATCH, and DELETE goes through one module,
   `chamberWriter.Write` (`http/write.go`), which takes the path, operation,
   body, preconditions, and actor as values; the handler only turns a request
