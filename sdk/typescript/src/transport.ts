@@ -30,12 +30,12 @@ export interface ClientOptions {
   /**
    * Called when a refresh fails, the first load included (start rejects
    * with it too); the last known values stay in use. A failure that repeats
-   * the stream's or its fallback polling's previous one is not reported
-   * again, whichever hit it, until the main refresh (the stream, or polling
-   * when streaming is off) works again. Defaults to console.warn, which also
-   * notes that recovery with console.info. A ServerClient also reports here,
-   * once each, the flags it cannot serve because they use a flag type or
-   * targeting operator this version of the SDK does not know.
+   * the latest one of the stream or of the polling is not reported again;
+   * each is forgotten once that refresh works again, and both once the
+   * stream delivers. Defaults to console.warn, which also notes with
+   * console.info when neither is failing any more. A ServerClient also
+   * reports here, once each, the flags it cannot serve because they use a
+   * flag type or targeting operator this version of the SDK does not know.
    */
   onError?: (error: Error) => void;
   /** The fetch implementation; defaults to the global fetch. */
@@ -183,12 +183,11 @@ type Loop = 'requests' | 'stream';
 interface Monitor {
   // A refresh by loop failed.
   failed(error: Error, loop: Loop): void;
-  // The main refresh (the stream, or polling when it is the only one)
-  // brought the data up to date: refreshing works again.
-  succeeded(): void;
-  // Something other than the main refresh brought the data up to date: the
-  // data is current, but failures stay reported.
-  refreshed(): void;
+  // A refresh by loop brought the data up to date.
+  refreshed(loop: Loop): void;
+  // The stream delivered, which ends the fallback polling: neither loop is
+  // failing.
+  delivered(): void;
 }
 
 /** Talks to one chamber of a realm server, or to the subtree below it. */
@@ -247,21 +246,31 @@ export class Transport {
   }
 
   // monitor returns a follow's monitor, which records in state how its
-  // refreshes went; the stream and its fallback polling share it. It reports
-  // a failure to onError unless it repeats the previous failure of either
-  // loop (the same status and message), so that a refused key or an outage
-  // is reported once rather than on every retry, by every loop, and two
-  // loops that fail in different ways (a sign-in page in front of the
-  // server is neither JSON nor an event stream) do not take turns reporting
-  // theirs; once the main refresh works again, that is noted, and failures
-  // are reported again after it.
+  // refreshes went; the stream and the polling share it. It reports a
+  // failure to onError unless it repeats the latest failure of either loop
+  // (the same status and message), so that a refused key or an outage is
+  // reported once rather than on every retry, by every loop, and two loops
+  // that fail in different ways (a sign-in page in front of the server is
+  // neither JSON nor an event stream) do not take turns reporting theirs. A
+  // loop's failure is forgotten once that loop refreshes, as the Go SDK
+  // forgets a load's, and once neither loop is failing, the recovery is
+  // noted.
   #monitor(state: FollowState): Monitor {
-    // Each loop's latest failure, until the main refresh works again.
+    // Each loop's latest failure, until it refreshes.
     const last: Record<Loop, string | undefined> = { requests: undefined, stream: undefined };
-    const current = () => {
+    const failing = () => last.requests !== undefined || last.stream !== undefined;
+    const current = (...loops: Loop[]) => {
       state.loaded = true;
       state.refreshed = Date.now();
       state.failure = undefined;
+      const wasFailing = failing();
+      for (const loop of loops) last[loop] = undefined;
+      if (!wasFailing || failing()) return;
+      try {
+        this.#onRecover();
+      } catch {
+        // console.info, replaced by something that throws: not worth stopping for
+      }
     };
     return {
       failed: (error, loop) => {
@@ -271,17 +280,8 @@ export class Transport {
         last[loop] = key;
         if (!repeated) this.report(error);
       },
-      refreshed: current,
-      succeeded: () => {
-        current();
-        if (last.requests === undefined && last.stream === undefined) return;
-        last.requests = last.stream = undefined;
-        try {
-          this.#onRecover();
-        } catch {
-          // console.info, replaced by something that throws: not worth stopping for
-        }
-      },
+      refreshed: (loop) => current(loop),
+      delivered: () => current('requests', 'stream'),
     };
   }
 
@@ -464,7 +464,7 @@ export class Transport {
         if (!isEventStream(res)) {
           streams = !this.#answered(answer, res, feed, signal);
           if (streams) throw new RealmError('the server did not return an event stream', res.status);
-          monitor.refreshed();
+          monitor.refreshed('stream');
         } else {
           feed.open?.();
           await readEvents(
@@ -483,7 +483,7 @@ export class Transport {
                 );
                 return;
               }
-              monitor.succeeded();
+              monitor.delivered();
               if (applied) return;
               applied = true;
               failures = 0;
@@ -536,11 +536,10 @@ export class Transport {
   // retries sooner, with backoff. As a failing stream's fallback it is not
   // the main refresh: the stream retries on its own, so once the feed has
   // data, polling keeps to the interval, holding off as long as a failure
-  // asks (holdOff), and its successes keep the data current without counting
-  // as the stream's recovery. Its first poll comes at once when the feed has
-  // no data, and otherwise once the data is a minute (or the interval, if
-  // shorter) old, rather than a whole interval after the stream went down. All
-  // as in the Go SDK.
+  // asks (holdOff). Its first poll comes at once when the feed has no data,
+  // and otherwise once the data is a minute (or the interval, if shorter)
+  // old, rather than a whole interval after the stream went down. All as in
+  // the Go SDK.
   async #poll(
     load: (signal: AbortSignal) => Promise<void>,
     interval: number,
@@ -575,8 +574,7 @@ export class Transport {
       wait = undefined;
       retrying = false;
       backoff.reset();
-      if (main) monitor.succeeded();
-      else monitor.refreshed();
+      monitor.refreshed('requests');
     }
   }
 }
