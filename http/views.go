@@ -42,17 +42,25 @@ func (b builtView) event(p *auth.Principal) ([]byte, [sha256.Size]byte) {
 // change are kept for streams that have yet to ask for them.
 var sharedViewsTTL = 30 * time.Second
 
+// maxSharedReads bounds what one generation of shared reads holds of each
+// kind (chambers read, views, encoded chambers, scans). Past it, a read is
+// made for its caller alone, so the reads anyone may ask for cannot grow the
+// server's memory without bound; a server's streams and evaluations seldom
+// need as many paths between two changes.
+var maxSharedReads = 50_000
+
 // sharedViews builds views for subtree streams. A write high in the tree
 // wakes every subtree stream below it at once, and can change thousands of
 // views; rather than each stream reading the chambers and merging the views
 // itself, the streams on a replica share the reads, so each stored chamber is
 // read at most once per change, and the views built from them.
 //
-// Chamber and evaluation streams share them too (see chamberReader).
+// Chamber and evaluation streams share them too, and so do evaluations with
+// an evaluate key (see chamberReader).
 //
 // A stream shares only what was read after the latest change the broker
 // announced before it asked, so a stream woken by a change never receives a
-// view read before that change. Ordinary requests read storage directly: a
+// view read before that change. Other requests read storage directly: a
 // change made through another replica of a Watchable backend is announced
 // only after it is read back from the change feed, so a shared read could
 // miss a client's own write.
@@ -123,6 +131,12 @@ func shared[T any](ctx context.Context, s *sharedViews, pick func(*viewGeneratio
 	m := pick(g)
 	c, ok := m[key]
 	if !ok {
+		if len(m) >= maxSharedReads {
+			// read without keeping it: anyone holding a published evaluate
+			// key may ask for any number of paths
+			s.mu.Unlock()
+			return load(ctx, g)
+		}
 		c = &sharedCall[T]{done: make(chan struct{})}
 		m[key] = c
 		go func() {
@@ -156,7 +170,7 @@ func (s *sharedViews) layer(ctx context.Context, p string) (storage.Layer, error
 	return shared(ctx, s, func(g *viewGeneration) map[string]*sharedCall[storage.Layer] { return g.layers }, p, func(ctx context.Context, _ *viewGeneration) (storage.Layer, error) {
 		l, err := s.chambers.Layer(ctx, p)
 		if err != nil {
-			logging.Ctx(ctx).WarnCtx(ctx).Str("path", p).Str("error", err.Error()).Msg("subtree streams could not read the chamber; they will retry")
+			logging.Ctx(ctx).WarnCtx(ctx).Str("path", p).Str("error", err.Error()).Msg("a shared read of the chamber failed; its streams will retry")
 		}
 		return l, err
 	})

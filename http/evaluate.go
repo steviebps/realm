@@ -101,7 +101,11 @@ func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 			return
 		}
 
-		ev, err := reader.Evaluate(ctx, path, ec, false)
+		// Browsers evaluate with evaluate keys on every page and poll with
+		// them, so their evaluations share the reads streams share; such a
+		// key cannot write, so its caller has no write of its own to see
+		// (see chamberReader).
+		ev, err := reader.Evaluate(ctx, path, ec, p.IsEvaluateKey())
 		if err != nil {
 			fail(err)
 			return

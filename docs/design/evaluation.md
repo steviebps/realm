@@ -28,6 +28,16 @@ context with the same code the Go SDK uses (`Chamber.Evaluate`). The response ho
 `key` and `attributes` are both optional. The body is limited to 64 KiB. A
 chamber that does not exist returns `404`.
 
+Browsers evaluate on every page and poll, so an evaluation with an evaluate
+key is served from the reads the server's streams share, read once per
+change rather than once per request. Such a key cannot write, so its caller
+has no write of its own to wait for: a write reaches these evaluations when
+it reaches streams, as soon as it is made on a backend without a change
+feed, and once the change feed brings it on `postgres` and `etcd`. Even
+while a feed stalls (which `/readyz` reports), a shared read is never more
+than 30 seconds old. Other credentials read storage for every evaluation,
+and see their own writes at once.
+
 Each flag of a response counts in the OpenTelemetry counter
 `realm.flag.evaluations`, by flag, path, and the rule that served it (see
 [Rule ids and exposure](targeting.md#rule-ids-and-exposure)). The rule is
