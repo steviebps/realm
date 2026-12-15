@@ -320,7 +320,7 @@ shutdown, once the server stops accepting connections, each stream ends at a
 random moment within 15 seconds (`HandlerConfig.StreamDrain`), so clients
 reconnect to other replicas a few at a time; requests in flight finish, and
 then the connections still open, whose clients stopped reading (a stream
-blocked in a write, say), are closed (`drainOnShutdown`, `cmd/server.go`).
+blocked in a write, say), are closed (`shutdown`, `cmd/server.go`).
 The requests' base context (`http.Server.BaseContext`) is cancelled only
 once `Shutdown` returns. The Go SDK (`pkg/refresh.go`), and the TypeScript SDK alike (`src/transport.ts`, with the same constants), reopens a stream that receives nothing (not even
 a heartbeat) for 75 seconds and retries with jittered backoff, honoring

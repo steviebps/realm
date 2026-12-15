@@ -172,7 +172,7 @@ func TestShutdownLetsRequestsFinish(t *testing.T) {
 		BaseContext: func(net.Listener) context.Context { return baseCtx },
 	}
 	drainStreams := make(chan struct{})
-	drainOnShutdown(server, drainStreams, time.Minute)
+	drainOnShutdown(server, drainStreams)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -210,7 +210,7 @@ func TestShutdownLetsRequestsFinish(t *testing.T) {
 
 // TestShutdownClosesStalledConnections checks that a response blocked in a
 // write to a client that stopped reading (as a watch stream can be) does not
-// hold up shutdown: once the drain is over, its connection is closed.
+// hold up shutdown: once the wait is over, its connection is closed.
 func TestShutdownClosesStalledConnections(t *testing.T) {
 	writing := make(chan struct{})
 	wrote := make(chan error, 1)
@@ -234,9 +234,6 @@ func TestShutdownClosesStalledConnections(t *testing.T) {
 			}
 		}),
 	}
-	drainStreams := make(chan struct{})
-	drainOnShutdown(server, drainStreams, 10*time.Millisecond)
-
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -254,12 +251,9 @@ func TestShutdownClosesStalledConnections(t *testing.T) {
 	}
 
 	<-writing
-	// the timeout only ends the test should Shutdown wait for the client
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := server.Shutdown(ctx); err != nil {
-		t.Errorf("Shutdown = %v, want the stalled connection closed", err)
-		server.Close()
+	if err := shutdown(context.Background(), server, 10*time.Millisecond); err != nil {
+		t.Errorf("shutdown = %v, want the stalled connection closed", err)
+		server.Close() // so the stalled handler returns
 	}
 	if err := <-wrote; err == nil {
 		t.Error("the stalled response's write succeeded")

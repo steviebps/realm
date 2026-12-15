@@ -155,8 +155,8 @@ type eventStream struct {
 // each at a random moment within Period after Start closes (at once when
 // Period is zero), so their clients reconnect to other replicas a few at a
 // time rather than all at once. A stream blocked in a write to a client that
-// stopped reading ends only when that write times out (realm server closes
-// such connections once the drain is over). A nil Start never closes.
+// stopped reading misses its moment: realm server closes such connections
+// once the drain is over. A nil Start never closes.
 type StreamDrain struct {
 	Start  <-chan struct{}
 	Period time.Duration

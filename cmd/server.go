@@ -141,7 +141,7 @@ func runServer(cmd *cobra.Command) error {
 	}
 
 	// Requests run under baseCtx, cancelled once Shutdown returns: its
-	// streams drain and its requests finish first (see drainOnShutdown).
+	// streams drain and its requests finish first (see shutdown).
 	baseCtx, cancelBase := context.WithCancel(ctx)
 	defer cancelBase()
 	// Request bodies and responses are bounded per request by the handler
@@ -158,7 +158,7 @@ func runServer(cmd *cobra.Command) error {
 	if certs != nil {
 		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.GetCertificate}
 	}
-	drainOnShutdown(server, drainStreams, max(drainPeriod, requestTimeout))
+	drainOnShutdown(server, drainStreams)
 
 	served := make(chan error, 1)
 	go func() {
@@ -183,35 +183,39 @@ func runServer(cmd *cobra.Command) error {
 	// Fail readiness first, and keep serving while load balancers notice.
 	close(draining)
 	time.Sleep(shutdownDelay)
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
-	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	// a second after both, so that a stream ending at the drain's last
+	// moment is not cut off
+	if err := shutdown(ctx, server, max(drainPeriod, requestTimeout)+time.Second); err != nil {
 		logger.ErrorCtx(ctx).Str("error", err.Error()).Msg("server did not shut down cleanly")
 	}
 	return nil
 }
 
-// shutdownTimeout bounds how long Shutdown may take, should it not finish
-// once drainOnShutdown has closed what was left open.
-const shutdownTimeout = 20 * time.Second
-
 // streamDrainPeriod is how long a server takes, once it stops accepting
 // connections at shutdown, to end its watch streams, each at a random
 // moment, so their clients reconnect to other replicas a few at a time
-// rather than all at once. It ends within shutdownTimeout.
+// rather than all at once.
 const streamDrainPeriod = 15 * time.Second
 
 // drainOnShutdown makes server, once Shutdown has closed its listeners,
 // start draining its watch streams (closing drainStreams; see
-// realmhttp.StreamDrain), while requests in flight finish. After wait, by
-// when every stream has ended and every request has had its time, it closes
-// the connections still open: their clients stopped reading (a stream
-// blocked in a write, a response not taken), and would hold up Shutdown.
-func drainOnShutdown(server *http.Server, drainStreams chan<- struct{}, wait time.Duration) {
-	server.RegisterOnShutdown(func() {
-		close(drainStreams)
-		time.AfterFunc(wait, func() { _ = server.Close() })
-	})
+// realmhttp.StreamDrain), while requests in flight finish.
+func drainOnShutdown(server *http.Server, drainStreams chan<- struct{}) {
+	server.RegisterOnShutdown(func() { close(drainStreams) })
+}
+
+// shutdown stops server: it stops accepting connections and waits for those
+// open to finish, for at most wait, by when every stream has drained and
+// every request has had its time. It then closes the connections still open,
+// whose clients stopped reading (a stream blocked in a write, a response not
+// taken).
+func shutdown(ctx context.Context, server *http.Server, wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
+	defer cancel()
+	if err := server.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return server.Close()
 }
 
 // defaultPort is the port the server listens on when neither --port nor the
