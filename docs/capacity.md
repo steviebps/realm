@@ -2,7 +2,7 @@
 
 How many watch streams one realm server holds, what each change costs to
 send to them, and what it costs when they all reconnect at once. The numbers
-come from `scripts/streamload`, run on one laptop. Use them to size a server
+come from a load test run on one laptop. Use them to size a server
 and to choose what to build next, not as a benchmark.
 
 ## Summary
@@ -25,9 +25,8 @@ and to choose what to build next, not as a benchmark.
 
 ## Method
 
-`scripts/streamload` starts a fresh realm server for each run. The server
-uses bigcache storage, as `--dev` does, with authentication off. For each
-number of streams, the harness:
+Each run used a fresh realm server with bigcache storage, as `--dev` has,
+and authentication off. For each number of streams, the load test:
 
 1. **Storm:** opens every stream at once against that fresh server, as
    clients do when they reconnect after a deploy or a crash. A connection
@@ -39,7 +38,7 @@ number of streams, the harness:
    server held before the streams opened.
 3. **Fan-out:** makes five writes. Each write changes one flag's default,
    so every stream's values change and every stream gets an event. The
-   harness waits until every stream has received each write. The tables
+   test waits until every stream has received each write. The tables
    give the median of the five writes.
 
 Evaluation streams (`POST /v1/evaluate/<path>?watch=true`) are what browsers
@@ -51,16 +50,16 @@ The chamber has 20 flags (one run uses 200). Its flags mix all three
 types. A quarter of them have a targeting rule no context matches, and
 another quarter have a 50% rollout by key.
 
-The server is the harness program run a second time, as realm. It also
-listens on a localhost-only port, where it reports its heap, goroutine
-stacks, RSS, and CPU time (from `getrusage`) and serves `pprof`. The
-harness reads everything on the client side from the wire: when each
-stream received each event, and the bytes each connection read.
+The server ran realm's own server code, plus a localhost-only listener
+that reported its heap, goroutine stacks, RSS, and CPU time (from
+`getrusage`) and served `pprof`. The client measured the rest from the
+wire: when each stream received each event, and the bytes each connection
+read.
 
 **Caveats.**
 
 - **The machine:** an Apple M1 Pro with 10 cores and 16 GiB of memory,
-  running macOS and Go 1.27.5. The server and the harness ran on it
+  running macOS and Go 1.27.5. The server and the load test ran on it
   together, over loopback, and shared its CPUs. So every time in the
   tables is an upper bound.
 - **Plain HTTP/1.1.** If realm terminates TLS itself, each connection
@@ -126,8 +125,7 @@ refused by macOS's listen backlog: 17 to 2,000 per run.
 ## Where the cost goes
 
 These figures come from heap and CPU profiles taken while 5,000 streams
-were open (`-hold`, then `go tool pprof`). The CPU profiles covered 30
-writes.
+were open. The CPU profiles covered 30 writes.
 
 **Memory.** With 20 flags, a stream's 40 KiB of heap and stacks breaks
 down as follows:
@@ -259,18 +257,3 @@ an upstream realm. **The numbers point to delta events first.**
      distant users, and keeping streams off the origin. These numbers
      measure neither.
 
-## Reproduce
-
-From the repository's root, one run at a time:
-
-```bash
-go run ./scripts/streamload -streams 1000,5000,10000
-go run ./scripts/streamload -kind chamber -streams 10000
-go run ./scripts/streamload -flags 200 -streams 10000
-```
-
-- **Memory:** at 10,000 streams, the server takes about 0.5 GiB and the
-  harness 0.2 GiB.
-- **Profiling:** `-hold` keeps a run's streams open until it is
-  interrupted, and prints where to point `go tool pprof`.
-- **All options:** `go run ./scripts/streamload -h`.

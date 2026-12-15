@@ -556,8 +556,7 @@ docker run -p 8080:8080 \
   chamber has 200 flags), and a change costs 40 to 260 µs of CPU per stream:
   allow about 10,000 streams per GiB of memory, and set `maxStreams` to
   match. 10,000 streams receive a change within 0.1 to 0.5 seconds. See
-  [Stream capacity](docs/capacity.md) for the measurements and how to
-  repeat them.
+  [Stream capacity](docs/capacity.md) for the measurements.
 - **Limits per client.** realm does not limit how many streams or requests
   one client makes. Anyone with a published evaluate key can open evaluation
   streams until they hold all that `maxStreams` allows them (three quarters),
@@ -1251,7 +1250,7 @@ realm client get /prod/checkout/
 - [docs/design/auth.md](docs/design/auth.md): the authentication design and the `auth` config.
 - [docs/design/evaluation.md](docs/design/evaluation.md): server-side evaluation and the TypeScript SDK.
 - [docs/design/subtree.md](docs/design/subtree.md): subtree reads and watches, and path templates.
-- [docs/capacity.md](docs/capacity.md): how many streams a server holds, what a change costs, and how to measure it.
+- [docs/capacity.md](docs/capacity.md): how many streams a server holds, and what a change costs.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build, test, and send a pull request.
 
 ## License
