@@ -107,18 +107,21 @@ func startServer(ctx context.Context, maxStreams int) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	port, err := freePort()
+	ports, err := freePorts(2)
 	if err != nil {
 		return nil, err
 	}
-	statsPort, err := freePort()
-	if err != nil {
-		return nil, err
-	}
+	port, statsPort := ports[0], ports[1]
 	dir, err := os.MkdirTemp("", "streamload-")
 	if err != nil {
 		return nil, err
 	}
+	started := false
+	defer func() {
+		if !started {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	config, err := json.Marshal(map[string]any{"server": map[string]any{
 		"storage":     "bigcache",
 		"options":     map[string]string{},
@@ -148,11 +151,14 @@ func startServer(ctx context.Context, maxStreams int) (*server, error) {
 	s.proc.Env = append(os.Environ(), statsEnv+"="+s.statsAddr)
 	s.proc.Stdout, s.proc.Stderr = log, log
 	if err := s.proc.Start(); err != nil {
+		_ = log.Close()
 		return nil, err
 	}
+	started = true
 	if err := s.waitReady(ctx); err != nil {
+		logged, _ := os.ReadFile(log.Name())
 		s.stop()
-		return nil, fmt.Errorf("%w (log: %s)", err, log.Name())
+		return nil, fmt.Errorf("%w; its log:\n%s", err, logged)
 	}
 	return s, nil
 }
@@ -239,13 +245,18 @@ func get(ctx context.Context, u string, v any) error {
 	return json.NewDecoder(resp.Body).Decode(v)
 }
 
-// freePort returns a port nothing listens on, so each run's server has its
-// own.
-func freePort() (int, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
+// freePorts returns n distinct ports nothing listens on, so each run's
+// server has its own.
+func freePorts(n int) ([]int, error) {
+	var ports []int
+	for range n {
+		ln, err := net.Listen("tcp", ":0")
+		if err != nil {
+			return nil, err
+		}
+		// held until all are chosen, so none is chosen twice
+		defer ln.Close()
+		ports = append(ports, ln.Addr().(*net.TCPAddr).Port)
 	}
-	defer ln.Close()
-	return ln.Addr().(*net.TCPAddr).Port, nil
+	return ports, nil
 }

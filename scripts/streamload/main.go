@@ -95,6 +95,10 @@ func main() {
 	defer stop()
 	var results []result
 	for _, n := range ns {
+		if ctx.Err() != nil {
+			// interrupted (as -hold ends): report what was measured
+			break
+		}
 		res, err := measure(ctx, opts, n)
 		if err != nil {
 			fatal(fmt.Errorf("%d streams: %w", n, err))

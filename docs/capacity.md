@@ -105,6 +105,8 @@ stream has received its event.
 - **Marginal cost:** from 1,000 to 10,000 evaluation streams, each extra
   stream costs about 40 µs of CPU, on top of about 40 ms per write.
 - **Noise:** CPU varied by about 30% from one write to the next.
+- **Bytes** count what the connections carried, chunk framing included,
+  plus the few heartbeats (9 bytes each) that fell inside a write's window.
 - **An outlier:** the first write of the 200-flag run took 5.2 s to reach
   every stream. No other write came close.
 
