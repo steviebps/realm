@@ -123,6 +123,7 @@ func runServer(cmd *cobra.Command) error {
 	}
 
 	draining, drainStreams := make(chan struct{}), make(chan struct{})
+	requestTimeout := realmhttp.DefaultHandlerTimeout
 	drainPeriod := streamDrainPeriod
 	if devMode {
 		// nothing to hand over to: stop at once
@@ -134,14 +135,13 @@ func runServer(cmd *cobra.Command) error {
 	if serverConfig.MaxSubtreeChambers < 0 {
 		return fmt.Errorf("invalid maxSubtreeChambers %d: want a positive number, or 0 for the default", serverConfig.MaxSubtreeChambers)
 	}
-	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: realmhttp.DefaultHandlerTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: realmhttp.StreamDrain{Start: drainStreams, Period: drainPeriod}, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression})
+	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: requestTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: realmhttp.StreamDrain{Start: drainStreams, Period: drainPeriod}, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression})
 	if err != nil {
 		return err
 	}
 
 	// Requests run under baseCtx, cancelled once Shutdown returns: its
-	// streams drain and its requests finish first (see drainOnShutdown), or
-	// shutdownTimeout ends the wait.
+	// streams drain and its requests finish first (see shutdown).
 	baseCtx, cancelBase := context.WithCancel(ctx)
 	defer cancelBase()
 	// Request bodies and responses are bounded per request by the handler
@@ -183,22 +183,16 @@ func runServer(cmd *cobra.Command) error {
 	// Fail readiness first, and keep serving while load balancers notice.
 	close(draining)
 	time.Sleep(shutdownDelay)
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
-	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	if err := shutdown(ctx, server, max(drainPeriod, requestTimeout)+time.Second); err != nil {
 		logger.ErrorCtx(ctx).Str("error", err.Error()).Msg("server did not shut down cleanly")
 	}
 	return nil
 }
 
-// shutdownTimeout bounds how long in-flight requests may finish after a
-// shutdown signal.
-const shutdownTimeout = 20 * time.Second
-
 // streamDrainPeriod is how long a server takes, once it stops accepting
 // connections at shutdown, to end its watch streams, each at a random
 // moment, so their clients reconnect to other replicas a few at a time
-// rather than all at once. It ends within shutdownTimeout.
+// rather than all at once.
 const streamDrainPeriod = 15 * time.Second
 
 // drainOnShutdown makes server, once Shutdown has closed its listeners,
@@ -206,6 +200,17 @@ const streamDrainPeriod = 15 * time.Second
 // realmhttp.StreamDrain), while requests in flight finish.
 func drainOnShutdown(server *http.Server, drainStreams chan<- struct{}) {
 	server.RegisterOnShutdown(func() { close(drainStreams) })
+}
+
+// shutdown waits up to wait for server's connections to finish, then closes
+// the rest.
+func shutdown(ctx context.Context, server *http.Server, wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
+	defer cancel()
+	if err := server.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return server.Close()
 }
 
 // defaultPort is the port the server listens on when neither --port nor the

@@ -207,3 +207,58 @@ func TestShutdownLetsRequestsFinish(t *testing.T) {
 		t.Errorf("Serve = %v, want ErrServerClosed", err)
 	}
 }
+
+// TestShutdownClosesStalledConnections checks that a response blocked in a
+// write to a client that stopped reading (as a watch stream can be) does not
+// hold up shutdown: once the wait is over, its connection is closed.
+func TestShutdownClosesStalledConnections(t *testing.T) {
+	writing := make(chan struct{})
+	wrote := make(chan error, 1)
+	server := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			chunk := make([]byte, 64<<10)
+			rc := http.NewResponseController(w)
+			for i := 0; ; i++ {
+				_, err := w.Write(chunk)
+				if err == nil {
+					err = rc.Flush()
+				}
+				if i == 0 {
+					close(writing)
+				}
+				if err != nil {
+					// blocked until the client reads, or its connection closes
+					wrote <- err
+					return
+				}
+			}
+		}),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(ln) }()
+	// a client that sends its request and never reads the response
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("GET / HTTP/1.1\r\nHost: realm\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	<-writing
+	if err := shutdown(context.Background(), server, 10*time.Millisecond); err != nil {
+		t.Errorf("shutdown = %v, want the stalled connection closed", err)
+		server.Close() // so the stalled handler returns
+	}
+	if err := <-wrote; err == nil {
+		t.Error("the stalled response's write succeeded")
+	}
+	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+		t.Errorf("Serve = %v, want ErrServerClosed", err)
+	}
+}
