@@ -553,6 +553,13 @@ docker run -p 8080:8080 \
   a revoked key or expired session loses its stream within that time. A stream
   whose client takes over 30 seconds to accept an event is closed. When storage
   fails, streams stay open and retry with backoff; clients keep their values.
+- **Limits per client.** realm does not limit how many streams or requests
+  one client makes. Anyone with a published evaluate key can open evaluation
+  streams until they hold all that `maxStreams` allows them (three quarters),
+  and then other visitors' streams are refused (their clients poll instead).
+  If your evaluate keys are on the public internet, limit connections and
+  requests per client address at your CDN, WAF, or load balancer, which sees
+  the traffic of every replica.
 - **Browser security.** Responses forbid framing and MIME sniffing. The UI is
   served with a strict `Content-Security-Policy` (only its own scripts,
   styles, and fonts; requests only to this server). Only the evaluation
