@@ -183,8 +183,6 @@ func runServer(cmd *cobra.Command) error {
 	// Fail readiness first, and keep serving while load balancers notice.
 	close(draining)
 	time.Sleep(shutdownDelay)
-	// a second after both, so that a stream ending at the drain's last
-	// moment is not cut off
 	if err := shutdown(ctx, server, max(drainPeriod, requestTimeout)+time.Second); err != nil {
 		logger.ErrorCtx(ctx).Str("error", err.Error()).Msg("server did not shut down cleanly")
 	}
@@ -204,11 +202,8 @@ func drainOnShutdown(server *http.Server, drainStreams chan<- struct{}) {
 	server.RegisterOnShutdown(func() { close(drainStreams) })
 }
 
-// shutdown stops server: it stops accepting connections and waits for those
-// open to finish, for at most wait, by when every stream has drained and
-// every request has had its time. It then closes the connections still open,
-// whose clients stopped reading (a stream blocked in a write, a response not
-// taken).
+// shutdown waits up to wait for server's connections to finish, then closes
+// the rest.
 func shutdown(ctx context.Context, server *http.Server, wait time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
 	defer cancel()
