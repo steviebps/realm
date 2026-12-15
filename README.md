@@ -387,7 +387,7 @@ Server settings:
 | `certFile`, `keyFile` | A TLS certificate and key. If you set both, the server uses HTTPS (TLS 1.2 or later). It checks the files every minute and loads a renewed certificate without a restart, and sends `Strict-Transport-Security`. |
 | `logLevel` | The minimum level logged: `debug`, `info` (default), `warn`, or `error`. `--debug` overrides it. |
 | `shutdownDelay` | How long to keep serving after `SIGTERM` while `/readyz` reports 503, such as `"5s"`. Gives load balancers time to stop routing to the server. Default: none. |
-| `maxStreams` | The most watch streams the server holds open at once. Evaluation streams may take at most three quarters of them, so server SDKs always find room. Default: `10000`. |
+| `maxStreams` | The most watch streams the server holds open at once. Evaluation streams may take at most three quarters of them, so server SDKs always find room. Allow about 10,000 per GiB of memory ([Stream capacity](docs/capacity.md)). Default: `10000`. |
 | `maxSubtreeChambers` | The most chambers below the root of a subtree read or watch (`?subtree=true`), counting paths that only lead to chambers. The server refuses a larger subtree with 413. Default: `10000`. Refer to [Serve many tenants and locations](#serve-many-tenants-and-locations). |
 | `disableSubtreeCompression` | Turns off gzip for subtree reads and watches (`?subtree=true`), which the server otherwise sends to clients that accept it. Each stream compresses its own copy of every event, so this trades bandwidth for CPU. Default: `false`. |
 | `auth` | Sign-in and API keys. Refer to [Authentication](#authentication). |
@@ -553,6 +553,11 @@ docker run -p 8080:8080 \
   a revoked key or expired session loses its stream within that time. A stream
   whose client takes over 30 seconds to accept an event is closed. When storage
   fails, streams stay open and retry with backoff; clients keep their values.
+- **Capacity.** An idle stream takes about 50 KiB of memory (70 KiB when its
+  chamber has 200 flags), and a change costs 40 to 260 µs of CPU per stream:
+  allow about 10,000 streams per GiB of memory, and set `maxStreams` to
+  match. 10,000 streams receive a change within 0.1 to 0.5 seconds. See
+  [Stream capacity](docs/capacity.md) for the measurements.
 - **Limits per client.** realm does not limit how many streams or requests
   one client makes. Anyone with a published evaluate key can open evaluation
   streams until they hold all that `maxStreams` allows them (three quarters),
@@ -1246,6 +1251,7 @@ realm client get /prod/checkout/
 - [docs/design/auth.md](docs/design/auth.md): the authentication design and the `auth` config.
 - [docs/design/evaluation.md](docs/design/evaluation.md): server-side evaluation and the TypeScript SDK.
 - [docs/design/subtree.md](docs/design/subtree.md): subtree reads and watches, and path templates.
+- [docs/capacity.md](docs/capacity.md): how many streams a server holds, and what a change costs.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build, test, and send a pull request.
 
 ## License
