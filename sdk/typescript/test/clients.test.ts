@@ -859,6 +859,34 @@ describe('refreshing', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
+  it('notes the recovery of a server that does not stream, and warns of its next outage', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    cleanup.push(() => {
+      warn.mockRestore();
+      info.mockRestore();
+    });
+    const realm = await setup();
+    realm.publish(betaOn);
+    // a server that predates streaming answers a watch with the chamber
+    realm.intercept((req, res) => isWatch(req) && answer(res, 200, JSON.stringify({ data: betaOn })));
+    const client = new ServerClient({ address: realm.address, pollingInterval: 10 });
+    cleanup.push(() => client.stop());
+    await client.start();
+    await vi.waitFor(() => expect(realm.requests.filter((r) => !isWatch(r)).length).toBeGreaterThan(1));
+
+    realm.setStatus(500);
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
+    realm.setStatus(200);
+    await vi.waitFor(() => expect(info).toHaveBeenCalledWith('[realm] recovered: refreshing works again'));
+    realm.setStatus(500);
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+    expect(warn.mock.calls).toEqual([
+      ['[realm]', 'not allowed'],
+      ['[realm]', 'not allowed'],
+    ]);
+  });
+
   it('polls instead of flooding the server for an interval that is not positive', async () => {
     const realm = await setup();
     for (const pollingInterval of [0, -1, Number.NaN]) {
