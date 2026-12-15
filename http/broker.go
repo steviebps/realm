@@ -31,6 +31,8 @@ type broker struct {
 	public int
 	// gen counts Notify calls (see Generation).
 	gen atomic.Uint64
+	// drain ends the streams subscribed here when the server shuts down.
+	drain StreamDrain
 }
 
 // publicMax returns how many public subscriptions the broker holds at most:

@@ -75,7 +75,7 @@ func streamEvents(w http.ResponseWriter, r *http.Request, brk *broker, path, eve
 
 	// The headers are committed as it opens, so clients see the stream open
 	// even while they wait for the payload's source to be created.
-	st := openStream(ctx, w, func() (<-chan struct{}, func(), bool) { return brk.Subscribe(path, public) }, nil)
+	st := openStream(ctx, w, brk.drain, func() (<-chan struct{}, func(), bool) { return brk.Subscribe(path, public) }, nil)
 	if st == nil {
 		return
 	}
@@ -145,12 +145,23 @@ type eventStream struct {
 	signals <-chan struct{}
 	// retry schedules a failed attempt to produce what the stream sends.
 	retry *streamBackoff
+	// drain ends the stream when the server shuts down.
+	drain StreamDrain
 	// release undoes what opening the stream did, last first.
 	release []func()
 }
 
-// openStream opens a server-sent event stream on w, in the order every
-// stream needs:
+// StreamDrain ends a server's watch streams once it starts shutting down:
+// each at a random moment within Period after Start closes (at once when
+// Period is zero), so their clients reconnect to other replicas a few at a
+// time rather than all at once. A nil Start never closes.
+type StreamDrain struct {
+	Start  <-chan struct{}
+	Period time.Duration
+}
+
+// openStream opens a server-sent event stream on w, ended by drain, in the
+// order every stream needs:
 //
 //  1. it responds 500 when w cannot stream;
 //  2. it subscribes to the changes the stream sends with subscribe, which
@@ -169,7 +180,7 @@ type eventStream struct {
 // responded; otherwise the caller closes the stream when it ends. A step
 // that fails or panics has what came before it undone, so a panic the
 // request lifecycle recovers from does not keep a broker subscription.
-func openStream(ctx context.Context, w http.ResponseWriter, subscribe func() (<-chan struct{}, func(), bool), prepare func(http.ResponseWriter) (http.ResponseWriter, func(), bool)) *eventStream {
+func openStream(ctx context.Context, w http.ResponseWriter, drain StreamDrain, subscribe func() (<-chan struct{}, func(), bool), prepare func(http.ResponseWriter) (http.ResponseWriter, func(), bool)) *eventStream {
 	if _, ok := w.(http.Flusher); !ok {
 		respondErr(ctx, w, errors.New("streaming is not supported"))
 		return nil
@@ -180,7 +191,7 @@ func openStream(ctx context.Context, w http.ResponseWriter, subscribe func() (<-
 		respondErr(ctx, w, withStatus(http.StatusServiceUnavailable, errors.New("too many open streams; try again later")))
 		return nil
 	}
-	st := &eventStream{signals: signals, release: []func(){unsubscribe}}
+	st := &eventStream{signals: signals, drain: drain, release: []func(){unsubscribe}}
 	opened := false
 	defer func() {
 		if !opened {
@@ -211,14 +222,16 @@ func (st *eventStream) close() {
 	}
 }
 
-// run serves the stream until ctx is done, its lifetime ends, or a callback
-// returns false: it calls onSignal for each change the broker signals, and
-// onRefresh when a failed attempt is due again (see retry) or recheck fires
-// (a nil recheck never does), and sends heartbeats in between so dead
-// connections and idle intermediaries are noticed.
+// run serves the stream until ctx is done, its lifetime ends (sooner once
+// the server drains its streams), or a callback returns false: it calls
+// onSignal for each change the broker signals, and onRefresh when a failed
+// attempt is due again (see retry) or recheck fires (a nil recheck never
+// does), and sends heartbeats in between so dead connections and idle
+// intermediaries are noticed.
 func (st *eventStream) run(ctx context.Context, onSignal, onRefresh func() bool, recheck <-chan time.Time) {
 	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
+	drain := st.drain.Start
 
 	for {
 		var ok bool
@@ -227,6 +240,11 @@ func (st *eventStream) run(ctx context.Context, onSignal, onRefresh func() bool,
 			return
 		case <-st.conn.lifetime.C:
 			return
+		case <-drain:
+			// end at a moment of its own, so clients reconnect a few at a time
+			st.conn.lifetime.Reset(rand.N(st.drain.Period + 1))
+			drain = nil
+			continue
 		case <-st.signals:
 			ok = onSignal()
 		case <-recheck:

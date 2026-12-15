@@ -51,6 +51,10 @@ type HandlerConfig struct {
 	// Draining, once closed, makes GET /readyz report 503 so load balancers
 	// stop routing new requests here before the server shuts down.
 	Draining <-chan struct{}
+	// StreamDrain ends the server's watch streams a few at a time when it
+	// shuts down. Close its Start once the server stops accepting
+	// connections.
+	StreamDrain StreamDrain
 	// MaxStreams caps the watch (SSE) streams this server holds open at once;
 	// beyond it, new streams get 503 and clients retry with backoff. Zero
 	// means DefaultMaxStreams.
@@ -140,6 +144,7 @@ func (r *router) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Re
 func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator) *router {
 	mux := &router{ServeMux: http.NewServeMux()}
 	brk := newBroker(hc.MaxStreams)
+	brk.drain = hc.StreamDrain
 
 	if uiExists {
 		mux.Handle("/ui/", gziphandler.GzipHandler(http.StripPrefix("/ui/", uiHandler(uiFiles()))))

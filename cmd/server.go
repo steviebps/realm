@@ -122,21 +122,26 @@ func runServer(cmd *cobra.Command) error {
 		logger.InfoCtx(ctx).Msg("no sign-in providers are configured: only API keys authenticate, and nobody can sign in to the UI")
 	}
 
-	draining := make(chan struct{})
+	draining, drainStreams := make(chan struct{}), make(chan struct{})
+	drainPeriod := streamDrainPeriod
+	if devMode {
+		// nothing to hand over to: stop at once
+		drainPeriod = 0
+	}
 	if serverConfig.MaxStreams < 0 {
 		return fmt.Errorf("invalid maxStreams %d: want a positive number, or 0 for the default", serverConfig.MaxStreams)
 	}
 	if serverConfig.MaxSubtreeChambers < 0 {
 		return fmt.Errorf("invalid maxSubtreeChambers %d: want a positive number, or 0 for the default", serverConfig.MaxSubtreeChambers)
 	}
-	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: realmhttp.DefaultHandlerTimeout, Auth: serverConfig.Auth, Draining: draining, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression})
+	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: realmhttp.DefaultHandlerTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: realmhttp.StreamDrain{Start: drainStreams, Period: drainPeriod}, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression})
 	if err != nil {
 		return err
 	}
 
-	// Requests run under baseCtx, which shutdown cancels: watch streams
-	// never go idle on their own, so Shutdown would otherwise wait for them
-	// until the process is killed.
+	// Requests run under baseCtx, cancelled once Shutdown returns: its
+	// streams drain and its requests finish first (see drainOnShutdown), or
+	// shutdownTimeout ends the wait.
 	baseCtx, cancelBase := context.WithCancel(ctx)
 	defer cancelBase()
 	// Request bodies and responses are bounded per request by the handler
@@ -153,7 +158,7 @@ func runServer(cmd *cobra.Command) error {
 	if certs != nil {
 		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.GetCertificate}
 	}
-	server.RegisterOnShutdown(cancelBase)
+	drainOnShutdown(server, drainStreams)
 
 	served := make(chan error, 1)
 	go func() {
@@ -189,6 +194,19 @@ func runServer(cmd *cobra.Command) error {
 // shutdownTimeout bounds how long in-flight requests may finish after a
 // shutdown signal.
 const shutdownTimeout = 20 * time.Second
+
+// streamDrainPeriod is how long a server takes, once it stops accepting
+// connections at shutdown, to end its watch streams, each at a random
+// moment, so their clients reconnect to other replicas a few at a time
+// rather than all at once. It ends within shutdownTimeout.
+const streamDrainPeriod = 15 * time.Second
+
+// drainOnShutdown makes server, once Shutdown has closed its listeners,
+// start draining its watch streams (closing drainStreams; see
+// realmhttp.StreamDrain), while requests in flight finish.
+func drainOnShutdown(server *http.Server, drainStreams chan<- struct{}) {
+	server.RegisterOnShutdown(func() { close(drainStreams) })
+}
 
 // defaultPort is the port the server listens on when neither --port nor the
 // config names one.

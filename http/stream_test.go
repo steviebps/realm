@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steviebps/realm/pkg/storage"
@@ -226,7 +227,7 @@ func TestOpenStreamOrder(t *testing.T) {
 						t.Errorf("recovered %v", v)
 					}
 				}()
-				st = openStream(ctx, w, subscribe(tt.subscribe), prepare(tt.prepare))
+				st = openStream(ctx, w, StreamDrain{}, subscribe(tt.subscribe), prepare(tt.prepare))
 			}()
 			if (st != nil) != tt.opens {
 				t.Fatalf("opened = %v, want %v", st != nil, tt.opens)
@@ -240,6 +241,57 @@ func TestOpenStreamOrder(t *testing.T) {
 			if !slices.Equal(steps, tt.wantSteps) {
 				t.Errorf("steps = %v, want %v", steps, tt.wantSteps)
 			}
+		})
+	}
+}
+
+// TestStreamsDrain verifies that once a server starts shutting down, each of
+// its streams ends at a random moment within the drain period, so their
+// clients reconnect elsewhere a few at a time rather than all at once, and
+// that they all end at once when the period is zero.
+func TestStreamsDrain(t *testing.T) {
+	const streams = 20
+	for _, period := range []time.Duration{0, time.Minute} {
+		t.Run(period.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := make(chan struct{})
+				brk := newBroker(0)
+				brk.drain = StreamDrain{Start: start, Period: period}
+				ended := make(chan time.Time, streams)
+				for range streams {
+					go func() {
+						r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/chambers/a/?watch=true", nil)
+						// a writer with no network, so the stream runs in the bubble
+						streamEvents(&discardWriter{header: http.Header{}}, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
+							return streamPayload{data: []byte(`{"rules":{}}`)}, nil
+						})
+						ended <- time.Now()
+					}()
+				}
+				synctest.Wait()
+				if n := len(ended); n != 0 {
+					t.Fatalf("%d streams ended before the drain", n)
+				}
+
+				began := time.Now()
+				close(start)
+				var first, last time.Duration
+				for i := range streams {
+					d := (<-ended).Sub(began)
+					if i == 0 || d < first {
+						first = d
+					}
+					last = max(last, d)
+				}
+				if last > period {
+					t.Errorf("the last stream ended %v into a %v drain", last, period)
+				}
+				// 20 moments drawn at random within the period all fall
+				// within a quarter of it about once in 10^10 draws
+				if period > 0 && last-first < period/4 {
+					t.Errorf("streams ended within %v of each other, want them spread over the %v drain", last-first, period)
+				}
+			})
 		})
 	}
 }

@@ -164,7 +164,7 @@ func (s *subtrees) stream(w http.ResponseWriter, r *http.Request, root string) {
 
 	var sub *treeSubscription
 	var paths []string
-	stream := openStream(ctx, w, func() (<-chan struct{}, func(), bool) {
+	stream := openStream(ctx, w, s.brk.drain, func() (<-chan struct{}, func(), bool) {
 		var unsubscribe func()
 		var ok bool
 		if sub, unsubscribe, ok = s.brk.SubscribeTree(root); !ok {

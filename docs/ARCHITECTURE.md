@@ -315,8 +315,12 @@ unreachable) does not end the stream: it retries with backoff while the client
 keeps its values. Each server caps its open streams
 (`HandlerConfig.MaxStreams`, 503 beyond it), gives each event 30 seconds to be
 written (a client that stops reading loses its stream), and ends each stream
-after about 20 minutes so clients reconnect and are re-authenticated; shutdown
-cancels every stream (`http.Server.BaseContext`). The Go SDK (`pkg/refresh.go`), and the TypeScript SDK alike (`src/transport.ts`, with the same constants), reopens a stream that receives nothing (not even
+after about 20 minutes so clients reconnect and are re-authenticated. At
+shutdown, once the server stops accepting connections, each stream ends at a
+random moment within 15 seconds (`HandlerConfig.StreamDrain`), so clients
+reconnect to other replicas a few at a time; requests in flight finish, and
+the requests' base context (`http.Server.BaseContext`) is cancelled only
+once `Shutdown` returns. The Go SDK (`pkg/refresh.go`), and the TypeScript SDK alike (`src/transport.ts`, with the same constants), reopens a stream that receives nothing (not even
 a heartbeat) for 75 seconds and retries with jittered backoff, honoring
 `Retry-After` (up to 5 minutes) and waiting minutes after 401, 403, or 404. While the stream is
 down (three attempts in a row, or a minute, without a delivery, a stream open

@@ -9,7 +9,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -145,5 +148,62 @@ func TestRedactOptions(t *testing.T) {
 				t.Fatalf("redactOptions(%s: %q) = %q, want %s: %q", c.option, c.value, got, c.option, c.want)
 			}
 		})
+	}
+}
+
+// TestShutdownLetsRequestsFinish verifies that shutting the server down
+// starts draining its streams and lets a request in flight finish, rather
+// than cancelling it.
+func TestShutdownLetsRequestsFinish(t *testing.T) {
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
+	started, release := make(chan struct{}), make(chan struct{})
+	cancelled := make(chan bool, 1)
+	server := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(started)
+			select {
+			case <-release:
+				cancelled <- false
+			case <-r.Context().Done():
+				cancelled <- true
+			}
+		}),
+		BaseContext: func(net.Listener) context.Context { return baseCtx },
+	}
+	drainStreams := make(chan struct{})
+	drainOnShutdown(server, drainStreams)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(ln) }()
+	responded := make(chan error, 1)
+	go func() {
+		res, err := http.Get("http://" + ln.Addr().String())
+		if err == nil {
+			res.Body.Close()
+		}
+		responded <- err
+	}()
+
+	<-started
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- server.Shutdown(context.Background()) }()
+	<-drainStreams
+	close(release)
+	if <-cancelled {
+		t.Error("shutdown cancelled a request in flight")
+	}
+	if err := <-responded; err != nil {
+		t.Errorf("the request in flight got %v", err)
+	}
+	if err := <-shutdown; err != nil {
+		t.Errorf("Shutdown = %v", err)
+	}
+	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+		t.Errorf("Serve = %v, want ErrServerClosed", err)
 	}
 }
