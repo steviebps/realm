@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -186,6 +187,13 @@ func (f *fleet) settle(c *atomic.Int64) {
 	if f.opened.Load()+f.failed.Load() == int64(len(f.streams)) {
 		f.settleOnce.Do(func() { close(f.settled) })
 	}
+}
+
+// retryCounts returns the tries that failed so far, by why.
+func (f *fleet) retryCounts() map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.retries)
 }
 
 // bytes returns what the streams have read from their connections.

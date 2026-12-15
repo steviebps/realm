@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -38,11 +39,9 @@ type stats struct {
 }
 
 // serve runs realm (as main.go does, with this program's arguments) and, on
-// addr, GET /stats and Go's profiles under /debug/pprof/. /stats?gc=1
-// collects garbage and returns freed memory to the OS first, so the memory
-// it reports is what the server holds, and reports RSS, which /stats leaves
-// out: reading it runs ps, whose start would count in the CPU time measured
-// between two calls.
+// addr, GET /stats and Go's profiles under /debug/pprof/. /stats?gc=1 first
+// frees memory, and adds RSS, which runs ps: calls that measure CPU time
+// leave it out.
 func serve(addr string) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/debug/pprof/", pprof.Index)
@@ -62,8 +61,7 @@ func serve(addr string) {
 	})
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "streamload:", err)
-		os.Exit(1)
+		fatal(err)
 	}
 	go func() { _ = http.Serve(ln, mux) }()
 	cmd.Execute()
@@ -206,7 +204,7 @@ func (s *server) stop() {
 
 // put writes body to the chamber at path (POST, which stores it whole).
 func (s *server) put(ctx context.Context, path string, body []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+s.addr+"/v1/chambers"+path, strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+s.addr+"/v1/chambers"+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

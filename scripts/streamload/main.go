@@ -177,9 +177,7 @@ func measure(ctx context.Context, opts options, n int) (res result, err error) {
 		return res, err
 	}
 	res.opened, res.stormCPU = f.latencies(0, start), after.CPU-res.base.CPU
-	f.mu.Lock()
-	res.retries = maps.Clone(f.retries)
-	f.mu.Unlock()
+	res.retries = f.retryCounts()
 	res.failed = f.failed.Load()
 	progress("%d opened, the last after %s; %d failed; tries that failed: %s", len(res.opened), percentile(res.opened, 1).Round(time.Millisecond), res.failed, failures(res.retries))
 	if len(res.opened) == 0 {
@@ -238,11 +236,8 @@ func maxStreamsFor(kind string, n int) int {
 	if kind != "eval" {
 		return n
 	}
-	m := n
-	for m-m/4 < n {
-		m++
-	}
-	return m
+	// the least m with m - m/4 >= n
+	return (4*n - 1) / 3
 }
 
 // chamber returns the chamber the streams watch: flags flags of each type,

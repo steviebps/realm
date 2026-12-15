@@ -154,9 +154,7 @@ func TestFleet(t *testing.T) {
 	if opened, failed := f.opened.Load(), f.failed.Load(); opened != 2 || failed != 1 {
 		t.Fatalf("%d streams opened and %d failed, want 2 and 1", opened, failed)
 	}
-	f.mu.Lock()
-	retries := maps.Clone(f.retries)
-	f.mu.Unlock()
+	retries := f.retryCounts()
 	if want := map[string]int{"503 Service Unavailable": 3}; !maps.Equal(retries, want) {
 		t.Fatalf("tries that failed: %v, want %v", retries, want)
 	}
