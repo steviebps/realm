@@ -523,7 +523,8 @@ docker run -p 8080:8080 \
   `shutdownDelay`, and stops accepting connections. It then closes its open
   streams over 15 seconds, each at a random moment, so their clients
   reconnect to other replicas a few at a time rather than all at once (with
-  `--dev`, at once), and lets in-flight requests finish. Keep
+  `--dev`, at once), and lets in-flight requests finish. Then it closes the
+  connections still open, whose clients stopped reading. Keep
   `terminationGracePeriodSeconds` above `shutdownDelay` + 20s.
 - **Logs** are one JSON object per line on standard error. On a terminal they
   are human-readable instead; set `REALM_LOG_FORMAT` to `json` or `console` to
@@ -552,6 +553,13 @@ docker run -p 8080:8080 \
   a revoked key or expired session loses its stream within that time. A stream
   whose client takes over 30 seconds to accept an event is closed. When storage
   fails, streams stay open and retry with backoff; clients keep their values.
+- **Limits per client.** realm does not limit how many streams or requests
+  one client makes. Anyone with a published evaluate key can open evaluation
+  streams until they hold all that `maxStreams` allows them (three quarters),
+  and then other visitors' streams are refused (their clients poll instead).
+  If your evaluate keys are on the public internet, limit connections and
+  requests per client address at your CDN, WAF, or load balancer, which sees
+  the traffic of every replica.
 - **Browser security.** Responses forbid framing and MIME sniffing. The UI is
   served with a strict `Content-Security-Policy` (only its own scripts,
   styles, and fonts; requests only to this server). Only the evaluation
