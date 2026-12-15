@@ -68,7 +68,6 @@ func (b *bucketListing) addObject(key string) {
 	}
 }
 
-// result returns the names added, sorted.
 func (b *bucketListing) result() []string {
 	slices.Sort(b.names)
 	return b.names

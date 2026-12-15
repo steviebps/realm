@@ -106,7 +106,6 @@ func TestDelegateWrites(t *testing.T) {
 				if len(out.Errors) != 1 || !strings.Contains(out.Errors[0], tt.refusal) {
 					t.Errorf("errors = %q, want one saying %q", out.Errors, tt.refusal)
 				}
-				// nothing was written
 				if revs := revisions(t, srv, path); len(revs) != before {
 					t.Errorf("refused write recorded a revision: %+v", revs)
 				}

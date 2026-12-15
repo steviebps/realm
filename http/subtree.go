@@ -70,7 +70,6 @@ type subtrees struct {
 	compress bool
 }
 
-// list lists the subtree at root, responding to w when it cannot.
 func (s *subtrees) list(ctx context.Context, w http.ResponseWriter, root string) ([]string, bool) {
 	paths, err := storage.ListTree(ctx, s.chambers.Store(), root, s.limit)
 	switch {
@@ -254,7 +253,6 @@ type subtreeStream struct {
 	resyncDue bool
 }
 
-// take moves the changes the broker recorded into pending.
 func (s *subtreeStream) take() {
 	changed, overflow := s.sub.Take()
 	if overflow {

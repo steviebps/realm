@@ -147,7 +147,6 @@ func testReplicasEnforceIfMatchTogether(t *testing.T, a, b *httptest.Server) {
 		t.Fatal("expected an ETag from the other replica")
 	}
 
-	// both replicas try to replace the same version at once; one must lose
 	statuses := make(chan int, 2)
 	var wg sync.WaitGroup
 	for i, srv := range []*httptest.Server{a, b} {

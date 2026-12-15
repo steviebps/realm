@@ -338,8 +338,7 @@ func (c *streamConn) write(s string) bool {
 // what it sends (see streamRetryDelay).
 type streamBackoff struct {
 	// timer fires when the next attempt is due.
-	timer *time.Timer
-	// failures counts the consecutive failures.
+	timer    *time.Timer
 	failures int
 }
 
@@ -399,7 +398,6 @@ var maxStreamLifetime = 20 * time.Minute
 // streamWriteTimeout bounds each write to a watch stream.
 var streamWriteTimeout = 30 * time.Second
 
-// heartbeatInterval is how often a watch stream sends a heartbeat (": ping").
 var heartbeatInterval = 30 * time.Second
 
 // streamRetryDelay is how long a stream waits before producing its payload

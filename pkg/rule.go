@@ -86,7 +86,6 @@ func (t *Rule) assertType(data json.RawMessage) error {
 	return &UnsupportedTypeError{t.Type}
 }
 
-// flagTypes lists the flag types this version of realm can serve.
 var flagTypes = []string{"string", "number", "boolean", "custom"}
 
 // knownType reports whether this version of realm can serve flags of type t.

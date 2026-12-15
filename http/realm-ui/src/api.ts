@@ -145,7 +145,6 @@ export type LoadedChamber = {
 
 const OLDER_SERVER = "This server doesn't report where inherited flags come from. Update it to see parent chambers.";
 
-/** The chamber at a path the server has nothing stored at. */
 const NOTHING: LoadedChamber = { own: null, etag: null, lineage: null, lineageError: null, nullFlags: [] };
 
 /**
@@ -255,7 +254,7 @@ export const getMe = async () => (await request<Me>('/v1/auth/me')).data;
 export const signInURL = (provider: string) =>
   `/v1/auth/login/${encodeURIComponent(provider)}?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`;
 
-/** Ends the session. A failure is ignored: the caller reloads who is signed in either way. */
+/** Ends the session. An error status is ignored: the caller reloads who is signed in either way. */
 export const signOut = async () => {
   await fetch('/v1/auth/logout', { method: 'POST' });
 };

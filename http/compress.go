@@ -49,7 +49,6 @@ func (p *flatePool) get(w io.Writer) *flate.Writer {
 	return fw
 }
 
-// put returns fw for reuse, without the writer it wrote to.
 func (p *flatePool) put(fw *flate.Writer) {
 	fw.Reset(io.Discard)
 	p.pool.Put(fw)

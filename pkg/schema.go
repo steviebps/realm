@@ -236,7 +236,6 @@ func schemaNumber(v json.RawMessage) (*float64, error) {
 	return &n, nil
 }
 
-// schemaLength decodes a keyword's non-negative integer.
 func schemaLength(v json.RawMessage) (*int, error) {
 	n, err := schemaNumber(v)
 	if err != nil || *n < 0 || *n != math.Trunc(*n) || *n > math.MaxInt32 {

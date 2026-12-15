@@ -36,8 +36,10 @@ func newStdOutExporter() (trace.SpanExporter, error) {
 // SetupOtelInstrumentation installs global trace and metric providers that
 // export over OTLP/HTTP, configured by the standard OTEL_* environment
 // variables (OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SERVICE_NAME,
-// OTEL_RESOURCE_ATTRIBUTES, OTEL_TRACES_SAMPLER, …). OTEL_SDK_DISABLED=true
-// turns telemetry off. Export errors are logged with the logger in ctx.
+// OTEL_RESOURCE_ATTRIBUTES, OTEL_TRACES_SAMPLER, …). With withStdOut, it
+// installs only a trace provider, which prints to stdout.
+// OTEL_SDK_DISABLED=true turns telemetry off. Export errors are logged with
+// the logger in ctx.
 func SetupOtelInstrumentation(ctx context.Context, withStdOut bool, version string) (func(ctx context.Context) error, error) {
 	var shutdownFuncs []func(context.Context) error
 	var err error

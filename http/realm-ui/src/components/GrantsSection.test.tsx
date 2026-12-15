@@ -31,7 +31,6 @@ const realm = () => {
   return server;
 };
 
-/** The grants table's rows, without the header row. */
 const rows = () =>
   within(screen.getByRole('table', { name: 'Grants' }))
     .getAllByRole('row')

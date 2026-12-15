@@ -45,8 +45,6 @@ func dataEvents(scanner *bufio.Scanner) <-chan string {
 	return fieldLines(scanner, "data")
 }
 
-// fieldLines reads an SSE body and emits the value of each line of the named
-// field (such as "data" or "id").
 func fieldLines(scanner *bufio.Scanner, field string) <-chan string {
 	prefix := field + ":"
 	out := make(chan string)
@@ -99,7 +97,6 @@ func TestStreamChamberPushesInitialAndUpdates(t *testing.T) {
 		t.Fatalf("initial event missing seeded value: %s", first)
 	}
 
-	// A subsequent write must be pushed to the open stream.
 	putChamber(t, srv.URL, "root", `{"rules":{"flag":{"type":"string","value":"two"}}}`)
 
 	if second := waitData(t, events, 2*time.Second); !strings.Contains(second, `"two"`) {
@@ -200,7 +197,7 @@ func TestOpenStreamOrder(t *testing.T) {
 		name       string
 		canStream  bool
 		subscribe  bool
-		prepare    string // "open", "refuse", or "panic"
+		prepare    string
 		wantStatus int
 		opens      bool
 		wantSteps  []string

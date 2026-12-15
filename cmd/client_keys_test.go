@@ -46,8 +46,6 @@ func runKeys(t *testing.T, addr, token string, args ...string) (string, string, 
 // adminKey is the admin key of the servers keysServer starts.
 const adminKey = authtest.AdminKey
 
-// keysServer starts a realm server with authentication on and adminKey as
-// its admin key.
 func keysServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	stg, err := storage.NewBigCacheStorage(map[string]string{})
@@ -227,7 +225,6 @@ func TestClientOnBehalfOf(t *testing.T) {
 
 	const manager = "manager@tenant.example"
 	const t42 = "/prod/tenants/t-42/"
-	// change is the part of a revision these tests check.
 	type change struct {
 		actor      string
 		operation  realmhttp.Operation

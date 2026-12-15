@@ -181,7 +181,6 @@ func TestWireSchemaEnums(t *testing.T) {
 // constraints schema that names it, and in a scalar flag's constraints.
 func TestWireSchemaConstraintKeywords(t *testing.T) {
 	defs := loadWireSchema(t).node("$defs")
-	// keywords returns the keywords the $defs entry n refers to allows.
 	keywords := func(n schemaNode) []string {
 		ref, _ := n["$ref"].(string)
 		return defs.node(strings.TrimPrefix(ref, "#/$defs/"), "propertyNames").listed()

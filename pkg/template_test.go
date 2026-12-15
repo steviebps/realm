@@ -39,7 +39,6 @@ func holdViews(rlm *Realm, views map[string]*ChamberEntry) {
 	rlm.views.edit(func(map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) { return views, true })
 }
 
-// heldViews returns a copy of the views rlm holds.
 func heldViews(rlm *Realm) map[string]*ChamberEntry {
 	rlm.views.mu.RLock()
 	defer rlm.views.mu.RUnlock()
@@ -245,7 +244,6 @@ func TestSubtreeContexts(t *testing.T) {
 	})
 }
 
-// TestSingleChamberPath verifies ChamberPath without a template.
 func TestSingleChamberPath(t *testing.T) {
 	c, err := client.NewHttpClient(&client.HttpClientConfig{Address: "http://127.0.0.1:1"})
 	if err != nil {

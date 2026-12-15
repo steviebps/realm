@@ -18,10 +18,6 @@ import (
 // grantAdmin is the administrator the config of grantServer names.
 const grantAdmin = "admin@example.com"
 
-// grantServer starts a replica over strg whose config, with the server
-// secret secret, names an administrator, grants example.com viewer on
-// /docs/, and has three providers: "idp", whose ID tokens carry groups in
-// their "groups" claim, "plain", whose carry none, and "gh", GitHub.
 func grantServer(t *testing.T, strg storage.Storage, secret string, issuer *authtest.Issuer) (*Authenticator, *httptest.Server) {
 	t.Helper()
 	return realmServerOn(t, strg, func(c *Config) {
@@ -112,8 +108,6 @@ func TestGrantStore(t *testing.T) {
 	}
 }
 
-// TestGrantStoreRefuses refuses what a config would refuse, and what a
-// stored grant may not be.
 func TestGrantStoreTrims(t *testing.T) {
 	a := startServer(t, newStorage(t), Config{})
 	g, err := a.Grants().Add(context.Background(), NewGrantRequest{Role: "viewer", Grant: Grant{Emails: []string{" dev@other.io "}, Domains: []string{"partner.io\n"}}}, "admin")
@@ -134,6 +128,8 @@ func TestGrantStoreListsWhatCounts(t *testing.T) {
 	}
 }
 
+// TestGrantStoreRefuses refuses what a config would refuse, and what a
+// stored grant may not be.
 func TestGrantStoreRefuses(t *testing.T) {
 	ctx := context.Background()
 	private := authtest.Secret

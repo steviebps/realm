@@ -485,7 +485,6 @@ func TestCacheableOverTransactionalSource(t *testing.T) {
 		t.Errorf("/a/ = %s after the transaction, want 2: the cache kept the old copy", got)
 	}
 
-	// a failed transaction applies nothing
 	err = Update(ctx, c, []string{"/a/"}, func(map[string]*StorageEntry) ([]Op, error) {
 		return []Op{put("/a/", `3`), put("/"+strings.Repeat("b", bolt.MaxKeySize)+"/", `{}`)}, nil
 	})

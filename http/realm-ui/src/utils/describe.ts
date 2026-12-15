@@ -80,7 +80,6 @@ export const describeDefinition = (flag: Flag, catalog: Catalog): string[] => {
 /** How a change describes a flag's seal. */
 const SEALED = "Sealed: chambers below this one can't override it";
 
-/** How a change describes each thing a flag says about itself, when it says it. */
 const ABOUT = {
   description: (f: Flag) => f.description !== undefined && `Description: ${f.description}`,
   owner: (f: Flag) => f.owner !== undefined && `Owner: ${f.owner}`,

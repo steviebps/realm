@@ -152,8 +152,6 @@ func decodeSubtree(r io.Reader) ([]subtreeView, error) {
 	return views, nil
 }
 
-// decodeSubtreeData decodes the envelope's data, reporting whether it held
-// "chambers".
 func decodeSubtreeData(dec *json.Decoder) (views []subtreeView, found bool, err error) {
 	if err := expectDelim(dec, '{'); err != nil {
 		return nil, false, fmt.Errorf("%w: its data is not an object", errNotSubtree)

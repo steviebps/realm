@@ -170,10 +170,6 @@ func writeError(ctx context.Context, w http.ResponseWriter, status int, msg stri
 	_ = utils.WriteInterfaceWith(w, createResponseWithErrors(nil, []string{msg}), true)
 }
 
-// chamberPath returns the canonical chamber path r names below prefix (a
-// route such as "/v1/chambers"), and records it on the request's span. It
-// refuses a path under realm's reserved prefix, or one that is not valid,
-// with a 400 error.
 func chamberPath(r *http.Request, prefix string) (string, error) {
 	path := logicalPath(r, prefix)
 	trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("realm.server.logicalPath", path))

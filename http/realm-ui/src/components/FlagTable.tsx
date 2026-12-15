@@ -241,7 +241,6 @@ export const FlagRow = ({
   hiddenBy?: string;
   /** Controls at the end of the row. */
   actions?: React.ReactNode;
-  /** Controls at the end of the details panel. */
   detailActions?: React.ReactNode;
 }) => {
   const [open, setOpen] = useState(false);

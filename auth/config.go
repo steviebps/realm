@@ -309,7 +309,7 @@ func (c *Config) validate() error {
 			if len(p.HostedDomains) > 0 || len(p.AuthoritativeDomains) > 0 {
 				return fmt.Errorf("auth provider %q: hostedDomains and authoritativeDomains apply only to %q providers", p.Name, ProviderOIDC)
 			}
-			// Its groups are its teams, read from the GitHub API.
+
 			if p.GroupsClaim != "" {
 				return fmt.Errorf("auth provider %q: groupsClaim applies only to %q providers; a GitHub sign-in's groups are its teams", p.Name, ProviderOIDC)
 			}
@@ -443,8 +443,6 @@ func (c *Config) grantGroups(groups []string) ([]string, error) {
 	return out, nil
 }
 
-// parseTTL parses the positive duration value of the named setting, or
-// returns def when value is empty.
 func parseTTL(name, value string, def time.Duration) (time.Duration, error) {
 	if value == "" {
 		return def, nil

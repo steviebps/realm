@@ -55,8 +55,6 @@ func ListTree(ctx context.Context, s Storage, root string, limit int) ([]string,
 	return paths, nil
 }
 
-// subtreeTooLarge returns the error ListTree returns when more than limit
-// paths lie below root.
 func subtreeTooLarge(root string, limit int) error {
 	return fmt.Errorf("%w: %s has more than %d chambers below it", ErrSubtreeTooLarge, root, limit)
 }

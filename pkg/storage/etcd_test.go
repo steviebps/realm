@@ -119,8 +119,6 @@ func TestEtcdPrefixesAreSeparate(t *testing.T) {
 	}
 }
 
-// TestEtcdTxnTooLarge checks that a transaction beyond the cluster's
-// operation limit fails with an error naming the limit, and applies nothing.
 func TestEtcdTxnTooLarge(t *testing.T) {
 	s := newEtcd(t, etcdtest.Options(t))
 	ops := make([]Op, 0, 1000)

@@ -429,9 +429,6 @@ func TestWatchContract(t *testing.T) {
 	}
 }
 
-// TestCacheableRefusesSharedBackends checks that cacheable will not cache a
-// backend several servers share: another server's write would leave this
-// server's cache stale.
 func TestCacheableRefusesSharedBackends(t *testing.T) {
 	for _, name := range []string{"postgres", "etcd"} {
 		if _, ok := StorageOptions[name]; !ok {

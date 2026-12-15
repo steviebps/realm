@@ -46,7 +46,6 @@ func init() {
 	_, _ = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		series.Range(func(_, v any) bool {
 			s := v.(*Series)
-			// a rule not yet served is not reported
 			if n := s.n.Load(); n > 0 {
 				o.ObserveInt64(counter, n, metric.WithAttributeSet(s.attrs))
 			}

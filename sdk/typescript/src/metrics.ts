@@ -75,8 +75,6 @@ export class Evaluations {
     found.series[rule + 1]!.count++;
   }
 
-  // seriesOf returns the series of flag's default, then of each of its
-  // targeting rules, creating those not yet counted.
   #seriesOf(path: string, key: string, flag: Flag): Series[] {
     const rules = Array.isArray(flag.targeting) ? flag.targeting.length : 0;
     const series: Series[] = [];

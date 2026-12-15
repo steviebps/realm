@@ -181,7 +181,6 @@ func jitter(d time.Duration) time.Duration {
 	return d - spread/2 + rand.N(spread)
 }
 
-// sleep waits for d or until ctx is done, reporting whether d elapsed.
 func sleep(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -197,8 +196,7 @@ func sleep(ctx context.Context, d time.Duration) bool {
 // the log: at most one failure is logged every repeatLogInterval, and the
 // recovery from a run of failures only if one of them was logged.
 type failureLog struct {
-	mu sync.Mutex
-	// failures counts the current run of failures.
+	mu       sync.Mutex
 	failures int
 	// logged is when a failure was last logged, and reported whether one of
 	// the current run was.
@@ -219,8 +217,6 @@ func (l *failureLog) fail(now time.Time) (bool, int) {
 	return true, l.failures
 }
 
-// ok ends a run of failures, returning how many there were and whether to
-// log the recovery (one of them was logged).
 func (l *failureLog) ok() (int, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -641,8 +637,6 @@ func decodeChamber(data []byte) (*Chamber, error) {
 	return chamberFromRules(probe.Rules)
 }
 
-// chamberFromRules decodes a chamber's rules, as a chamber or a subtree's
-// view holds them. Rules that are absent or null are errNotChamber.
 func chamberFromRules(rules json.RawMessage) (*Chamber, error) {
 	if rules == nil || bytes.Equal(rules, []byte("null")) {
 		return nil, errNotChamber

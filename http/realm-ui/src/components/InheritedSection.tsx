@@ -26,7 +26,6 @@ const distanceLabel = (distance: number) => (distance === 1 ? 'parent' : `${dist
 /** A parent chamber gets a card when it serves flags here (never when the view is broken: then nothing is served). */
 const isCard = (entry: StackEntry): entry is LayerEntry => entry.kind === 'layer' && entry.served.length > 0;
 
-/** Flag keys in monospace, separated by commas, each with the chamber that overrides it. */
 const OverriddenList = ({ items, here }: { items: { name: string; by: string }[]; here: string }) => (
   <>
     {items.map(({ name, by }, i) => (

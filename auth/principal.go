@@ -115,8 +115,8 @@ type PathRole struct {
 // Principal is the authenticated caller of a request.
 type Principal struct {
 	Kind Kind `json:"kind"`
-	// ID is the user's email address, the API key's ID, or "admin" for the
-	// admin key.
+	// ID is the user's email address, the API key's ID, the admin key's
+	// fingerprint, or the anonymous caller's name.
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"`
 	// Provider is the sign-in provider of a user.
@@ -274,8 +274,6 @@ func (p *Principal) CanNameUser() bool {
 	return p.Kind == KindAnonymous
 }
 
-// maxNamedUser is the most characters a user ParseNamedUser accepts may
-// have.
 const maxNamedUser = 256
 
 // ErrInvalidNamedUser is matched (errors.Is) by the error ParseNamedUser

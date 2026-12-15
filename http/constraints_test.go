@@ -106,8 +106,6 @@ func TestConstraintsNameOffenders(t *testing.T) {
 	}
 }
 
-// TestConstraintsWithoutInheritance checks that without inheritance a
-// chamber's constraints bind only itself.
 func TestConstraintsWithoutInheritance(t *testing.T) {
 	stg, err := storage.NewBigCacheStorage(map[string]string{})
 	if err != nil {

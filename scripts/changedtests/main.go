@@ -104,7 +104,6 @@ func changedTests(dir, base string) ([]string, error) {
 	return lines, nil
 }
 
-// git runs git in dir and returns what it printed.
 func git(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-c", "core.quotePath=false"}, args...)...)
 	cmd.Dir = dir
@@ -126,7 +125,7 @@ type lineRange struct{ first, last int }
 func changedLines(diff string) map[string][]lineRange {
 	touched := map[string][]lineRange{}
 	var file string
-	header := false // in a file's header, before its first hunk
+	header := false
 	for line := range strings.Lines(diff) {
 		line = strings.TrimRight(line, "\r\n")
 		switch {

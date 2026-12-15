@@ -142,7 +142,6 @@ func TestWithOnBehalfOf(t *testing.T) {
 		})
 	}
 
-	// A name the header cannot carry fails the request before it is sent.
 	if _, err := c.PerformRequest(WithOnBehalfOf(ctx, "manager\r\nX-Injected: 1"), http.MethodPost, "a", body()); err == nil {
 		t.Error("a name holding a line break was sent")
 	}
@@ -153,8 +152,6 @@ func TestWithOnBehalfOf(t *testing.T) {
 	}
 }
 
-// TestPlaintextTokenWarning verifies the client warns, once, when it sends
-// its API key unencrypted to another machine.
 func TestPlaintextTokenWarning(t *testing.T) {
 	tests := []struct {
 		address string

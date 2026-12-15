@@ -59,7 +59,7 @@ func writeRawBolt(t *testing.T, dir string, buckets map[string]map[string]string
 func TestBoltCreatesItsDirectory(t *testing.T) {
 	for _, tt := range []struct {
 		name string
-		dir  string // the path option, below an empty directory
+		dir  string
 	}{
 		{"missing", "realm"},
 		{"missing parents", filepath.Join("a", "b", "realm")},

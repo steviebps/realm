@@ -81,7 +81,6 @@ test('restoring a revision names the flags someone else added or deleted since',
 test('a rebased change that builds on their change to the same flag overwrites nothing', async () => {
   const ruled = (value: boolean): Flag => ({ type: 'boolean', value, targeting: [{ value: true }] });
   const base = loaded({ a: ruled(false) }, '"1"');
-  // they changed a's default; pausing a's targeting keeps it
   const current = { value: loaded({ a: ruled(true) }, '"2"') };
   const result = await confirm(propose(base, 'Pause a', changes.pause('a', true)), io(current));
   assert.equal(result.saved, false);

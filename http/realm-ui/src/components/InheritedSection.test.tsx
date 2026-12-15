@@ -18,7 +18,6 @@ type Options = {
   onRetry?: () => Promise<unknown>;
 };
 
-/** Renders the inherited section of the chamber lineage is the lineage of. */
 const renderSection = (lineage: Lineage | null, here: string, options: Options = {}) =>
   renderWithApp(
     <InheritedSection
@@ -48,7 +47,6 @@ const openDetails = async (user: ReturnType<typeof renderSection>['user'], name:
   return within(document.getElementById(button.getAttribute('aria-controls')!)!);
 };
 
-/** /prod/eu/ overrides beta; /prod/ serves gamma and is overridden on beta; / serves delta and is overridden on gamma. */
 const lineage: Lineage = {
   inheritable: true,
   layers: [

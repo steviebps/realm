@@ -60,8 +60,6 @@ the key, as the key's claim; with auth on, only a delegate key may name one.`,
 	},
 }
 
-// listChildren returns the names of the chambers directly below path, or nil
-// if they cannot be listed.
 func listChildren(cmd *cobra.Command, path string) []string {
 	var names []string
 	err := runChamberRequest(cmd, chamberRequest{

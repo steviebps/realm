@@ -40,8 +40,7 @@ type snapshot interface {
 type viewSet struct {
 	mu sync.RWMutex
 	// views holds the view of each path; nil until the first change.
-	views map[string]*ChamberEntry
-	// version counts the changes.
+	views   map[string]*ChamberEntry
 	version uint64
 	// refreshed is when the views last changed.
 	refreshed time.Time

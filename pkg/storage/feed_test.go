@@ -39,7 +39,6 @@ func (s *fakeSession) runs() []time.Time {
 	return append([]time.Time(nil), s.starts...)
 }
 
-// testFeed returns a changeFeed with short durations.
 func testFeed(t *testing.T, retry, maxRetry, stale time.Duration) *changeFeed {
 	t.Helper()
 	f := newChangeFeed(feedConfig{name: "test", retry: &retry, maxRetry: &maxRetry, staleAfter: &stale})

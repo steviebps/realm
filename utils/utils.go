@@ -69,7 +69,6 @@ func OpenFile(fileName string) (io.ReadCloser, error) {
 // unset or empty environment variable.
 var ErrEmptyRef = errors.New("names nothing: the variable is unset or empty")
 
-// filePrefix begins a file reference, ${file:/path}.
 const filePrefix = "file:"
 
 // ResolveRef returns the value that s refers to, and whether s is a

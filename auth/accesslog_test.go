@@ -69,8 +69,6 @@ func kinds(page AccessLogPage) []string {
 	return out
 }
 
-// refreshed reads what changed in storage since a last looked, as a
-// server does when it reloads its keys.
 func refreshed(t *testing.T, a *Authenticator) *AccessLog {
 	t.Helper()
 	l := a.AccessLog()
@@ -344,7 +342,6 @@ func TestAccessLogTampering(t *testing.T) {
 	}
 }
 
-// recordSig returns the signature stored with the entry at seq.
 func recordSig(t *testing.T, strg storage.Storage, seq uint64) string {
 	t.Helper()
 	e, err := strg.Get(context.Background(), entryKey(seq))

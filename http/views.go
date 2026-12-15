@@ -93,7 +93,6 @@ type viewGeneration struct {
 	scans map[string]*sharedCall[struct{}]
 }
 
-// sharedCall is one read that callers share.
 type sharedCall[T any] struct {
 	// done is closed once val and err are set.
 	done chan struct{}

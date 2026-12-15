@@ -95,8 +95,6 @@ func (s *authTestServer) signIn(t *testing.T, email string) *http.Client {
 	return browser
 }
 
-// mintKey creates the key body describes as admin, a signed-in
-// administrator.
 func (s *authTestServer) mintKey(t *testing.T, admin *http.Client, body string) createdKey {
 	t.Helper()
 	status, out := call(t, admin, http.MethodPost, s.URL+"/v1/keys", body, "")

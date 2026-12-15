@@ -190,7 +190,6 @@ func (s cacheScanner) ScanKeys(ctx context.Context, prefix string) iter.Seq2[str
 	return s.scanner.ScanKeys(ctx, prefix)
 }
 
-// transactionalCacheable is a CacheableStorage over a Transactional source.
 type transactionalCacheable struct {
 	*CacheableStorage
 	source Transactional
@@ -344,9 +343,6 @@ func unversioned(entry *StorageEntry) *StorageEntry {
 	return &e
 }
 
-// beginRead returns the write generation a read of key starts at, and whether
-// the read may use the cache: not while key's cache entry is stale, unless
-// dropping it succeeds now.
 func (c *CacheableStorage) beginRead(ctx context.Context, key string) (gen uint64, cached bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

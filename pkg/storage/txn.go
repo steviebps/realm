@@ -198,8 +198,6 @@ func updateTransactional(ctx context.Context, t Transactional, keys []string, fn
 	return ErrConflict
 }
 
-// readEntries reads each key as stored (through UpdateReader when s
-// implements it), mapping missing entries to nil.
 func readEntries(ctx context.Context, s Storage, keys []string) (map[string]*StorageEntry, error) {
 	get := s.Get
 	if r, ok := s.(UpdateReader); ok {

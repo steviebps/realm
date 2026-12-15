@@ -433,8 +433,6 @@ func (f *FileStorage) LockUpdate(ctx context.Context, _ []string) (func(), error
 	}, nil
 }
 
-// lockFile takes the lock file in the store's directory, polling with
-// backoff until another process releases it or ctx is done.
 func (f *FileStorage) lockFile(ctx context.Context) (func(), error) {
 	if err := os.MkdirAll(f.path, 0o700); err != nil {
 		return nil, err

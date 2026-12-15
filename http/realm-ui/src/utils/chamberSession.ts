@@ -119,7 +119,6 @@ export const changedFlags = (a: Chamber | null, b: Chamber | null): string[] => 
 export type AddCheck = {
   /** The name as typed, trimmed. */
   name: string;
-  /** A parent's definition the new one would override, when there is one. */
   inherited?: Served;
   /** The farthest parent that seals the flag: this chamber cannot define it. */
   sealedBy?: string;

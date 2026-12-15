@@ -56,7 +56,6 @@ func newChamberReader(chambers *storage.Chambers, brk *broker, timeout time.Dura
 	return &chamberReader{chambers: chambers, views: newSharedViews(chambers, brk, timeout)}
 }
 
-// readResult is what Read read: the response's data, and its headers.
 type readResult struct {
 	// Data is the response's data: a chamber, a lineage (Layers), or names.
 	Data json.RawMessage
