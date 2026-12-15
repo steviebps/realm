@@ -24,6 +24,7 @@ import type {
   WireChamber,
 } from '../models/response.ts';
 
+/** A request the UI sent. */
 export type Call = {
   method: string;
   /** The URL as sent. */

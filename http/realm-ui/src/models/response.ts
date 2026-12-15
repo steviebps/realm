@@ -125,6 +125,7 @@ export type Provider = {
   type: 'oidc' | 'github';
 };
 
+/** Who is signed in, and how to sign in when nobody is. */
 export type Me = {
   authEnabled: boolean;
   user: Principal | null;

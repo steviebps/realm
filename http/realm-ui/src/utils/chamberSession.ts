@@ -158,6 +158,7 @@ export type RowActions = {
   paused: boolean;
 };
 
+/** What the row of own's flag name lets the user do. */
 export const rowActions = (own: Chamber, prov: Provenance | null, name: string): RowActions => {
   const flag = own.rules[name];
   const hiddenBy = get(prov?.sealedBy, name);

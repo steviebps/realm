@@ -34,6 +34,7 @@ export const Mono = ({ children }: { children: React.ReactNode }) => (
 export const ChamberRef = ({ path, here }: { path: string; here: string }) =>
   path === here ? 'this chamber' : <Mono>{path}</Mono>;
 
+/** A link to the chamber at path, shown as the path in monospace. */
 export const PathLink = ({ path, children }: { path: string; children?: React.ReactNode }) => (
   <Link
     to={encodePath(trimSuffix(path, '/')) || '/'}

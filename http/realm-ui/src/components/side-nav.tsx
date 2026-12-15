@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { trimSuffix } from '../utils/strings';
 
+/** The chambers directly beneath the current one, drawn as branches of a tree. */
 export const SideNav = ({ directories }: { directories: string[] }) => {
   return (
     <nav aria-label="Child chambers">
