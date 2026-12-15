@@ -321,8 +321,41 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 - **Storage backends self-register** in `pkg/storage/storage.go`'s
   `StorageOptions` map via a `StorageCreator` factory. `ValidatePath` rejects
   `..`.
-- **Keep exported godoc comments** — the codebase has good doc discipline; match
-  it.
+- **Comment only what the code cannot say:** a caller's contract, or the
+  reason a competent reader would otherwise misread or "fix" the code.
+  Anything else repeats the code, and it is the first thing to go stale.
+  - Every exported Go name and package, and every exported TypeScript
+    symbol, has a doc comment. It states what the signature cannot: the
+    result or effect, errors and sentinels, edge cases (nil, empty), units
+    and bounds, cleanup the caller owes, and concurrency beyond the
+    language's default. A Go doc comment starts with the name. It restates
+    no types, renames no parameters, and does not state Go's defaults (a
+    context cancels the call; reads are safe). Test functions need one only
+    when their name cannot say what they check.
+  - Comment unexported code only when a caller would otherwise read its body,
+    or when it holds an invariant, unit, or sentinel that its name and type
+    do not show.
+  - A doc comment states the contract; how the code works stays in the body.
+    There a comment gives only the why: a non-obvious choice, a workaround and
+    its issue, the spec followed, an ordering rule, a departure from idiom,
+    or another symbol (named) that must change with it. Never narrate the
+    lines that follow.
+  - Always explain deliberate inaction: a discarded error, an empty case or
+    catch, a fall-through, a goroutine whose exit is not obvious.
+  - Before explaining code, try to make it need no explanation: a better
+    name, a named constant, an extracted function.
+  - Don't copy what the code holds (values, lists, control flow) into prose:
+    link to it (`[Name]`, `{@link Name}`).
+  - Write only claims checked against code you have read. Treat existing
+    comments as claims to check, not facts.
+  - Fix the comments a change makes wrong, in that change. Re-read the
+    comments in and on each changed function, and the type or package doc
+    when exported behavior changes. After a rename, a removal, or a changed
+    value, search the repository and its docs for the old one.
+  - Never write commented-out code, history ("previously…"), dates, bylines,
+    or banners; history and the reasoning behind a change go in its commit
+    message and PR. A TODO carries an issue link and what will resolve it. A
+    `Deprecated:` or `@deprecated` note names the replacement.
 
 ## Recipes
 
