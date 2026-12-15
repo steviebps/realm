@@ -135,8 +135,9 @@ func (s *GrantStore) Remove(ctx context.Context, id, removedBy string) error {
 	return err
 }
 
-// List returns the stored grants, oldest first, then the config's, highest
-// role first. It lists no stored grant that gives nothing (see counts).
+// List returns the stored grants, oldest first (by ID among those stored at
+// the same moment), then the config's, highest role first. It lists no stored
+// grant that gives nothing (see counts).
 func (s *GrantStore) List(ctx context.Context) ([]ListedGrant, error) {
 	if err := s.log.refresh(ctx); err != nil {
 		return nil, fmt.Errorf("could not read stored grants: %w", err)

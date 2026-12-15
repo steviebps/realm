@@ -55,8 +55,10 @@ func TestGrantsAPI(t *testing.T) {
 	for _, g := range list {
 		got = append(got, g.Source+" "+g.Role+" "+g.ID)
 	}
-	if want := []string{"stored editor " + dev.ID, "stored viewer " + partner.ID, "config admin ", "config viewer "}; !slices.Equal(got, want) {
-		t.Errorf("GET /v1/grants = %q, want %q", got, want)
+	// grants stored back to back may share a timestamp, so which comes first
+	// is the store's to say (auth.TestGrantStoreListOrder)
+	if len(got) != 4 || !slices.Contains(got[:2], "stored editor "+dev.ID) || !slices.Contains(got[:2], "stored viewer "+partner.ID) || !slices.Equal(got[2:], []string{"config admin ", "config viewer "}) {
+		t.Errorf("GET /v1/grants = %q, want the stored grants %s and %s in either order, then the config's admin and viewer", got, dev.ID, partner.ID)
 	}
 
 	if status, out := call(t, admin, http.MethodDelete, srv.URL+"/v1/grants/"+dev.ID, "", ""); status != http.StatusNoContent {
