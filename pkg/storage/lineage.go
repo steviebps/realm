@@ -166,8 +166,6 @@ func (l *Lineage) Ancestry() (*Ancestry, error) {
 	return a, nil
 }
 
-// ancestorErr returns the farthest ancestor's Err: the one a top-down walk
-// meets first.
 func (l *Lineage) ancestorErr() error {
 	for i := len(l.Layers) - 1; i > 0; i-- {
 		if err := l.Layers[i].Err; err != nil {
@@ -288,7 +286,6 @@ func (l *Lineage) Revision() uint64 {
 	return rev
 }
 
-// sealedIn returns the keys of the flags c seals; c may be nil.
 func sealedIn(c *realm.Chamber) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		if c == nil {

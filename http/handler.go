@@ -161,7 +161,8 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 		notify = func(...string) {}
 		go func() {
 			for c := range feed.Watch(ctx) {
-				// metadata keys never match a chamber watcher
+				// metadata is never a chamber: announcing it would wake every
+				// subtree watch at / and discard the shared reads (sharedViews)
 				if !storage.IsReservedPath(c.Key) {
 					brk.Notify(c.Key)
 				}

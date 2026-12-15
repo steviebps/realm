@@ -74,7 +74,6 @@ export type Lineage = {
 export type Revision = {
   revision: number;
   time: string;
-  /** Who made the change, as realm authenticated them: a user's email, `key:<name> (<id>)`, or `key:admin (<fingerprint>)`. */
   actor: string;
   /**
    * The user a delegate key said it made the change for: the key's claim, which realm does not verify. Omitted when
@@ -126,7 +125,6 @@ export type Provider = {
   type: 'oidc' | 'github';
 };
 
-/** Who is signed in, and how to sign in when nobody is. */
 export type Me = {
   authEnabled: boolean;
   user: Principal | null;
@@ -300,7 +298,6 @@ export type AccessLogEntry = {
   kind: AccessLogEntryKind;
   /** The hash of the entry before. */
   prev?: string;
-  /** The fingerprint of the key that signed the entry; absent when it is unsigned. */
   signedBy?: string;
   /** The key created or revoked. */
   key?: ApiKey;

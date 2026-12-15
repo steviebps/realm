@@ -124,7 +124,6 @@ func (p *stallProxy) resume() {
 	p.conns = open
 }
 
-// throughProxy returns rawURL with its host replaced by the proxy's.
 func (p *stallProxy) throughProxy(t *testing.T, rawURL string) string {
 	t.Helper()
 	u, err := url.Parse(rawURL)
@@ -281,8 +280,6 @@ func TestPostgresWatchAfterRevisionRegression(t *testing.T) {
 	next(Change{Rev: 4, Key: "/next/"})
 }
 
-// TestPostgresSessionDefaults checks the timeouts realm gives its sessions,
-// and that a setting from the connection string wins over them.
 func TestPostgresSessionDefaults(t *testing.T) {
 	ctx := context.Background()
 	base := pgtest.URL(t)

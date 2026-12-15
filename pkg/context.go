@@ -78,7 +78,6 @@ func (ec EvaluationContext) now() time.Time {
 	return time.Now()
 }
 
-// withDefaults returns a copy of ec that falls back to the provided attributes.
 func (ec EvaluationContext) withDefaults(defaults map[string]string) EvaluationContext {
 	ec.defaults = defaults
 	return ec

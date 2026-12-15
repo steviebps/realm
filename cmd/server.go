@@ -208,8 +208,6 @@ func drainOnShutdown(server *http.Server, drainStreams chan<- struct{}) {
 	server.RegisterOnShutdown(func() { close(drainStreams) })
 }
 
-// defaultPort is the port the server listens on when neither --port nor the
-// config names one.
 const defaultPort = "8080"
 
 // serverErrorLog routes what net/http logs itself (failed TLS handshakes,
@@ -232,8 +230,6 @@ func (w serverLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// certCheckInterval is how often the server checks its certificate files for
-// a renewed certificate.
 var certCheckInterval = time.Minute
 
 // certReloader serves the TLS certificate in certFile and keyFile, and loads
@@ -264,7 +260,6 @@ func newCertReloader(ctx context.Context, certFile, keyFile string) (*certReload
 	return c, nil
 }
 
-// lastModified returns when the certificate or its key last changed.
 func (c *certReloader) lastModified() (time.Time, error) {
 	var latest time.Time
 	for _, name := range []string{c.certFile, c.keyFile} {
@@ -335,7 +330,6 @@ func redactOption(name, value string) string {
 	case !loggableOption(name), strings.Contains(strings.ToLower(value), "password"):
 		return "xxxxx"
 	case !strings.Contains(value, "@"):
-		// no user info
 		return value
 	}
 	if u, err := url.Parse(value); err == nil && u.User != nil {

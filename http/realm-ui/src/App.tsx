@@ -91,7 +91,6 @@ const UserMenu = ({ path }: { path: string }) => {
   const [keysOpen, setKeysOpen] = useState(false);
   if (!me.user) return null;
   const { isAdmin } = me;
-  // a user's role can differ from chamber to chamber: show the one here
   const role = roleAt(me, path);
   return (
     <div className="flex flex-wrap items-center gap-2">

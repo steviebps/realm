@@ -14,9 +14,7 @@ const signedIn = (role: Role, paths?: PathRole[]): Me => ({
 });
 
 test("a user's role on a chamber is the highest among the paths that cover it", () => {
-  // a viewer of every chamber who edits the tenants' chambers
   const support = signedIn('viewer', [{ path: '/prod/tenants/', role: 'editor' }]);
-  // a user who may use only the regions' chambers
   const compliance = signedIn('none', [{ path: '/prod/regions/', role: 'editor' }]);
   const cases: [Me, string, Role][] = [
     [support, '/', 'viewer'],

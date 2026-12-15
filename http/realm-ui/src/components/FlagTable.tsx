@@ -34,7 +34,6 @@ export const Mono = ({ children }: { children: React.ReactNode }) => (
 export const ChamberRef = ({ path, here }: { path: string; here: string }) =>
   path === here ? 'this chamber' : <Mono>{path}</Mono>;
 
-/** A link to the chamber at path, shown as the path in monospace. */
 export const PathLink = ({ path, children }: { path: string; children?: React.ReactNode }) => (
   <Link
     to={encodePath(trimSuffix(path, '/')) || '/'}
@@ -241,7 +240,6 @@ export const FlagRow = ({
   hiddenBy?: string;
   /** Controls at the end of the row. */
   actions?: React.ReactNode;
-  /** Controls at the end of the details panel. */
   detailActions?: React.ReactNode;
 }) => {
   const [open, setOpen] = useState(false);

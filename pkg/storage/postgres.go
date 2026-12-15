@@ -35,9 +35,7 @@ import (
 type PostgresStorage struct {
 	pool   *pgxpool.Pool
 	tracer trace.Tracer
-
-	// feed runs the Watches (see changeFeed).
-	feed *changeFeed
+	feed   *changeFeed
 }
 
 var (
@@ -277,8 +275,6 @@ func migrate(ctx context.Context, pool *pgxpool.Pool) error {
 // refuse with serialization failures.
 var readCommitted = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 
-// key normalizes a storage key: every key ends in a slash, like the paths the
-// server uses.
 func key(k string) string {
 	return utils.EnsureTrailingSlash(k)
 }

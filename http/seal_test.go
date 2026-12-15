@@ -87,7 +87,6 @@ func TestSealedFlags(t *testing.T) {
 		t.Errorf("evaluate: %d %s", status, out.Data)
 	}
 
-	// the layers view names the seals and what they hide
 	status, resp, raw := getLayers(t, nil, base+"/t/a/?inherit=layers", "")
 	if status != http.StatusOK {
 		t.Fatalf("layers: %d %s", status, raw)

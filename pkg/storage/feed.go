@@ -64,8 +64,7 @@ type feedSession interface {
 
 // feedWatch is one running Watch.
 type feedWatch struct {
-	out chan<- Change
-	// session reads its changes.
+	out     chan<- Change
 	session feedSession
 	// caughtUpAt is when it last caught up with the backend (or started),
 	// in Unix nanoseconds.

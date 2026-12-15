@@ -85,7 +85,6 @@ func requireAdmin(h http.Handler) http.Handler {
 	})
 }
 
-// unauthorized refuses a request without valid credentials, saying why.
 func unauthorized(w http.ResponseWriter, r *http.Request, message string) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="realm"`)
 	respondErr(r.Context(), w, withStatus(http.StatusUnauthorized, errors.New(message)))
@@ -280,8 +279,6 @@ func handleAccess(log *auth.AccessLog) http.Handler {
 	})
 }
 
-// uintQuery returns the query parameter name as a whole number; 0 when it
-// is absent.
 func uintQuery(q url.Values, name string) (uint64, error) {
 	v := q.Get(name)
 	if v == "" {

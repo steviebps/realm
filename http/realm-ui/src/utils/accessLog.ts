@@ -1,8 +1,6 @@
 import type { AccessGrant, AccessLogEntry, ProviderSettings } from '../models/response';
 import { plural } from './strings';
 
-// The access log in words, for the Access page (components/AccessPage).
-
 /** The Access page's route, below /ui: beneath /_realm/, which no chamber's path can be. */
 export const ACCESS_PAGE = '/_realm/access';
 

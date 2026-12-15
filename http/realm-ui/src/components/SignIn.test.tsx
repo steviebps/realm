@@ -4,8 +4,6 @@ import { screen } from '@testing-library/react';
 import { renderWithApp } from '../test/render.tsx';
 import { SignIn } from './SignIn.tsx';
 
-// The sign-in screen: a link per provider, returning to the page opened.
-
 test('sign-in links each provider, returning to the page the browser opened', () => {
   window.history.replaceState(null, '', '/ui/prod/eu/?tab=keys');
   renderWithApp(

@@ -9,9 +9,9 @@ import (
 	"github.com/steviebps/realm/auth"
 )
 
-// TestGrantsAPI checks /v1/grants: administrators, signed in or with the
-// admin key, store grants, which sign users in, and remove them; everyone
-// lists the config's grants after the stored ones.
+// TestGrantsAPI checks /v1/grants: only administrators, signed in or with the
+// admin key, may store, list, and remove grants; a stored grant signs users
+// in; and the list puts the config's grants after the stored ones.
 func TestGrantsAPI(t *testing.T) {
 	srv := newAuthTestServerWith(t, auth.AccessConfig{
 		Admins:  auth.Grants{{Emails: []string{"admin@example.com"}}},
@@ -38,7 +38,6 @@ func TestGrantsAPI(t *testing.T) {
 		t.Errorf("stored grant = %+v", partner)
 	}
 
-	// the grant signs dev@other.io in, as an editor of /prod/ alone
 	devBrowser := srv.signIn(t, "dev@other.io")
 	if status, out := call(t, devBrowser, http.MethodPost, srv.URL+"/v1/chambers/prod/", chamberBody, ""); status != http.StatusCreated {
 		t.Errorf("dev writing /prod/ = %d %v", status, out.Errors)

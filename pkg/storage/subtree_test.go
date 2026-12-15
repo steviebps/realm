@@ -386,7 +386,6 @@ func testWalkTreeWithoutInheritance(t *testing.T, scan bool) {
 		t.Errorf("views =\n  %q\nwant\n  %q", got, want)
 	}
 
-	// a root without a chamber is empty
 	views, err = walkPaths(t, NewChambers(src, false), "/staging/")
 	if err != nil {
 		t.Fatal(err)

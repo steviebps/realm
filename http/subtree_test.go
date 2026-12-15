@@ -89,8 +89,6 @@ func (v subtreeView) describe() string {
 	return v.Path + "={" + strings.Join(parts, " ") + "}"
 }
 
-// getSubtree reads the subtree at url (a chamber URL), returning the status,
-// the entries, and the raw body.
 func getSubtree(t *testing.T, url, token string) (*http.Response, []subtreeView, string) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, url, nil)
@@ -382,8 +380,6 @@ func (e sseEvent) String() string {
 	return e.name + " " + e.data.Path
 }
 
-// openSubtreeStream opens the stream at url, with token unless it is empty,
-// and returns its events.
 func openSubtreeStream(t testing.TB, url, token string) <-chan sseEvent {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, url, nil)
@@ -402,7 +398,6 @@ func openSubtreeStream(t testing.TB, url, token string) <-chan sseEvent {
 	return sseEvents(resp.Body)
 }
 
-// sseEvents returns the events of the server-sent event stream body.
 func sseEvents(body io.Reader) <-chan sseEvent {
 	out := make(chan sseEvent, 1024)
 	go func() {
@@ -470,8 +465,6 @@ func untilSynced(t *testing.T, events <-chan sseEvent) []string {
 	}
 }
 
-// expectEvents reads exactly want's events, then checks that no other
-// arrives soon.
 func expectEvents(t *testing.T, events <-chan sseEvent, want ...string) {
 	t.Helper()
 	var got []string

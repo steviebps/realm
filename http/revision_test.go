@@ -34,7 +34,6 @@ func newRevisionTestServer(t *testing.T) string {
 	return newInheritableTestServerOn(t, deleteBackends["boltdb"](t)).URL
 }
 
-// getRevision reads the chamber at url and returns its revision.
 func getRevision(t *testing.T, url string) uint64 {
 	t.Helper()
 	resp, out := do(t, http.MethodGet, url, "", nil)

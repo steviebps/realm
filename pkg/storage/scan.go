@@ -68,7 +68,6 @@ func scanSkips(prefix, key string) bool {
 	return prefix == "/" && IsReservedPath(key)
 }
 
-// scanKeysOf yields the key of each entry entries yields.
 func scanKeysOf(entries iter.Seq2[*StorageEntry, error]) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
 		for e, err := range entries {

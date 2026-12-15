@@ -139,7 +139,6 @@ func deriveSigner(secret string) (*logSigner, error) {
 
 // adminKeyHash is an admin key's hash, as the config lists it.
 type adminKeyHash struct {
-	// sum is the SHA-256 of the key, in hex.
 	sum string
 	// id is the key's fingerprint, which history and the access log name
 	// the key by. It is not sum, which checks the key.

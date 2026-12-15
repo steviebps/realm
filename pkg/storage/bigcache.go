@@ -375,7 +375,6 @@ func (f *BigCacheStorage) scan(ctx context.Context, name, prefix string, values 
 				fail(err)
 				return
 			}
-			// "/a/b/_bc" holds the entry at "/a/b/"
 			dir, ok := strings.CutSuffix(record.Key(), "/_"+bigCacheEntryKey)
 			key := dir + "/"
 			if !ok || !strings.HasPrefix(key, prefix) || scanSkips(prefix, key) {

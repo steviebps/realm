@@ -79,8 +79,6 @@ func (c *Chamber) Evaluate(ec EvaluationContext) (map[string]EvaluatedFlag, time
 	return flags, c.nextScheduleChange(ec.at)
 }
 
-// nextScheduleChange returns the earliest schedule bound of any targeting rule
-// in the chamber that is after t, or the zero time when there is none.
 func (c *Chamber) nextScheduleChange(t time.Time) time.Time {
 	var next time.Time
 	for _, f := range c.Rules {
@@ -132,7 +130,6 @@ func NewChamberEntry(c *Chamber, attributes map[string]string) *ChamberEntry {
 	}
 }
 
-// context returns ec falling back to the entry's process-wide attributes.
 func (c *ChamberEntry) context(ec EvaluationContext) EvaluationContext {
 	ec = ec.withDefaults(c.attributes)
 	ec.version = c.version

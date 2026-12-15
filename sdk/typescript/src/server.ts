@@ -91,7 +91,6 @@ export class ServerClient {
   // What the client follows: one chamber at a path, or with a template, the
   // subtree below its root. Nothing else depends on which (see Source).
   readonly #source: Source;
-  // What counts the values served, with the meter option.
   readonly #evaluations: Evaluations | undefined;
   // The background refresh, while started.
   #running: { controller: AbortController; following: Following } | undefined;

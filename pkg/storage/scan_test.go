@@ -53,7 +53,6 @@ var scanTreeEntries = map[string]string{
 // scanPrefixes are the prefixes the Scanner tests read.
 var scanPrefixes = []string{"/", "/prod/", "/prod", "/a/", "/a/b/", "/prod/us/canary/", "/nope/", "/broken/", "/_realm/"}
 
-// newScanTree returns a fresh instance of a Scanner holding scanTreeEntries.
 func newScanTree(t *testing.T, open func(t *testing.T) Scanner) Scanner {
 	t.Helper()
 	s := open(t)

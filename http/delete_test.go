@@ -104,7 +104,6 @@ func TestRecursiveDelete(t *testing.T) {
 				t.Errorf("root listing = %v, want [other/ testing2/]", names)
 			}
 
-			// each deleted chamber records the deletion in its own history
 			_, out = do(t, http.MethodGet, srv.URL+"/v1/history/testing/child/grand/", "", nil)
 			var revs []Revision
 			if err := json.Unmarshal(out.Data, &revs); err != nil || len(revs) != 2 || revs[0].Operation != DeleteOperation {

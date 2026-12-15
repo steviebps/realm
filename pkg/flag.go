@@ -320,9 +320,6 @@ func (f *Flag) CustomValueFor(flagKey string, ec EvaluationContext, v any) error
 	return err
 }
 
-// customValue unmarshals the flag value for ec into v, as CustomValueFor
-// does, and returns the index of the targeting rule that served it, or -1
-// for the default.
 func (f *Flag) customValue(flagKey string, ec EvaluationContext, v any) (int, error) {
 	if f.Type != "custom" {
 		return -1, fmt.Errorf("flag with type %q could not be converted for unmarshalling", f.Type)

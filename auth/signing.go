@@ -22,8 +22,6 @@ type logSigner struct {
 	id string
 }
 
-// keyID returns a signing key's fingerprint: the first 16 hex digits of
-// the SHA-256 of its public key (PKIX DER).
 func keyID(pub *ecdsa.PublicKey) string {
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {

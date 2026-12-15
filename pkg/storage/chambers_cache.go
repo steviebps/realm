@@ -30,7 +30,6 @@ const maxViewBytes = 8 << 20
 // Parsed chambers are shared by every read that finds them, so they must not
 // be modified; Lineage.Merge never does.
 type viewCache struct {
-	// maxParsed and maxViews bound parsedBytes and viewBytes.
 	maxParsed, maxViews int
 
 	mu          sync.RWMutex

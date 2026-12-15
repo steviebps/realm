@@ -136,7 +136,6 @@ func TestConsultedAncestors(t *testing.T) {
 	}
 }
 
-// layerSummary describes a layer as "path=status{keys}" for compact assertions.
 func layerSummary(l Layer) string {
 	switch {
 	case l.Err != nil:
@@ -760,8 +759,6 @@ func layersOf(s Storage) LayerReader {
 	}
 }
 
-// viewVersion returns the revision of the inherited view at p, failing the
-// test when it cannot be read.
 func viewVersion(t *testing.T, c *Chambers, p string) uint64 {
 	t.Helper()
 	e, err := c.View(context.Background(), p)

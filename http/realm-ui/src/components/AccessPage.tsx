@@ -153,7 +153,6 @@ const CheckpointButton = ({
   className?: string;
   title: string;
   write: () => Promise<AccessLogEntry>;
-  /** What the checkpoint does. */
   children: ReactNode;
 }) => {
   const queryClient = useQueryClient();

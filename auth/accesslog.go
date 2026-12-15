@@ -72,7 +72,7 @@ const (
 	CheckpointRepaired = "repaired"
 )
 
-// The actors of entries realm writes itself, and of those a config starts.
+// The actors of entries realm writes itself, and of a config loaded.
 const (
 	actorRealm  = "realm"
 	actorConfig = "config"
@@ -83,8 +83,7 @@ type Entry struct {
 	Seq  uint64    `json:"seq"`
 	Time time.Time `json:"time"`
 	// Actor is who made the change, as chamber history names it: "config"
-	// for a config loaded, or what it set off, and "realm" for what realm
-	// does by itself.
+	// for a config loaded, and "realm" for what realm does by itself.
 	Actor string    `json:"actor"`
 	Kind  EntryKind `json:"kind"`
 	// Prev is the hash of the entry before (hashBody); "" for the first.
@@ -159,7 +158,6 @@ type logHead struct {
 	Checkpoint uint64 `json:"checkpoint,omitempty"`
 }
 
-// The reasons of a LogProblem.
 const (
 	// problemSignature: an entry is unsigned, or not signed by a key realm
 	// knows, or its signature fails.
@@ -252,8 +250,6 @@ func emptyView() *accessView {
 	return &accessView{state: AccessState{Keys: map[string]Key{}, Grants: map[string]StoredGrant{}}}
 }
 
-// clone returns a copy of v that can be changed: its keys and grants are
-// its own.
 func (v *accessView) clone() *accessView {
 	n := *v
 	n.state = v.state.clone()
@@ -295,7 +291,6 @@ func (v *accessView) apply(e *Entry, hash, current string) {
 	}
 }
 
-// clone returns a copy of st whose keys and grants are its own.
 func (st *AccessState) clone() AccessState {
 	keys := maps.Clone(st.Keys)
 	if keys == nil {
@@ -944,8 +939,6 @@ func (l *AccessLog) Confirm(ctx context.Context, actor string) (LoggedEntry, err
 	})
 }
 
-// writeCheckpoint writes the checkpoint that checkpoint makes from the
-// current view, in a span named span, as an admin's Repair and Confirm do.
 func (l *AccessLog) writeCheckpoint(ctx context.Context, span string, checkpoint func(*accessView, *logHead) (*Entry, error)) (LoggedEntry, error) {
 	ctx, s := otel.Tracer("github.com/steviebps/realm").Start(ctx, span)
 	defer s.End()

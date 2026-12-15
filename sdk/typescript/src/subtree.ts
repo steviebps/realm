@@ -54,7 +54,6 @@ export class Subtree implements Feed {
 
   // Called with each view the subtree starts holding.
   readonly #onView: ((view: View) => void) | undefined;
-  // Called after each read with the views it could not build.
   readonly #onUnbuilt: ((unbuilt: Unbuilt[]) => void) | undefined;
 
   /**

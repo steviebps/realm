@@ -6,8 +6,6 @@ import { FakeRealm, failure } from '../test/server.ts';
 import { renderWithApp } from '../test/render.tsx';
 import { HistoryDrawer } from './HistoryDrawer.tsx';
 
-// A chamber's change history against a fake realm: each revision, who made it, and restoring one.
-
 /** A fake realm whose /prod/ chamber was saved three times, the last by a delegate key for a user, then deleted. */
 const withHistory = () => {
   const server = new FakeRealm()

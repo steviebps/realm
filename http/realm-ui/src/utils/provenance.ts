@@ -155,7 +155,6 @@ export const provenance = (lineage: Lineage): Provenance => {
     else inherited[name] = served;
   }
 
-  /** Whether a seal hides the definition of key at path. */
   const hides = (key: string, path: string) => get(hiddenAt, key)?.includes(path) === true;
 
   // ancestorsOf is nearest first, so the index says how many levels up

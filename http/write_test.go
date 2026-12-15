@@ -108,7 +108,6 @@ func TestChamberWriter(t *testing.T) {
 		t.Fatalf("replacing the broken chamber: %v", err)
 	}
 
-	// a recursive delete removes and announces every chamber below
 	if _, err := w.Write(ctx, put("/a/x/", `{"rules":{}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -192,8 +191,6 @@ func TestCheckBelowHonorsSeals(t *testing.T) {
 	}
 }
 
-// TestWriteBelowBrokenParentStatus checks that the server refuses a write
-// below a chamber that cannot be parsed with 409, naming that chamber.
 func TestWriteBelowBrokenParentStatus(t *testing.T) {
 	stg := newBigCache(t)
 	if err := stg.Put(context.Background(), storage.StorageEntry{Key: "/b/", Value: []byte(`{"rules":{"x":{"type":"boolean","value":"no"}}}`)}); err != nil {

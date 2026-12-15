@@ -293,7 +293,7 @@ func TestRolloutDistribution(t *testing.T) {
 	const (
 		n         = 20000
 		percent   = 30.0
-		tolerance = 2.0 // percentage points
+		tolerance = 2.0
 	)
 	r := &Rollout{Percentage: percent}
 
@@ -355,7 +355,6 @@ func TestChamberEntryUsesProcessAttributes(t *testing.T) {
 	if on, _ := prod.BoolValue("beta", false); on {
 		t.Error("expected flag off in prod")
 	}
-	// A request attribute overrides the process attribute.
 	ec := EvaluationContext{Attributes: map[string]string{"environment": "staging"}}
 	if on, _ := prod.BoolValueFor("beta", ec, false); !on {
 		t.Error("expected request attribute to override process attribute")

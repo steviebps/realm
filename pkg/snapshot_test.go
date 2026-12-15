@@ -12,9 +12,6 @@ import (
 	"github.com/steviebps/realm/client"
 )
 
-// TestUnsupportedFlagsLoggedOnce checks that a chamber snapshot warns about
-// each flag this SDK cannot fully evaluate once, as a subtree snapshot does,
-// however often the chamber changes.
 func TestUnsupportedFlagsLoggedOnce(t *testing.T) {
 	c, err := client.NewHttpClient(&client.HttpClientConfig{Address: "http://127.0.0.1:1"})
 	if err != nil {

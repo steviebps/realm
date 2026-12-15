@@ -61,7 +61,6 @@ func parsePathTemplate(s string) (*pathTemplate, error) {
 	return t, nil
 }
 
-// parseSegment parses one non-empty template segment.
 func parseSegment(seg string) (templateSegment, error) {
 	if !strings.ContainsAny(seg, "{}") {
 		if seg == "." || seg == ".." {

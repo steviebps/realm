@@ -284,8 +284,6 @@ func NewRealm(options ...RealmOption) (*Realm, error) {
 	return rlm, nil
 }
 
-// defaultLogger writes JSON lines to standard error, or human-readable ones
-// when it is a terminal (REALM_LOG_FORMAT=json or console chooses).
 func defaultLogger() *logging.TracedLogger {
 	var w io.Writer = os.Stderr
 	console := zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: time.RFC3339}

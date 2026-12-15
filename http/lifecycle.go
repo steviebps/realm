@@ -39,8 +39,6 @@ type requestInfo struct {
 
 type requestInfoKey struct{}
 
-// requestInfoFrom returns the lifecycle record of the request ctx belongs to,
-// or nil outside withLifecycle.
 func requestInfoFrom(ctx context.Context) *requestInfo {
 	info, _ := ctx.Value(requestInfoKey{}).(*requestInfo)
 	return info
@@ -100,7 +98,6 @@ func withLifecycle(h http.Handler, logger *logging.TracedLogger, timeout time.Du
 	})
 }
 
-// maxRequestIDLength bounds the request IDs accepted from clients.
 const maxRequestIDLength = 128
 
 // requestID returns the ID a proxy assigned to r, when it is safe to log and

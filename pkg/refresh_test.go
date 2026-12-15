@@ -54,7 +54,6 @@ func msg(rlm *Realm) string {
 	return v
 }
 
-// syncBuffer is a bytes.Buffer safe for concurrent use.
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -80,8 +79,6 @@ func (b *syncBuffer) count(s string) int {
 	return strings.Count(b.buf.String(), s)
 }
 
-// chamberServer serves the chamber {"msg": value} to GETs and hands watches
-// to the current watch handler.
 type chamberServer struct {
 	mu    sync.Mutex
 	value string
@@ -539,7 +536,6 @@ func TestRepeatedStartReportsState(t *testing.T) {
 	}
 }
 
-// TestPollingIntervalIsClamped verifies NewRealm's polling interval bounds.
 func TestPollingIntervalIsClamped(t *testing.T) {
 	tests := []struct {
 		given, want time.Duration

@@ -72,8 +72,6 @@ func TestGetSurfacesParentReadErrors(t *testing.T) {
 	}
 }
 
-// TestInheritableFailsOnUnparsableParent verifies a parent chamber that cannot
-// be parsed fails the read instead of silently dropping its flags.
 func TestInheritableFailsOnUnparsableParent(t *testing.T) {
 	ctx := context.Background()
 	src, err := NewBigCacheStorage(map[string]string{})

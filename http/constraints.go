@@ -164,7 +164,7 @@ func checkBelow(ctx context.Context, chambers *storage.Chambers, root string, ne
 		for _, key := range keys {
 			def := own.Rules[key]
 			if _, sealed := above.Seals[key]; def == nil || sealed {
-				continue // a seal above hides its definition
+				continue
 			}
 			f := next.Rules[key]
 			var why string

@@ -425,7 +425,6 @@ func nextChamber(op Operation, before, body *realm.Chamber) *realm.Chamber {
 	return merged
 }
 
-// sameFlag reports whether a and b are written the same.
 func sameFlag(a, b *realm.Flag) bool {
 	x, errA := json.Marshal(a)
 	y, errB := json.Marshal(b)

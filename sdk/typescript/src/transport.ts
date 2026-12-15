@@ -186,16 +186,14 @@ interface Monitor {
   // The main refresh (the stream, or polling when it is the only one)
   // brought the data up to date: refreshing works again.
   succeeded(): void;
-  // The fallback polling of a failing stream brought the data up to date:
-  // the data is current, but the stream still fails, so its failures stay
-  // reported.
+  // Something other than the main refresh brought the data up to date: the
+  // data is current, but failures stay reported.
   refreshed(): void;
 }
 
 /** Talks to one chamber of a realm server, or to the subtree below it. */
 export class Transport {
   readonly #onError: (error: Error) => void;
-  // Notes that refreshing works again after a reported failure.
   readonly #onRecover: () => void;
   readonly #fetch: typeof fetch;
   readonly #base: URL;
@@ -682,9 +680,6 @@ async function errorFrom(res: Response, body?: unknown): Promise<RealmError> {
   return new RealmError(message, res.status, retryAfter(res));
 }
 
-// retryAfter returns how long, in milliseconds, a 429 or 503 response asks
-// clients to wait before retrying (its Retry-After header, in seconds or as a
-// date), at most maxRetryAfter, or undefined when it does not ask.
 function retryAfter(res: Response): number | undefined {
   if (res.status !== 429 && res.status !== 503) return undefined;
   const value = res.headers.get('Retry-After')?.trim();
@@ -701,7 +696,6 @@ export function asError(e: unknown): Error {
 const maxTimeout = 2_147_483_647;
 
 interface Deadline {
-  /** Aborts when the parent signal does, or when time runs out. */
   signal: AbortSignal;
   /** Whether time ran out. */
   expired(): boolean;
