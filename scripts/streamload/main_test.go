@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,17 +105,24 @@ func TestPercentile(t *testing.T) {
 	}
 }
 
-// TestFleet opens streams against a server that refuses one of them, and
-// sends the others their first event, then one for a write.
+// TestFleet opens streams against a server that refuses one of them once
+// and another always, and sends the rest their first event, then one for a
+// write.
 func TestFleet(t *testing.T) {
 	write := make(chan struct{})
+	var mu sync.Mutex
+	refused := map[string]bool{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Key string }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if req.Key == "refused" {
+		mu.Lock()
+		refuse := req.Key == "never" || (req.Key == "once" && !refused[req.Key])
+		refused[req.Key] = true
+		mu.Unlock()
+		if refuse {
 			http.Error(w, "full", http.StatusServiceUnavailable)
 			return
 		}
@@ -134,15 +143,11 @@ func TestFleet(t *testing.T) {
 	defer srv.Close()
 
 	f := newFleet(3, 1)
+	f.attempts, f.backoff = 2, time.Millisecond
 	defer f.close()
 	host := strings.TrimPrefix(srv.URL, "http://")
-	f.open(host, func(i int) []byte {
-		key := "visitor"
-		if i == 2 {
-			key = "refused"
-		}
-		return evaluateRequest(host, chamberPath, key)
-	})
+	keys := []string{"visitor", "once", "never"}
+	f.open(host, func(i int) []byte { return evaluateRequest(host, chamberPath, keys[i]) })
 	if err := wait(t.Context(), f.settled, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -150,10 +155,10 @@ func TestFleet(t *testing.T) {
 		t.Fatalf("%d streams opened and %d failed, want 2 and 1", opened, failed)
 	}
 	f.mu.Lock()
-	refused := f.errs["503 Service Unavailable"]
+	retries := maps.Clone(f.retries)
 	f.mu.Unlock()
-	if refused != 1 {
-		t.Fatalf("failures: %v, want one 503", f.errs)
+	if want := map[string]int{"503 Service Unavailable": 3}; !maps.Equal(retries, want) {
+		t.Fatalf("tries that failed: %v, want %v", retries, want)
 	}
 
 	sent := time.Now()

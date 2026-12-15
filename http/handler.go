@@ -70,7 +70,8 @@ type HandlerConfig struct {
 	DisableSubtreeCompression bool
 }
 
-// DefaultMaxStreams is the default cap on concurrent watch streams per server.
+// DefaultMaxStreams is the default cap on concurrent watch streams per server:
+// about half a GiB of memory when they are all open (see docs/capacity.md).
 const DefaultMaxStreams = 10000
 
 // maxRequestBody bounds every request body (evaluation has a smaller limit).

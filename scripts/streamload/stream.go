@@ -3,21 +3,33 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
 // fleet is the streams of one run. Each stream records when it received
 // each event: event 0 is its first, and event k the one write k caused.
+//
+// A stream that fails before its first event tries again, as realm's SDKs
+// do: after half a second to a second, doubling, or as long as a 503's
+// Retry-After asks.
 type fleet struct {
 	streams []*stream
+	// attempts bounds the tries of each stream; backoff is the wait
+	// before its second.
+	attempts int
+	backoff  time.Duration
 	// opened counts the streams that received their first event, failed
-	// those that did not.
+	// those that did not in attempts tries.
 	opened, failed atomic.Int64
 	// settled closes once every stream has opened or failed.
 	settled    chan struct{}
@@ -27,30 +39,38 @@ type fleet struct {
 	// streams have settled, so that number is fixed by then.
 	got  []atomic.Int64
 	done []chan struct{}
-	// errs counts why streams failed, by message.
-	mu   sync.Mutex
-	errs map[string]int
 	wg   sync.WaitGroup
+
+	mu sync.Mutex
+	// retries counts the tries that failed, by why.
+	retries map[string]int
+	// stop closes when the fleet closes, ending the streams' waits.
+	stop    chan struct{}
+	stopped bool
 }
 
 // stream is one client's stream.
 type stream struct {
 	// at[i] is when the stream received its event i.
 	at []time.Time
-	// bytes counts what the stream read from its connection.
+	// bytes counts what the stream read from its connections.
 	bytes atomic.Int64
-	conn  net.Conn
+	// conn is the stream's connection, guarded by fleet.mu.
+	conn net.Conn
 }
 
 // newFleet returns n streams, each expecting its first event and one event
 // for each of writes writes.
 func newFleet(n, writes int) *fleet {
 	f := &fleet{
-		streams: make([]*stream, n),
-		got:     make([]atomic.Int64, writes+1),
-		done:    make([]chan struct{}, writes+1),
-		settled: make(chan struct{}),
-		errs:    map[string]int{},
+		streams:  make([]*stream, n),
+		attempts: 6,
+		backoff:  time.Second,
+		got:      make([]atomic.Int64, writes+1),
+		done:     make([]chan struct{}, writes+1),
+		settled:  make(chan struct{}),
+		retries:  map[string]int{},
+		stop:     make(chan struct{}),
 	}
 	for i := range f.done {
 		f.done[i] = make(chan struct{})
@@ -73,37 +93,62 @@ func (f *fleet) open(addr string, request func(i int) []byte) {
 	}
 }
 
-// run sends req to addr on a connection of s's own and counts the events of
-// the stream it answers with, until the connection ends.
+// run opens s, trying again after each try that fails before the first
+// event, until a try succeeds or f.attempts have failed, and counts the
+// events of the stream that opens until its connection ends.
 func (f *fleet) run(s *stream, addr string, req []byte) {
-	opened := false
-	defer func() {
-		if !opened {
-			f.settle(&f.failed)
+	wait := f.backoff
+	for try := 1; ; try++ {
+		opened, retryAfter, err := f.try(s, addr, req)
+		if opened {
+			return
 		}
-	}()
+		f.mu.Lock()
+		f.retries[reason(err)]++
+		f.mu.Unlock()
+		if try == f.attempts {
+			f.settle(&f.failed)
+			return
+		}
+		d := max(wait/2+rand.N(wait/2+1), retryAfter)
+		wait = min(wait*2, 30*time.Second)
+		select {
+		case <-time.After(d):
+		case <-f.stop:
+			f.settle(&f.failed)
+			return
+		}
+	}
+}
+
+// try sends req to addr on a new connection of s's and counts the events of
+// the stream it answers with, until the connection ends. It reports whether
+// the stream opened (received its first event), and otherwise why not, with
+// how long a 503 asked to wait.
+func (f *fleet) try(s *stream, addr string, req []byte) (opened bool, retryAfter time.Duration, err error) {
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
-		f.fail(err.Error())
-		return
+		return false, 0, err
 	}
+	defer conn.Close()
 	f.mu.Lock()
+	stopped := f.stopped
 	s.conn = conn
 	f.mu.Unlock()
-	defer conn.Close()
+	if stopped {
+		return false, 0, errors.New("stopped")
+	}
 	if _, err := conn.Write(req); err != nil {
-		f.fail(err.Error())
-		return
+		return false, 0, err
 	}
 	resp, err := http.ReadResponse(bufio.NewReaderSize(&countingReader{r: conn, n: &s.bytes}, 2048), nil)
 	if err != nil {
-		f.fail(err.Error())
-		return
+		return false, 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		f.fail(resp.Status)
-		return
+		secs, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		return false, time.Duration(secs) * time.Second, errors.New(resp.Status)
 	}
 	err = readEvents(resp.Body, func(i int) {
 		if i >= len(s.at) {
@@ -119,8 +164,19 @@ func (f *fleet) run(s *stream, addr string, req []byte) {
 		}
 	})
 	if !opened {
-		f.fail(fmt.Sprintf("ended before its first event: %v", err))
+		err = fmt.Errorf("ended before its first event: %w", err)
 	}
+	return opened, 0, err
+}
+
+// reason returns why a try failed, without the addresses that make each
+// connection's error its own.
+func reason(err error) string {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errno.Error()
+	}
+	return err.Error()
 }
 
 // settle counts a stream that opened or failed in c, closing settled with
@@ -130,13 +186,6 @@ func (f *fleet) settle(c *atomic.Int64) {
 	if f.opened.Load()+f.failed.Load() == int64(len(f.streams)) {
 		f.settleOnce.Do(func() { close(f.settled) })
 	}
-}
-
-// fail records why a stream failed.
-func (f *fleet) fail(reason string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.errs[reason]++
 }
 
 // bytes returns what the streams have read from their connections.
@@ -151,6 +200,10 @@ func (f *fleet) bytes() int64 {
 // close closes every stream's connection and waits for them to end.
 func (f *fleet) close() {
 	f.mu.Lock()
+	if !f.stopped {
+		f.stopped = true
+		close(f.stop)
+	}
 	for _, s := range f.streams {
 		if s.conn != nil {
 			_ = s.conn.Close()

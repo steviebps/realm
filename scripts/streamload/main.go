@@ -113,9 +113,10 @@ func fatal(err error) {
 type result struct {
 	streams    int
 	maxStreams int
-	// failed counts the streams that never received their first event, by
-	// why.
-	failed map[string]int
+	// failed counts the streams that never received their first event;
+	// retries the tries that failed, by why.
+	failed  int64
+	retries map[string]int
 	// opened is how long after the storm began each stream received its
 	// first event; stormCPU the server's CPU time until the last did.
 	opened   []time.Duration
@@ -173,11 +174,12 @@ func measure(ctx context.Context, opts options, n int) (res result, err error) {
 	}
 	res.opened, res.stormCPU = f.latencies(0, start), after.CPU-res.base.CPU
 	f.mu.Lock()
-	res.failed = maps.Clone(f.errs)
+	res.retries = maps.Clone(f.retries)
 	f.mu.Unlock()
-	progress("%d opened, %d failed, the last after %s", len(res.opened), f.failed.Load(), percentile(res.opened, 1).Round(time.Millisecond))
+	res.failed = f.failed.Load()
+	progress("%d opened, the last after %s; %d failed; tries that failed: %s", len(res.opened), percentile(res.opened, 1).Round(time.Millisecond), res.failed, failures(res.retries))
 	if len(res.opened) == 0 {
-		return res, fmt.Errorf("no stream opened: %v", res.failed)
+		return res, errors.New("no stream opened")
 	}
 
 	progress("idle for %s", opts.settle)
@@ -219,7 +221,7 @@ func measure(ctx context.Context, opts options, n int) (res result, err error) {
 	}
 
 	if opts.hold {
-		progress("holding %d streams; profile with: go tool pprof http://%s/debug/pprof/heap (interrupt to end)", n, srv.statsAddr)
+		progress("holding %d streams of the server at %s; profile it with: go tool pprof http://%s/debug/pprof/heap (interrupt to end)", n, srv.addr, srv.statsAddr)
 		<-ctx.Done()
 	}
 	return res, nil
@@ -326,13 +328,13 @@ func report(w io.Writer, opts options, results []result) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Reconnect storm (every stream opened at once against a fresh server):")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "| streams | maxStreams | p50 opened | all opened | server CPU | CPU / stream | peak RSS | failed |")
-	fmt.Fprintln(w, "|---:|---:|---:|---:|---:|---:|---:|---:|")
+	fmt.Fprintln(w, "| streams | maxStreams | p50 opened | p99 opened | all opened | server CPU | CPU / stream | peak RSS | failed | tries that failed |")
+	fmt.Fprintln(w, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
 	for _, r := range results {
-		fmt.Fprintf(w, "| %d | %d | %s | %s | %s | %s | %s | %s |\n", r.streams, r.maxStreams,
-			ms(percentile(r.opened, 0.5)), ms(percentile(r.opened, 1)),
+		fmt.Fprintf(w, "| %d | %d | %s | %s | %s | %s | %s | %s | %d | %s |\n", r.streams, r.maxStreams,
+			ms(percentile(r.opened, 0.5)), ms(percentile(r.opened, 0.99)), ms(percentile(r.opened, 1)),
 			ms(r.stormCPU), us(r.stormCPU/time.Duration(len(r.opened))),
-			mib(r.idle.MaxRSS), failures(r.failed))
+			mib(r.idle.MaxRSS), r.failed, failures(r.retries))
 	}
 
 	fmt.Fprintln(w)
@@ -382,9 +384,10 @@ func median[T int64 | time.Duration](vs []T) T {
 	return s[(len(s)-1)/2]
 }
 
+// failures lists the counts of m, by why.
 func failures(m map[string]int) string {
 	if len(m) == 0 {
-		return "0"
+		return "none"
 	}
 	var parts []string
 	for _, why := range slices.Sorted(maps.Keys(m)) {
