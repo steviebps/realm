@@ -3,6 +3,7 @@ package realm
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/steviebps/realm/internal/evaluations"
 	"go.opentelemetry.io/otel/attribute"
@@ -13,14 +14,6 @@ import (
 // serves its default value: no targeting rule applied, or its targeting is
 // turned off.
 const DefaultRuleName = "default"
-
-// The prefixes of the span attributes a Realm's getters set for each flag
-// they serve (see docs/design/monitoring.md): the value of a boolean or
-// number flag, and the rule that served it.
-const (
-	flagAttributePrefix = "realm.flag."
-	ruleAttributePrefix = "realm.rule."
-)
 
 // ruleNameAt names the targeting rule at index rule of Targeting, as
 // realm.flag.evaluations reports it: its id, or its position ("#2") when it
@@ -41,9 +34,8 @@ func (f *Flag) valueAt(rule int) any {
 	return f.Targeting[rule].Value
 }
 
-// attributeName maps a flag key to the name its span attributes end in:
-// every character outside A-Z, a-z, 0-9, and _ becomes _, so that no
-// monitoring tool reads a dot as nesting or needs a name quoted.
+// attributeName maps a flag key to the name its span attributes end in, so
+// that no monitoring tool reads a dot as nesting or needs a name quoted.
 func attributeName(key string) string {
 	return strings.Map(func(r rune) rune {
 		if r == '_' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' {
@@ -53,41 +45,51 @@ func attributeName(key string) string {
 	}, key)
 }
 
-// spanAttributes returns the attributes a span gets when the targeting rule
-// at index rule (-1 for the default) serves f, held at key: the rule's
-// name, and for a boolean or number flag, the value.
-func spanAttributes(key string, f *Flag, rule int) []attribute.KeyValue {
+// spanAttributes returns the attributes a span gets when each rule of f,
+// held at key, serves it (docs/design/monitoring.md), indexed as
+// flagRecord.series is: the rule's name, and for a boolean or number flag,
+// the value.
+func spanAttributes(key string, f *Flag) [][]attribute.KeyValue {
 	name := attributeName(key)
-	attrs := []attribute.KeyValue{attribute.String(ruleAttributePrefix+name, f.ruleNameAt(rule))}
-	switch v := f.valueAt(rule).(type) {
-	case bool:
-		attrs = append(attrs, attribute.Bool(flagAttributePrefix+name, v))
-	case float64:
-		attrs = append(attrs, attribute.Float64(flagAttributePrefix+name, v))
+	ruleKey, valueKey := attribute.Key("realm.rule."+name), attribute.Key("realm.flag."+name)
+	rules := make([][]attribute.KeyValue, len(f.Targeting)+1)
+	// one array behind every rule's attributes, each capped so none grows
+	// into the next
+	all := make([]attribute.KeyValue, 0, 2*len(rules))
+	for i := range rules {
+		start := len(all)
+		all = append(all, ruleKey.String(f.ruleNameAt(i-1)))
+		switch v := f.valueAt(i - 1).(type) {
+		case bool:
+			all = append(all, valueKey.Bool(v))
+		case float64:
+			all = append(all, valueKey.Float64(v))
+		}
+		rules[i] = all[start:len(all):len(all)]
 	}
-	return attrs
+	return rules
 }
 
 // viewEvaluations records the values a view's flags serve: it counts them,
 // at the view's path, in realm.flag.evaluations, and sets them on the
-// reading span. It finds what a flag's rules record on the flag's first
-// evaluation, so that recording one after that only adds to an atomic
-// counter and hands the span attributes it already holds, without
-// allocating.
+// reading span. It finds a flag's counters on the flag's first evaluation,
+// and its span attributes on the first that a span records, so that
+// recording one after that only adds to an atomic counter and hands the
+// span attributes it already holds, without allocating.
 type viewEvaluations struct {
 	path string
-	// flags maps each flag evaluated so far to what its default, then each
-	// of its targeting rules, records (a *[]ruleRecord), so that rule's
-	// (resolve's index, -1 for the default) is at rule+1.
+	// flags maps each flag evaluated so far to its *flagRecord.
 	flags sync.Map
 }
 
-// ruleRecord is what one rule of a flag records when it serves the flag.
-type ruleRecord struct {
-	series *evaluations.Series
-	// attributes are shared by every span the rule's value is set on;
-	// spans copy them, never change them.
-	attributes []attribute.KeyValue
+// flagRecord is what a flag records when its default, then each of its
+// targeting rules, serves it, so that rule's (resolve's index, -1 for the
+// default) is at rule+1.
+type flagRecord struct {
+	series []*evaluations.Series
+	// attributes are spanAttributes', once a span records the flag. Every
+	// span they are set on copies them and never changes them.
+	attributes atomic.Pointer[[][]attribute.KeyValue]
 }
 
 // record counts a value of the flag f, held at key, that the targeting rule
@@ -102,24 +104,36 @@ func (v *viewEvaluations) record(span trace.Span, key string, f *Flag, rule int)
 	if !ok {
 		found = v.add(key, f)
 	}
-	r := &(*found.(*[]ruleRecord))[rule+1]
-	r.series.Add()
-	if span != nil && span.IsRecording() {
-		span.SetAttributes(r.attributes...)
+	r := found.(*flagRecord)
+	r.series[rule+1].Add()
+	if span == nil || !span.IsRecording() {
+		return
 	}
+	attrs := r.attributes.Load()
+	if attrs == nil {
+		attrs = r.addAttributes(key, f)
+	}
+	span.SetAttributes((*attrs)[rule+1]...)
 }
 
-// add finds what each rule of the flag f, held at key, records, and keeps
-// it. It is apart from record so that record's own variables stay off the
-// heap.
+// add finds the series of the flag f, held at key, and keeps them. It is
+// apart from record so that record's own variables stay off the heap.
 func (v *viewEvaluations) add(key string, f *Flag) any {
-	records := make([]ruleRecord, len(f.Targeting)+1)
-	for i := range records {
-		records[i] = ruleRecord{
-			series:     evaluations.Of(v.path, key, f.ruleNameAt(i-1)),
-			attributes: spanAttributes(key, f, i-1),
-		}
+	r := &flagRecord{series: make([]*evaluations.Series, len(f.Targeting)+1)}
+	for i := range r.series {
+		r.series[i] = evaluations.Of(v.path, key, f.ruleNameAt(i-1))
 	}
-	found, _ := v.flags.LoadOrStore(key, &records)
+	found, _ := v.flags.LoadOrStore(key, r)
 	return found
+}
+
+// addAttributes builds the span attributes of the flag f, held at key, and
+// keeps them, unless another read just did. It is apart from record for the
+// reason add is.
+func (r *flagRecord) addAttributes(key string, f *Flag) *[][]attribute.KeyValue {
+	attrs := spanAttributes(key, f)
+	if r.attributes.CompareAndSwap(nil, &attrs) {
+		return &attrs
+	}
+	return r.attributes.Load()
 }

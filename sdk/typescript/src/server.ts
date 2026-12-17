@@ -62,8 +62,8 @@ export interface ServerClientOptions extends ClientOptions {
    * boolean or number flag, `realm.flag.<flag>`, the value. `<flag>` is the
    * flag's key with every character outside `A-Z a-z 0-9 _` replaced by
    * `_`. A flag read again in the same span holds the value served last.
-   * allFlags and initialState set nothing, and nothing is ever set from the
-   * context. Without it, nothing is set.
+   * allFlags and initialState set nothing, and nothing from the context is
+   * set. Without it, nothing is set.
    */
   trace?: Trace;
 }
@@ -321,9 +321,9 @@ export class ServerClient {
 
   // typed returns the value of flag in target for context when it has type
   // want (a copy, with copy), counting it and setting it on the active span,
-  // and otherwise fallback. The
-  // chambers it reads were checked when they arrived (see checkChamber), so
-  // a flag of a type this SDK does not know is the only one it cannot serve.
+  // and otherwise fallback. The chambers it reads were checked when they
+  // arrived (see checkChamber), so a flag of a type this SDK does not know
+  // is the only one it cannot serve.
   #typed<T>(
     target: Target | undefined,
     key: string,

@@ -20,9 +20,9 @@ class TestSpan implements Span {
   isRecording(): boolean {
     return this.recording;
   }
-  setAttributes(attributes: Record<string, string | number | boolean>): this {
+  setAttribute(key: string, value: string | number | boolean): this {
     this.sets++;
-    Object.assign(this.attributes, attributes);
+    this.attributes[key] = value;
     return this;
   }
 }

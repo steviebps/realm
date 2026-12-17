@@ -602,8 +602,8 @@ collects, which each view finds on a flag's first read (`pkg/evaluations.go`),
 so later reads never allocate. Each value served is also set on the span of
 the getter's context, when it records (`realm.rule.<flag>`, and
 `realm.flag.<flag>` for boolean and number flags), as the `ServerClient`'s
-`trace` option does: each view builds a flag's attributes with its counters,
-so a read hands the span attributes it holds
+`trace` option does: each view builds a flag's attributes on the first read
+a span records, so later reads hand the span attributes it holds
 ([docs/design/monitoring.md](design/monitoring.md)). By default the SDK logs at `info` and above, with a
 `component=realm` field, and rate-limits failures: the first, the recovery,
 and repeats at most every 5 minutes.

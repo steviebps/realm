@@ -84,7 +84,7 @@ func TestSpanConformance(t *testing.T) {
 	for i, cc := range c.Contexts {
 		ctx := rlm.NewContextWithEvaluation(context.Background(), EvaluationContext{Key: cc.Context.Key, Attributes: cc.Context.Attributes})
 		got := recorded(t, ctx, func(ctx context.Context) { readAll(t, rlm, ctx) })
-		if !maps.EqualFunc(got, cc.Attributes, func(a, b any) bool { return a == b }) {
+		if !maps.Equal(got, cc.Attributes) {
 			t.Errorf("context %d: span attributes = %v, want %v", i, got, cc.Attributes)
 		}
 	}
@@ -123,7 +123,7 @@ func TestSpanAttributesOnlyForValuesServed(t *testing.T) {
 		}
 	})
 	want := map[string]any{"realm.flag.checkout": false, "realm.rule.checkout": "default"}
-	if !maps.EqualFunc(got, want, func(a, b any) bool { return a == b }) {
+	if !maps.Equal(got, want) {
 		t.Errorf("span attributes = %v, want %v", got, want)
 	}
 }
@@ -168,8 +168,9 @@ func (recordingSpan) IsRecording() bool { return true }
 func (recordingSpan) SetAttributes(...attribute.KeyValue) {}
 
 // TestSpanAttributesWithoutAllocating checks that a flag read allocates
-// nothing to set its attributes on a span, whether the span records or
-// not, once the flag has been read from its view.
+// nothing to set its attributes on a span, whether the span records or not,
+// once a span has recorded the flag from its view. A read without a span is
+// TestEvaluationsCountWithoutAllocating's.
 func TestSpanAttributesWithoutAllocating(t *testing.T) {
 	rlm := chamberRealm(t, "spans/allocs", `{"rules":{
 		"checkout":{"type":"boolean","value":false,"targeting":[
@@ -178,15 +179,11 @@ func TestSpanAttributesWithoutAllocating(t *testing.T) {
 	sampledOut := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
 	_, notRecording := sampledOut.Tracer("test").Start(context.Background(), "request")
 	spans := map[string]trace.Span{
-		"no span":       nil,
 		"not recording": notRecording,
 		"recording":     recordingSpan{trace.SpanFromContext(context.Background())},
 	}
 	for name, span := range spans {
-		ctx := withTenant(rlm, "acme")
-		if span != nil {
-			ctx = trace.ContextWithSpan(ctx, span)
-		}
+		ctx := trace.ContextWithSpan(withTenant(rlm, "acme"), span)
 		if _, err := rlm.Bool(ctx, "checkout", false); err != nil {
 			t.Fatal(err)
 		}

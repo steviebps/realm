@@ -87,24 +87,18 @@ request that reads many flags can crowd out attributes set after them.
 ### What it costs
 
 A getter asks whether the span records before anything else; when it does
-not, a read does no more than before, and allocates nothing. Each view finds
-a flag's attributes, for its default and each of its rules, on the flag's
-first read from it, with the flag's counters (`pkg/evaluations.go`,
-`src/spans.ts`), so a recording read hands the span attributes it already
-holds and allocates nothing in realm; the span copies them. The
-OpenTelemetry Go SDK appends attributes and drops repeats when it exports,
-until a span reaches its attribute limit: from then on, each further set
-removes repeats first, which allocates. Read a flag once per request rather
-than in a loop.
+not, a read does no more than before, and allocates nothing. In Go, each view
+builds a flag's attributes, for its default and each of its rules, on the
+first read of the flag that a span records (`pkg/evaluations.go`), so later
+recording reads hand the span attributes it already holds and allocate
+nothing in realm: the span copies them. An application that never traces
+never builds them. Past a span's attribute limit, the OpenTelemetry Go SDK
+removes repeats on each further set, which allocates: read a flag once per
+request rather than in a loop.
 
 ### realm.flag.evaluations
 
 Unchanged. The counter answers "how many contexts did each rule serve",
 cheaply and in aggregate; span attributes answer "what was this request
 served", next to its outcome. Both name the rule the same way.
-
-### The contract
-
-`sdk/conformance/spans.json` holds the attribute names, the key mapping, and
-which values are set; the Go SDK (`pkg/spans_test.go`) and the TypeScript
-`ServerClient` (`test/spans.test.ts`) both run it.
+`sdk/conformance/spans.json` holds both SDKs to the span attributes.

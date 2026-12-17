@@ -514,14 +514,11 @@ func evaluationFromContext(ctx context.Context) EvaluationContext {
 // Returns the default value if it does not exist and an error if the chamber is empty or could not be converted
 //
 // A value served (not defaultValue) is counted in realm.flag.evaluations
-// and, when ctx carries a span that records, set on it: the attribute
-// realm.rule.<flag> names the targeting rule that served it (its id, its
-// position such as "#2" when it has none, or "default"), and for a boolean
-// or number flag, realm.flag.<flag> holds the value. <flag> is the flag's
-// key with every character outside A-Z, a-z, 0-9, and _ replaced by _, so
-// keys differing only there share attributes. A flag read again in the same
-// span holds the value served last. Nothing from ctx's EvaluationContext is
-// set.
+// and, when ctx carries a span that records, set on it: realm.rule.<flag>
+// names the rule that served it, as the counter does, and for a boolean or
+// number flag, realm.flag.<flag> holds the value. <flag> is the key with
+// every character outside A-Z, a-z, 0-9, and _ replaced by _ (see
+// docs/design/monitoring.md). Nothing from ctx's EvaluationContext is set.
 func (rlm *Realm) Bool(ctx context.Context, ruleKey string, defaultValue bool) (bool, error) {
 	c, ec := rlm.read(ctx)
 	if c == nil {
