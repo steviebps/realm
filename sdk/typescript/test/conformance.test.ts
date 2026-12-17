@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { bucket, clauseMatches, evaluateChamber, ruleName, servingRule } from '../src/evaluate.js';
+import { bucket, clauseMatches, evaluateChamber, ruleName, scaleBucket, servingRule } from '../src/evaluate.js';
 import { RealmError } from '../src/transport.js';
 import type { Chamber, EvaluationContext, Operator } from '../src/types.js';
 
 // The cases the Go SDK runs too (pkg/conformance_test.go).
 const conformance = JSON.parse(readFileSync(new URL('../../conformance/evaluation.json', import.meta.url), 'utf8')) as {
   buckets: { seed: string; key: string; bucket: number }[];
+  scaled: { hash: string; bucket: number }[];
   semver: { op: Operator; bound: string; version: string; match: boolean }[];
   cases: {
     name: string;
@@ -27,6 +28,11 @@ const conformance = JSON.parse(readFileSync(new URL('../../conformance/evaluatio
 describe('conformance', () => {
   it.each(conformance.buckets.map((b) => [b.seed, b.key.slice(0, 20), b] as const))('buckets %j %j', (_s, _k, b) => {
     expect(bucket(b.seed, b.key)).toBe(b.bucket);
+  });
+
+  it.each(conformance.scaled.map((s) => [s.hash, s] as const))('scaled %s', (_h, s) => {
+    // Number rounds a BigInt to the nearest double, as bucket's sum does.
+    expect(scaleBucket(Number(BigInt(`0x${s.hash}`)))).toBe(s.bucket);
   });
 
   it.each(conformance.semver.map((s) => [s.version, s.op, s.bound, s] as const))('%j %s %j', (_v, _o, _b, s) => {

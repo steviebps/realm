@@ -45,8 +45,11 @@ func (op Operator) known() bool {
 }
 
 // longScale is the maximum value representable by the 15 leading hex digits
-// (60 bits) of the bucketing hash. It normalizes the hash into the [0,1) range.
+// (60 bits) of the bucketing hash.
 const longScale = float64(0xFFFFFFFFFFFFFFF)
+
+// maxBucket is the largest float64 below 100.
+const maxBucket = 100 - 0x1p-46
 
 // Clause is a single condition of a TargetingRule, matched against one
 // attribute of the EvaluationContext.
@@ -237,8 +240,14 @@ func bucket(seed, key string) float64 {
 	// Use the 15 leading hex digits (60 bits) of the digest, matching the
 	// widely used LaunchDarkly-style bucketing algorithm. Shifting the first
 	// 8 bytes right by 4 yields exactly those 60 bits without allocating.
-	val := binary.BigEndian.Uint64(sum[:8]) >> 4
-	return (float64(val) / longScale) * 100
+	return scaleBucket(binary.BigEndian.Uint64(sum[:8]) >> 4)
+}
+
+// scaleBucket scales the leading 60 bits of a bucketing hash to [0,100).
+func scaleBucket(v uint64) float64 {
+	// float64 rounds the 64 largest 60-bit values up to 2^60, as it rounds
+	// longScale, so they would scale to 100: outside even a 100% rollout.
+	return min(float64(v)/longScale*100, maxBucket)
 }
 
 // Schedule limits a TargetingRule to a window of time: the rule applies from

@@ -539,8 +539,8 @@ func TestBucketMatchesHexAlgorithm(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		seed, key := "flag", fmt.Sprintf("user-%d", i)
 		sum := sha1.Sum([]byte(seed + "." + key))
-		v, _ := strconv.ParseInt(hex.EncodeToString(sum[:])[:15], 16, 64)
-		want := float64(v) / longScale * 100
+		v, _ := strconv.ParseUint(hex.EncodeToString(sum[:])[:15], 16, 64)
+		want := scaleBucket(v)
 		if got := bucket(seed, key); got != want {
 			t.Fatalf("bucket(%q, %q) = %v, want %v", seed, key, got, want)
 		}
