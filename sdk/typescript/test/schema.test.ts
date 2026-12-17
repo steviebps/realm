@@ -39,6 +39,7 @@ const evaluation = read('../../conformance/evaluation.json') as {
   cases: { name: string; chamber: unknown }[];
   refused: { name: string; chamber: unknown }[];
 };
+const spans = read('../../conformance/spans.json') as { chamber: unknown };
 const constraints = read('../../conformance/constraints.json') as {
   schemas: { name: string; flagType: string; schema: unknown; error?: string }[];
   values: { name: string; schema: unknown }[];
@@ -67,6 +68,11 @@ describe('the wire schema and the conformance cases', () => {
     'a schedule that ends as it starts',
     'targeting rule ids that are not unique',
   ]);
+  it('the span attributes chamber', () => {
+    const { ok, errors } = chamberValid(spans.chamber);
+    expect(ok, errors).toBe(true);
+  });
+
   it.each(evaluation.refused.map((r) => [r.name, r] as const))('refuses %s', (name, r) => {
     expect(chamberValid(r.chamber).ok).toBe(beyondSchema.has(name));
   });

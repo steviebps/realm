@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Chamber is a struct that holds metadata and rules
@@ -113,8 +115,8 @@ type ChamberEntry struct {
 	// path is the canonical path of the chamber the view belongs to; empty
 	// for a view not made by a Realm.
 	path string
-	// evaluations counts the flags the view serves; nil for a view not made
-	// by a Realm, which counts nothing.
+	// evaluations records the flags the view serves; nil for a view not
+	// made by a Realm, which records nothing.
 	evaluations *viewEvaluations
 }
 
@@ -149,8 +151,9 @@ func (c *ChamberEntry) Get(ruleKey string) *Flag {
 
 // entryValue resolves ruleKey for ec (merged over the entry's process-wide
 // attributes) as a T, wrapping lookup and conversion failures in the
-// chamber's error types, and counts the value when it serves one.
-func entryValue[T any](c *ChamberEntry, ruleKey string, ec EvaluationContext, defaultValue T) (T, error) {
+// chamber's error types, and records the value when it serves one (see
+// viewEvaluations.record), on span too when it is not nil.
+func entryValue[T any](c *ChamberEntry, span trace.Span, ruleKey string, ec EvaluationContext, defaultValue T) (T, error) {
 	t := c.Get(ruleKey)
 	if t == nil {
 		return defaultValue, &ErrRuleNotFound{Key: ruleKey}
@@ -160,7 +163,7 @@ func entryValue[T any](c *ChamberEntry, ruleKey string, ec EvaluationContext, de
 	if !ok {
 		return defaultValue, &ErrCouldNotConvertRule{Key: ruleKey, Type: t.Type}
 	}
-	c.evaluations.count(ruleKey, t, rule)
+	c.evaluations.record(span, ruleKey, t, rule)
 	return v, nil
 }
 
@@ -168,7 +171,7 @@ func entryValue[T any](c *ChamberEntry, ruleKey string, ec EvaluationContext, de
 // given evaluation context (applying any targeting rules). It returns the
 // default value and an error if the rule is not found or could not be converted.
 func (c *ChamberEntry) StringValueFor(ruleKey string, ec EvaluationContext, defaultValue string) (string, error) {
-	return entryValue(c, ruleKey, ec, defaultValue)
+	return entryValue(c, nil, ruleKey, ec, defaultValue)
 }
 
 // StringValue retrieves a string by the key of the rule
@@ -181,7 +184,7 @@ func (c *ChamberEntry) StringValue(ruleKey string, defaultValue string) (string,
 // evaluation context (applying any targeting rules). It returns the default
 // value and an error if the rule is not found or could not be converted.
 func (c *ChamberEntry) BoolValueFor(ruleKey string, ec EvaluationContext, defaultValue bool) (bool, error) {
-	return entryValue(c, ruleKey, ec, defaultValue)
+	return entryValue(c, nil, ruleKey, ec, defaultValue)
 }
 
 // BoolValue retrieves a bool by the key of the rule
@@ -194,7 +197,7 @@ func (c *ChamberEntry) BoolValue(ruleKey string, defaultValue bool) (bool, error
 // given evaluation context (applying any targeting rules). It returns the
 // default value and an error if the rule is not found or could not be converted.
 func (c *ChamberEntry) Float64ValueFor(ruleKey string, ec EvaluationContext, defaultValue float64) (float64, error) {
-	return entryValue(c, ruleKey, ec, defaultValue)
+	return entryValue(c, nil, ruleKey, ec, defaultValue)
 }
 
 // Float64Value retrieves a float64 by the key of the rule
@@ -208,6 +211,12 @@ func (c *ChamberEntry) Float64Value(ruleKey string, defaultValue float64) (float
 // unmarshals it into v. It returns an error if the rule is not found or could
 // not be converted.
 func (c *ChamberEntry) CustomValueFor(ruleKey string, ec EvaluationContext, v any) error {
+	return c.customValueFor(nil, ruleKey, ec, v)
+}
+
+// customValueFor is CustomValueFor, recording the value on span too when it
+// is not nil.
+func (c *ChamberEntry) customValueFor(span trace.Span, ruleKey string, ec EvaluationContext, v any) error {
 	t := c.Get(ruleKey)
 	if t == nil {
 		return &ErrRuleNotFound{Key: ruleKey}
@@ -216,7 +225,7 @@ func (c *ChamberEntry) CustomValueFor(ruleKey string, ec EvaluationContext, v an
 	if err != nil {
 		return &ErrCouldNotConvertRule{Key: ruleKey, Type: t.Type}
 	}
-	c.evaluations.count(ruleKey, t, rule)
+	c.evaluations.record(span, ruleKey, t, rule)
 	return nil
 }
 

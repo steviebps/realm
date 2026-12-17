@@ -1,0 +1,61 @@
+{
+  "description": "Span attributes shared by the Go SDK (pkg/spans_test.go) and the TypeScript ServerClient (test/spans.test.ts). In each context, an SDK reads every flag of the chamber once, with the getter of the flag's type, inside a recording span, which must then hold exactly the attributes given: realm.flag.<name>, the value served, for boolean and number flags only; and realm.rule.<name>, the rule that served it, as realm.flag.evaluations names it, for every flag. <name> is the flag's key with every character (code point) outside A-Z, a-z, 0-9, and _ replaced by _. See docs/design/monitoring.md.",
+  "chamber": {
+    "rules": {
+      "checkout-v2": {
+        "type": "boolean",
+        "value": false,
+        "targeting": [
+          { "id": "beta", "clauses": [{ "attribute": "tenantId", "op": "in", "values": ["acme"] }], "value": true }
+        ]
+      },
+      "max.items": {
+        "type": "number",
+        "value": 50,
+        "targeting": [{ "clauses": [{ "attribute": "tenantId", "op": "in", "values": ["acme"] }], "value": 2.5 }]
+      },
+      "theme": {
+        "type": "string",
+        "value": "light",
+        "targeting": [
+          { "id": "dark-launch", "clauses": [{ "attribute": "tenantId", "op": "in", "values": ["acme"] }], "value": "dark" }
+        ]
+      },
+      "layout": { "type": "custom", "value": { "columns": 2 } },
+      "a:b=c d": { "type": "boolean", "value": true },
+      "über-😀": { "type": "number", "value": -1 }
+    }
+  },
+  "contexts": [
+    {
+      "context": { "key": "user-1", "attributes": { "tenantId": "acme" } },
+      "attributes": {
+        "realm.flag.checkout_v2": true,
+        "realm.rule.checkout_v2": "beta",
+        "realm.flag.max_items": 2.5,
+        "realm.rule.max_items": "#1",
+        "realm.rule.theme": "dark-launch",
+        "realm.rule.layout": "default",
+        "realm.flag.a_b_c_d": true,
+        "realm.rule.a_b_c_d": "default",
+        "realm.flag._ber__": -1,
+        "realm.rule._ber__": "default"
+      }
+    },
+    {
+      "context": { "key": "user-2", "attributes": { "tenantId": "globex" } },
+      "attributes": {
+        "realm.flag.checkout_v2": false,
+        "realm.rule.checkout_v2": "default",
+        "realm.flag.max_items": 50,
+        "realm.rule.max_items": "default",
+        "realm.rule.theme": "default",
+        "realm.rule.layout": "default",
+        "realm.flag.a_b_c_d": true,
+        "realm.rule.a_b_c_d": "default",
+        "realm.flag._ber__": -1,
+        "realm.rule._ber__": "default"
+      }
+    }
+  ]
+}

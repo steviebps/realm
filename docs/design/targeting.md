@@ -105,6 +105,10 @@ by the cohorts it joins rather than by how often chambers are written.
 `sdk/conformance/evaluation.json` names the rule that serves each flag, so
 every implementation reports the same rule.
 
+The same getters set each value they serve on the active span, naming the
+rule the same way (`realm.rule.<flag>`), so a request's outcome can be split
+by the cohort it was served: see [monitoring.md](monitoring.md).
+
 ### Operators
 
 | op | Meaning | Typical use |

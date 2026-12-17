@@ -896,6 +896,28 @@ traces. Counting adds an atomic increment to a flag read (and, on a flag's
 first read after the chamber changes, finds its counters), never an allocation
 after that; the counts are read when your exporter collects them.
 
+To split a request's outcome (its errors, its latency, a conversion it
+records) by what it was served, the SDK also sets each value a getter serves
+on the span in the getter's context, when that span records:
+
+- `realm.rule.<flag>`: the rule that served it, named as `rule` above;
+- `realm.flag.<flag>`: the value, for boolean and number flags only (string
+  and `custom` values can be large or sensitive; the rule names them).
+
+`<flag>` is the flag's key with every character outside `A-Z a-z 0-9 _`
+replaced by `_`, so `new-checkout` sets `realm.flag.new_checkout`. Group or
+filter your spans by these in any tracing tool. Nothing from the evaluation
+context is set; add what you need yourself. A span that does not record
+(sampled out) gets nothing, and a read that does not record allocates nothing.
+To keep them off a span, read with a context whose span does not record:
+
+```go
+quiet := trace.ContextWithSpanContext(ctx, trace.SpanContextFromContext(ctx))
+enabled, _ := rlm.Bool(quiet, "new-checkout", false)
+```
+
+See [docs/design/monitoring.md](docs/design/monitoring.md) for why these.
+
 ## Use the TypeScript SDK
 
 [`sdk/typescript`](sdk/typescript) has two clients. Install it with
