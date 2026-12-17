@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steviebps/realm/auth/authtest"
@@ -18,14 +19,19 @@ import (
 // grantAdmin is the administrator the config of grantServer names.
 const grantAdmin = "admin@example.com"
 
+// grantAccess is the access the grant tests' servers are configured with.
+func grantAccess() AccessConfig {
+	return AccessConfig{
+		Admins:  Grants{{Emails: []string{grantAdmin}}},
+		Viewers: Grants{{Domains: []string{"example.com"}, Paths: []string{"/docs/"}}},
+	}
+}
+
 func grantServer(t *testing.T, strg storage.Storage, secret string, issuer *authtest.Issuer) (*Authenticator, *httptest.Server) {
 	t.Helper()
 	return realmServerOn(t, strg, func(c *Config) {
 		c.Secret = authtest.Ref(t, secret)
-		c.Access = AccessConfig{
-			Admins:  Grants{{Emails: []string{grantAdmin}}},
-			Viewers: Grants{{Domains: []string{"example.com"}, Paths: []string{"/docs/"}}},
-		}
+		c.Access = grantAccess()
 		idp := testOIDCProvider(c, "idp", issuer)
 		idp.GroupsClaim = "groups"
 		c.Providers = []ProviderConfig{idp, testOIDCProvider(c, "plain", issuer), {Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "secret"}}
@@ -39,73 +45,117 @@ func editorOf(paths ...string) func(emails ...string) NewGrantRequest {
 }
 
 func TestGrantStore(t *testing.T) {
-	ctx := context.Background()
-	private := authtest.Secret
-	issuer := authtest.NewIssuer(t, "")
 	strg := newStorage(t)
-	a, _ := grantServer(t, strg, private, issuer)
-	grants := a.Grants()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		// replicas that listen for nobody: a goroutine waiting on a socket
+		// keeps the bubble's clock from moving
+		replica := func() *Authenticator {
+			return startServer(t, strg, Config{
+				ExternalURL: "https://realm.example",
+				Access:      grantAccess(),
+				Providers:   []ProviderConfig{{Name: "gh", Type: ProviderGitHub, ClientID: "id", ClientSecret: "secret"}},
+			})
+		}
+		a := replica()
+		grants := a.Grants()
 
-	added, err := grants.Add(ctx, NewGrantRequest{Role: "editor", Grant: Grant{
-		Emails: []string{"dev@other.io"}, Groups: []string{"gh:Example-Org/Release"}, Paths: []string{"prod", "/staging/"},
-	}}, grantAdmin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := StoredGrant{ID: added.ID, Role: "editor", Grant: Grant{
-		Emails: []string{"dev@other.io"}, Groups: []string{"gh:example-org/release"}, Paths: []string{"/prod/", "/staging/"},
-	}, CreatedAt: added.CreatedAt, CreatedBy: grantAdmin}
-	if len(added.ID) != 16 || added.CreatedAt.IsZero() || !reflect.DeepEqual(added, want) {
-		t.Fatalf("Add = %+v, want %+v, with an ID and a time", added, want)
-	}
-	// the next grant is newer, even on a coarse clock (Windows'), so that
-	// List's order is the order they were added
-	for !time.Now().After(added.CreatedAt) {
-		time.Sleep(time.Millisecond)
-	}
-	// "/" covers every chamber, as it does in the config
-	everywhere, err := grants.Add(ctx, NewGrantRequest{Role: "viewer", Grant: Grant{Domains: []string{"partner.io"}, Paths: []string{"/prod/", "/"}}}, grantAdmin)
-	if err != nil || everywhere.Paths != nil {
-		t.Fatalf("Add with \"/\" = %+v, %v, want no paths", everywhere, err)
-	}
+		added, err := grants.Add(ctx, NewGrantRequest{Role: "editor", Grant: Grant{
+			Emails: []string{"dev@other.io"}, Groups: []string{"gh:Example-Org/Release"}, Paths: []string{"prod", "/staging/"},
+		}}, grantAdmin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := StoredGrant{ID: added.ID, Role: "editor", Grant: Grant{
+			Emails: []string{"dev@other.io"}, Groups: []string{"gh:example-org/release"}, Paths: []string{"/prod/", "/staging/"},
+		}, CreatedAt: added.CreatedAt, CreatedBy: grantAdmin}
+		if len(added.ID) != 16 || added.CreatedAt.IsZero() || !reflect.DeepEqual(added, want) {
+			t.Fatalf("Add = %+v, want %+v, with an ID and a time", added, want)
+		}
+		// the next grant is newer, so that List's order is the order they were added
+		time.Sleep(time.Second)
+		// "/" covers every chamber, as it does in the config
+		everywhere, err := grants.Add(ctx, NewGrantRequest{Role: "viewer", Grant: Grant{Domains: []string{"partner.io"}, Paths: []string{"/prod/", "/"}}}, grantAdmin)
+		if err != nil || everywhere.Paths != nil {
+			t.Fatalf("Add with \"/\" = %+v, %v, want no paths", everywhere, err)
+		}
 
-	page := logOf(t, a)
-	if got := kinds(page); len(got) < 2 || !slices.Equal(got[:2], []string{"grantAdded", "grantAdded"}) {
-		t.Fatalf("log = %q, want two grantAdded entries first", got)
-	}
-	if e := page.Entries[1]; e.Grant == nil || !reflect.DeepEqual(*e.Grant, added) || e.Actor != grantAdmin {
-		t.Errorf("grantAdded entry = %+v (grant %+v), want %+v by %s", e, e.Grant, added, grantAdmin)
-	}
+		page := logOf(t, a)
+		if got := kinds(page); len(got) < 2 || !slices.Equal(got[:2], []string{"grantAdded", "grantAdded"}) {
+			t.Fatalf("log = %q, want two grantAdded entries first", got)
+		}
+		if e := page.Entries[1]; e.Grant == nil || !reflect.DeepEqual(*e.Grant, added) || e.Actor != grantAdmin {
+			t.Errorf("grantAdded entry = %+v (grant %+v), want %+v by %s", e, e.Grant, added, grantAdmin)
+		}
 
-	// another replica lists them, oldest first, then the config's grants
-	other, _ := grantServer(t, strg, private, issuer)
-	list, err := other.Grants().List(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantList := []ListedGrant{
-		{Source: GrantStored, ID: added.ID, Role: "editor", Grant: added.Grant, CreatedAt: added.CreatedAt, CreatedBy: grantAdmin},
-		{Source: GrantStored, ID: everywhere.ID, Role: "viewer", Grant: everywhere.Grant, CreatedAt: everywhere.CreatedAt, CreatedBy: grantAdmin},
-		{Source: GrantFromConfig, Role: "admin", Grant: Grant{Emails: []string{grantAdmin}}},
-		{Source: GrantFromConfig, Role: "viewer", Grant: Grant{Domains: []string{"example.com"}, Paths: []string{"/docs/"}}},
-	}
-	if !reflect.DeepEqual(list, wantList) {
-		t.Errorf("List =\n%+v\nwant\n%+v", list, wantList)
-	}
+		// another replica lists them, oldest first, then the config's grants
+		other := replica()
+		list, err := other.Grants().List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantList := []ListedGrant{
+			{Source: GrantStored, ID: added.ID, Role: "editor", Grant: added.Grant, CreatedAt: added.CreatedAt, CreatedBy: grantAdmin},
+			{Source: GrantStored, ID: everywhere.ID, Role: "viewer", Grant: everywhere.Grant, CreatedAt: everywhere.CreatedAt, CreatedBy: grantAdmin},
+			{Source: GrantFromConfig, Role: "admin", Grant: Grant{Emails: []string{grantAdmin}}},
+			{Source: GrantFromConfig, Role: "viewer", Grant: Grant{Domains: []string{"example.com"}, Paths: []string{"/docs/"}}},
+		}
+		if !reflect.DeepEqual(list, wantList) {
+			t.Errorf("List =\n%+v\nwant\n%+v", list, wantList)
+		}
 
-	if err := other.Grants().Remove(ctx, added.ID, grantAdmin); err != nil {
-		t.Fatal(err)
-	}
-	if e := logOf(t, a).Entries[0]; e.Kind != EntryGrantRemoved || e.Grant == nil || e.Grant.ID != added.ID || e.Actor != grantAdmin {
-		t.Errorf("newest entry = %+v, want grantRemoved of %s by %s", e, added.ID, grantAdmin)
-	}
-	if list, err := grants.List(ctx); err != nil || len(list) != 3 || list[0].ID != everywhere.ID {
-		t.Errorf("List after a removal = %+v, %v, want the other stored grant first", list, err)
-	}
-	var nf *storage.NotFoundError
-	if err := grants.Remove(ctx, added.ID, grantAdmin); !errors.As(err, &nf) {
-		t.Errorf("Remove of a removed grant = %v, want not found", err)
-	}
+		if err := other.Grants().Remove(ctx, added.ID, grantAdmin); err != nil {
+			t.Fatal(err)
+		}
+		if e := logOf(t, a).Entries[0]; e.Kind != EntryGrantRemoved || e.Grant == nil || e.Grant.ID != added.ID || e.Actor != grantAdmin {
+			t.Errorf("newest entry = %+v, want grantRemoved of %s by %s", e, added.ID, grantAdmin)
+		}
+		if list, err := grants.List(ctx); err != nil || len(list) != 3 || list[0].ID != everywhere.ID {
+			t.Errorf("List after a removal = %+v, %v, want the other stored grant first", list, err)
+		}
+		var nf *storage.NotFoundError
+		if err := grants.Remove(ctx, added.ID, grantAdmin); !errors.As(err, &nf) {
+			t.Errorf("Remove of a removed grant = %v, want not found", err)
+		}
+	})
+}
+
+// TestGrantStoreListOrder: List puts the oldest stored grant first, and orders
+// those stored at the same moment, as a coarse clock (Windows') stamps grants
+// stored back to back, by ID.
+func TestGrantStoreListOrder(t *testing.T) {
+	strg := newStorage(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		a := startServer(t, strg, Config{})
+		add := func(email string) string {
+			t.Helper()
+			g, err := a.Grants().Add(ctx, editorOf()(email), grantAdmin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return g.ID
+		}
+		oldest := add("a@other.io")
+		time.Sleep(time.Second)
+		// no sleep: these share a moment
+		tied := []string{add("b@other.io"), add("c@other.io"), add("d@other.io")}
+		slices.Sort(tied)
+		time.Sleep(time.Second)
+		newest := add("e@other.io")
+
+		list, err := a.Grants().List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, g := range list {
+			got = append(got, g.ID)
+		}
+		if want := slices.Concat([]string{oldest}, tied, []string{newest}); !slices.Equal(got, want) {
+			t.Errorf("List = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestGrantStoreTrims(t *testing.T) {
