@@ -1,5 +1,5 @@
 {
-  "description": "Evaluation cases shared by the Go SDK (pkg/conformance_test.go) and the TypeScript SDK. Every implementation must produce exactly these results. A context's \"rules\", when present, names the targeting rule that serves each flag, as realm.flag.evaluations reports it. Every implementation must also refuse to read each chamber in \"refused\", as the Go SDK's json.Unmarshal into a Chamber does: one flag it cannot read refuses the whole chamber.",
+  "description": "Evaluation cases shared by the Go SDK (pkg/conformance_test.go) and the TypeScript SDK. Every implementation must produce exactly these results. A context's \"rules\", when present, names the targeting rule that serves each flag, as realm.flag.evaluations reports it. Every implementation must also refuse to read each chamber in \"refused\", as the Go SDK's json.Unmarshal into a Chamber does: one flag it cannot read refuses the whole chamber. \"scaled\" gives the bucket of the leading 60 bits of a hash, in 15 hex digits, for values no known key hashes to.",
   "buckets": [
     {
       "seed": "beta",
@@ -55,6 +55,24 @@
       "seed": "beta",
       "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
       "bucket": 38.09361805560725
+    }
+  ],
+  "scaled": [
+    {
+      "hash": "000000000000000",
+      "bucket": 0
+    },
+    {
+      "hash": "fffffffffffffbf",
+      "bucket": 99.99999999999999
+    },
+    {
+      "hash": "fffffffffffffc0",
+      "bucket": 99.99999999999999
+    },
+    {
+      "hash": "fffffffffffffff",
+      "bucket": 99.99999999999999
     }
   ],
   "semver": [

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -16,6 +17,10 @@ type conformance struct {
 		Key    string  `json:"key"`
 		Bucket float64 `json:"bucket"`
 	} `json:"buckets"`
+	Scaled []struct {
+		Hash   string  `json:"hash"`
+		Bucket float64 `json:"bucket"`
+	} `json:"scaled"`
 	Semver []struct {
 		Op      Operator `json:"op"`
 		Bound   string   `json:"bound"`
@@ -67,6 +72,18 @@ func TestConformance(t *testing.T) {
 		for _, tt := range c.Buckets {
 			if got := bucket(tt.Seed, tt.Key); got != tt.Bucket {
 				t.Errorf("bucket(%q, %q) = %v, want %v", tt.Seed, tt.Key, got, tt.Bucket)
+			}
+		}
+	})
+
+	t.Run("scaled", func(t *testing.T) {
+		for _, tt := range c.Scaled {
+			v, err := strconv.ParseUint(tt.Hash, 16, 60)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := scaleBucket(v); got != tt.Bucket {
+				t.Errorf("scaleBucket(0x%s) = %v, want %v", tt.Hash, got, tt.Bucket)
 			}
 		}
 	})

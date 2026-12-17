@@ -25,6 +25,9 @@ export const VERSION_ATTRIBUTE = 'version';
 // The maximum value of the 15 leading hex digits (60 bits) of the bucketing hash.
 const LONG_SCALE = 0xfffffffffffffff;
 
+// The largest double below 100.
+const MAX_BUCKET = 100 - 2 ** -46;
+
 const encoder = new TextEncoder();
 
 /**
@@ -35,8 +38,14 @@ export function bucket(seed: string, key: string): number {
   const [h0, h1] = sha1Words(encoder.encode(`${seed}.${key}`));
   // Both terms are exact; adding them rounds the 60-bit value to the nearest
   // double, exactly as Go's float64(uint64) conversion does.
-  const val = h0! * 2 ** 28 + (h1! >>> 4);
-  return (val / LONG_SCALE) * 100;
+  return scaleBucket(h0! * 2 ** 28 + (h1! >>> 4));
+}
+
+/** Scales the leading 60 bits of a bucketing hash, rounded to a double, to [0, 100). */
+export function scaleBucket(val: number): number {
+  // The 64 largest 60-bit values round up to 2^60, as LONG_SCALE does, so
+  // they would scale to 100: outside even a 100% rollout.
+  return Math.min((val / LONG_SCALE) * 100, MAX_BUCKET);
 }
 
 /**
