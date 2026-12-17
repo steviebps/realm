@@ -11,12 +11,15 @@ import type { Flag } from './types.js';
  * OpenTelemetry package: pass `trace`.
  */
 export interface Trace {
+  /** The span of the current context, if any. */
   getActiveSpan(): Span | undefined;
 }
 
 /** The part of an OpenTelemetry `Span` that a ServerClient uses. */
 export interface Span {
+  /** Whether attributes set on the span are kept; nothing is set when not. */
   isRecording(): boolean;
+  /** Sets an attribute, replacing any of the same name. */
   setAttribute(key: string, value: string | number | boolean): unknown;
 }
 
