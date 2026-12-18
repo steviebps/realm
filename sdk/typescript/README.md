@@ -226,6 +226,26 @@ import { metrics } from '@opentelemetry/api';
 const realm = new ServerClient({ address, token, path: '/prod/checkout/', meter: metrics.getMeter('checkout') });
 ```
 
+To split a request's outcome (its errors, its latency, a conversion it
+records) by what it was served, also pass OpenTelemetry's `trace` API. Each
+value a getter returns (not its fallback) is then set on the active span, when
+it records:
+
+- `realm.rule.<flag>`: the rule that served it, named as `rule` above;
+- `realm.flag.<flag>`: the value, for boolean and number flags only (string
+  and `custom` values can be large or sensitive; the rule names them).
+
+`<flag>` is the flag's key with every character outside `A-Z a-z 0-9 _`
+replaced by `_`, so `new-checkout` sets `realm.flag.new_checkout`. A flag read
+again in the same span holds the value served last. Nothing from the context
+is set, and `allFlags` and `initialState` set nothing.
+
+```ts
+import { metrics, trace } from '@opentelemetry/api';
+
+const realm = new ServerClient({ address, token, path: '/prod/checkout/', meter: metrics.getMeter('checkout'), trace });
+```
+
 When your service shuts down, call `realm.stop()` to close the stream.
 
 ### Serve many tenants from one client: `pathTemplate`
@@ -753,6 +773,7 @@ Both clients take these options:
 | `version` | none | Your application's version, as the `version` attribute. |
 | `pathTemplate` | none | Instead of `path`: picks a chamber below a path for each context. See [`pathTemplate`](#serve-many-tenants-from-one-client-pathtemplate). |
 | `meter` | none | An OpenTelemetry `Meter` to count the values the client serves on, as `realm.flag.evaluations` (by `flag`, `path`, and `rule`). |
+| `trace` | none | OpenTelemetry's `trace` API, to set each value the client serves on the active span, as `realm.rule.<flag>` and (boolean and number flags) `realm.flag.<flag>`. See [`ServerClient`](#read-flags-on-a-server-serverclient). |
 
 `BrowserClient` only:
 

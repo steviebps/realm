@@ -512,42 +512,55 @@ func evaluationFromContext(ctx context.Context) EvaluationContext {
 
 // Bool retrieves a bool by the key of the rule.
 // Returns the default value if it does not exist and an error if the chamber is empty or could not be converted
+//
+// A value served (not defaultValue) is counted in realm.flag.evaluations
+// and, when ctx carries a span that records, set on it: realm.rule.<flag>
+// names the rule that served it, as the counter does, and for a boolean or
+// number flag, realm.flag.<flag> holds the value. <flag> is the key with
+// every character outside A-Z, a-z, 0-9, and _ replaced by _ (see
+// docs/design/monitoring.md). Nothing from ctx's EvaluationContext is set.
 func (rlm *Realm) Bool(ctx context.Context, ruleKey string, defaultValue bool) (bool, error) {
 	c, ec := rlm.read(ctx)
 	if c == nil {
 		return defaultValue, ErrChamberEmpty
 	}
-	return c.BoolValueFor(ruleKey, ec, defaultValue)
+	return entryValue(c, trace.SpanFromContext(ctx), ruleKey, ec, defaultValue)
 }
 
 // String retrieves a string by the key of the rule.
 // Returns the default value if it does not exist and an error if the chamber is empty or could not be converted
+//
+// A value served (not defaultValue) is recorded as Bool records one.
 func (rlm *Realm) String(ctx context.Context, ruleKey string, defaultValue string) (string, error) {
 	c, ec := rlm.read(ctx)
 	if c == nil {
 		return defaultValue, ErrChamberEmpty
 	}
-	return c.StringValueFor(ruleKey, ec, defaultValue)
+	return entryValue(c, trace.SpanFromContext(ctx), ruleKey, ec, defaultValue)
 }
 
 // Float64 retrieves a float64 by the key of the rule.
 // Returns the default value if it does not exist and an error if the chamber is empty or could not be converted
+//
+// A value served (not defaultValue) is recorded as Bool records one.
 func (rlm *Realm) Float64(ctx context.Context, ruleKey string, defaultValue float64) (float64, error) {
 	c, ec := rlm.read(ctx)
 	if c == nil {
 		return defaultValue, ErrChamberEmpty
 	}
-	return c.Float64ValueFor(ruleKey, ec, defaultValue)
+	return entryValue(c, trace.SpanFromContext(ctx), ruleKey, ec, defaultValue)
 }
 
 // CustomValue retrieves an arbitrary value by the key of the rule
 // and unmarshals the value into the custom value v
+//
+// A value served (unmarshaled into v) is recorded as Bool records one.
 func (rlm *Realm) CustomValue(ctx context.Context, ruleKey string, v any) error {
 	c, ec := rlm.read(ctx)
 	if c == nil {
 		return ErrChamberEmpty
 	}
-	err := c.CustomValueFor(ruleKey, ec, v)
+	err := c.customValueFor(trace.SpanFromContext(ctx), ruleKey, ec, v)
 	if err != nil {
 		return fmt.Errorf("could not convert custom rule %q: %w", ruleKey, err)
 	}

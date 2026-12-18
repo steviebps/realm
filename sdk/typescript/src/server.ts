@@ -11,6 +11,7 @@ import {
   VERSION_ATTRIBUTE,
 } from './evaluate.js';
 import { Evaluations, type Meter } from './metrics.js';
+import { Spans, type Trace } from './spans.js';
 import { ChamberSource, SubtreeSource, type Source, type Target } from './source.js';
 import type { Unbuilt } from './subtree.js';
 import { parseTemplate } from './template.js';
@@ -53,6 +54,18 @@ export interface ServerClientOptions extends ClientOptions {
    * where its browser is served them. Without a meter, nothing is counted.
    */
   meter?: Meter;
+  /**
+   * OpenTelemetry's trace API, `trace` from `@opentelemetry/api`, to set the
+   * values the client serves on the active span, when it records: for each
+   * value a getter returns (not its fallback), `realm.rule.<flag>`, the rule
+   * that served it, named as realm.flag.evaluations names it, and for a
+   * boolean or number flag, `realm.flag.<flag>`, the value. `<flag>` is the
+   * flag's key with every character outside `A-Z a-z 0-9 _` replaced by
+   * `_`. A flag read again in the same span holds the value served last.
+   * allFlags and initialState set nothing, and nothing from the context is
+   * set. Without it, nothing is set.
+   */
+  trace?: Trace;
 }
 
 const defaultPollingInterval = 15 * 60_000;
@@ -92,6 +105,7 @@ export class ServerClient {
   // subtree below its root. Nothing else depends on which (see Source).
   readonly #source: Source;
   readonly #evaluations: Evaluations | undefined;
+  readonly #spans: Spans | undefined;
   // The background refresh, while started.
   #running: { controller: AbortController; following: Following } | undefined;
   // The flags reported as unsupported (see #noteUnsupported), once each.
@@ -117,6 +131,7 @@ export class ServerClient {
     const version = attributeValue(options.version);
     if (version) this.#defaults[VERSION_ATTRIBUTE] = version;
     if (options.meter) this.#evaluations = new Evaluations(options.meter);
+    if (options.trace) this.#spans = new Spans(options.trace);
   }
 
   /**
@@ -289,9 +304,9 @@ export class ServerClient {
 
   // evaluate returns every flag's value in chamber for context, with defaults
   // filling in for the attributes it does not set. Custom values are copies.
-  // It counts
-  // nothing: a page gets these values, and a browser's are counted where
-  // they are served (the server's evaluation endpoint).
+  // It counts nothing and sets nothing on a span: a page gets these values,
+  // and a browser's are counted where they are served (the server's
+  // evaluation endpoint).
   #evaluate(chamber: Chamber | undefined, context: EvaluationContext, defaults: Record<string, string>): EvaluatedFlags {
     if (!chamber) return {};
     const flags = evaluateChamber(chamber, context, defaults);
@@ -305,9 +320,10 @@ export class ServerClient {
   }
 
   // typed returns the value of flag in target for context when it has type
-  // want (a copy, with copy), counting it, and otherwise fallback. The
-  // chambers it reads were checked when they arrived (see checkChamber), so
-  // a flag of a type this SDK does not know is the only one it cannot serve.
+  // want (a copy, with copy), counting it and setting it on the active span,
+  // and otherwise fallback. The chambers it reads were checked when they
+  // arrived (see checkChamber), so a flag of a type this SDK does not know
+  // is the only one it cannot serve.
   #typed<T>(
     target: Target | undefined,
     key: string,
@@ -323,6 +339,7 @@ export class ServerClient {
     const value = ruleValue(flag, rule);
     if (!hasType(flag.type, value, want)) return fallback;
     this.#evaluations?.count(target.path, key, flag, rule);
+    this.#spans?.record(key, flag, rule);
     return (copy ? copyValue(value) : value) as T;
   }
 
