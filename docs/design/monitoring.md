@@ -50,8 +50,9 @@ log-based event, one flag per record. So the names are realm's own.
   application holds its context and can set what it chooses on its own span.
 - **The chamber's path and revision.** The application reads them with
   `ChamberPath(ctx)` and `Revision(ctx)` (Go), or `chamberPath()` and
-  `revision()` (TypeScript), and `realm.flag.evaluations` carries the path.
-  Whether a span carries the revision, to tell one phase of a rollout from
+  `revision()` (TypeScript), and can set them on its own span;
+  `realm.flag.evaluations` carries neither
+  ([targeting.md](targeting.md#rule-ids-and-exposure)). Whether a span carries the revision, to tell one phase of a rollout from
   the next, is [#281](https://github.com/steviebps/realm/issues/281)'s.
 - **A reason.** The rule is the reason. How a record tells a context a
   rollout left out from one its rule never matched is
@@ -98,7 +99,9 @@ request rather than in a loop.
 
 ### realm.flag.evaluations
 
-Unchanged. The counter answers "how many contexts did each rule serve",
-cheaply and in aggregate; span attributes answer "what was this request
-served", next to its outcome. Both name the rule the same way.
+The counter answers "how many contexts did each rule serve", cheaply and
+in aggregate, by flag and rule alone
+([targeting.md](targeting.md#rule-ids-and-exposure)); span attributes
+answer "what was this request served", next to its outcome. Both name the
+rule the same way.
 `sdk/conformance/spans.json` holds both SDKs to the span attributes.

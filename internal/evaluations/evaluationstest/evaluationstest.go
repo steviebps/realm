@@ -5,6 +5,7 @@ package evaluationstest
 import (
 	"context"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 
@@ -14,18 +15,19 @@ import (
 )
 
 // Series names one series of realm.flag.evaluations.
-type Series struct{ Flag, Path, Rule string }
+type Series struct{ Flag, Rule string }
 
 var (
 	once   sync.Once
 	reader *sdkmetric.ManualReader
 )
 
-// Collect returns the series of realm.flag.evaluations at path, with their
-// counts, as a meter provider collects them. The first call installs that
-// provider as the global one. The counts are process-wide, so each test
-// counts at a path of its own.
-func Collect(t testing.TB, path string) map[Series]int64 {
+// Collect returns the series of realm.flag.evaluations of the flags whose
+// keys start with prefix, with their counts, as a meter provider collects
+// them. The first call installs that provider as the global one. The counts
+// are process-wide, so each test counts flags of its own, under a prefix no
+// other test's flags start with; see Since.
+func Collect(t testing.TB, prefix string) map[Series]int64 {
 	t.Helper()
 	once.Do(func() {
 		reader = sdkmetric.NewManualReader()
@@ -51,15 +53,13 @@ func Collect(t testing.TB, path string) map[Series]int64 {
 					switch kv.Key {
 					case "flag":
 						s.Flag = kv.Value.AsString()
-					case "path":
-						s.Path = kv.Value.AsString()
 					case "rule":
 						s.Rule = kv.Value.AsString()
 					default:
 						t.Errorf("realm.flag.evaluations has an unexpected attribute %s", kv.Key)
 					}
 				}
-				if s.Path == path {
+				if strings.HasPrefix(s.Flag, prefix) {
 					got[s] = dp.Value
 				}
 			}
@@ -68,11 +68,31 @@ func Collect(t testing.TB, path string) map[Series]int64 {
 	return got
 }
 
-// Expect reports an error unless realm.flag.evaluations at path holds
-// exactly want.
-func Expect(t testing.TB, path string, want map[Series]int64) {
+// Counts holds the counts of realm.flag.evaluations of the flags whose keys
+// start with a prefix, at the time Since took them.
+type Counts struct {
+	prefix string
+	start  map[Series]int64
+}
+
+// Since takes the counts of the flags whose keys start with prefix, so that
+// Expect checks only what a test counts after it, however often the test is
+// repeated in one process.
+func Since(t testing.TB, prefix string) *Counts {
 	t.Helper()
-	if got := Collect(t, path); !maps.Equal(got, want) {
-		t.Errorf("realm.flag.evaluations at %s = %v, want %v", path, got, want)
+	return &Counts{prefix: prefix, start: Collect(t, prefix)}
+}
+
+// Expect reports an error unless what has been counted since c was taken,
+// for the flags whose keys start with its prefix, is exactly want.
+func (c *Counts) Expect(t testing.TB, want map[Series]int64) {
+	t.Helper()
+	got := Collect(t, c.prefix)
+	for s, n := range c.start {
+		got[s] -= n
+	}
+	maps.DeleteFunc(got, func(_ Series, n int64) bool { return n == 0 })
+	if !maps.Equal(got, want) {
+		t.Errorf("realm.flag.evaluations of %s* = %v, want %v", c.prefix, got, want)
 	}
 }

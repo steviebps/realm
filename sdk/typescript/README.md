@@ -214,8 +214,10 @@ upgrade): the flag returns your fallback, and the rule never matches.
 To compare the contexts a rollout reached with the rest, pass an
 OpenTelemetry meter. The client then counts each value a getter returns (not
 its fallback) as the counter `realm.flag.evaluations`, with the attributes
-`flag`, `path`, and `rule`: the id of the targeting rule that served it, its
-position (`#2`) when it has none, or `default`. `allFlags` and `initialState`
+`flag` and `rule`: the id of the targeting rule that served it, its position
+(`#2`) when it has none, or `default`. It carries no chamber path, so a
+`pathTemplate` over thousands of tenants adds no series; chambers that define
+a flag differently count together. `allFlags` and `initialState`
 count nothing: the server's evaluation endpoint counts what a browser is
 served. This package depends on no OpenTelemetry package; the option takes any
 `Meter` from `@opentelemetry/api`.
@@ -772,7 +774,7 @@ Both clients take these options:
 | `attributes` | none | Process-wide attributes, such as `environment`, used when a context doesn't set them. |
 | `version` | none | Your application's version, as the `version` attribute. |
 | `pathTemplate` | none | Instead of `path`: picks a chamber below a path for each context. See [`pathTemplate`](#serve-many-tenants-from-one-client-pathtemplate). |
-| `meter` | none | An OpenTelemetry `Meter` to count the values the client serves on, as `realm.flag.evaluations` (by `flag`, `path`, and `rule`). |
+| `meter` | none | An OpenTelemetry `Meter` to count the values the client serves on, as `realm.flag.evaluations` (by `flag` and `rule`). |
 | `trace` | none | OpenTelemetry's `trace` API, to set each value the client serves on the active span, as `realm.rule.<flag>` and (boolean and number flags) `realm.flag.<flag>`. See [`ServerClient`](#read-flags-on-a-server-serverclient). |
 
 `BrowserClient` only:

@@ -39,7 +39,7 @@ than 30 seconds old. Other credentials read storage for every evaluation,
 and see their own writes at once.
 
 Each flag of a response counts in the OpenTelemetry counter
-`realm.flag.evaluations`, by flag, path, and the rule that served it (see
+`realm.flag.evaluations`, by flag and the rule that served it (see
 [Rule ids and exposure](targeting.md#rule-ids-and-exposure)). The rule is
 never sent: an evaluation reveals values, not rules.
 

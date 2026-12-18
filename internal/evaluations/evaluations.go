@@ -15,7 +15,7 @@ import (
 )
 
 // Series is the count of one series of realm.flag.evaluations: the values
-// one rule of one flag served at one path.
+// one rule of one flag served, in any chamber.
 type Series struct {
 	n     atomic.Int64
 	attrs attribute.Set
@@ -27,18 +27,19 @@ func (s *Series) Add() {
 }
 
 // key names a Series.
-type key struct{ path, flag, rule string }
+type key struct{ flag, rule string }
 
 // series maps the key of every series this process has counted to it (a
 // *Series). A series is kept once created, so that its count only grows:
-// their number is bounded by the paths, flags, and rules served. Reading it
+// their number is bounded by the flags and rules served, not by the chambers
+// serving them (docs/design/targeting.md, "Rule ids and exposure"). Reading it
 // takes no lock, so servers counting on every core do not contend.
 var series sync.Map
 
 func init() {
 	meter := otel.Meter("github.com/steviebps/realm")
 	counter, err := meter.Int64ObservableCounter("realm.flag.evaluations",
-		metric.WithDescription("Flag values served, by flag, path, and the targeting rule that served them (its id, its position such as #2 when it has none, or default)."),
+		metric.WithDescription("Flag values served, by flag and the targeting rule that served them (its id, its position such as #2 when it has none, or default)."),
 		metric.WithUnit("{evaluation}"))
 	if err != nil {
 		return // without a working meter, evaluations simply go unreported
@@ -55,23 +56,21 @@ func init() {
 	}, counter)
 }
 
-// Of returns the series of the values rule of flag served at path, creating
-// it at zero. path is a canonical chamber path, such as "/prod/web/"; rule is
-// the id of the targeting rule, its position ("#2") when it has none, or
-// "default". Finding a series that exists allocates nothing.
-func Of(path, flag, rule string) *Series {
-	if s, ok := series.Load(key{path: path, flag: flag, rule: rule}); ok {
+// Of returns the series of the values rule of flag served, creating it at
+// zero. rule is the id of the targeting rule, its position ("#2") when it has
+// none, or "default". Finding a series that exists allocates nothing.
+func Of(flag, rule string) *Series {
+	if s, ok := series.Load(key{flag: flag, rule: rule}); ok {
 		return s.(*Series)
 	}
-	return create(path, flag, rule)
+	return create(flag, rule)
 }
 
-// create creates the series of rule of flag at path, unless another caller
-// just did. It is apart from Of so that Of's key stays off the heap.
-func create(path, flag, rule string) *Series {
-	s, _ := series.LoadOrStore(key{path: path, flag: flag, rule: rule}, &Series{attrs: attribute.NewSet(
+// create creates the series of rule of flag, unless another caller just did.
+// It is apart from Of so that Of's key stays off the heap.
+func create(flag, rule string) *Series {
+	s, _ := series.LoadOrStore(key{flag: flag, rule: rule}, &Series{attrs: attribute.NewSet(
 		attribute.String("flag", flag),
-		attribute.String("path", path),
 		attribute.String("rule", rule),
 	)})
 	return s.(*Series)

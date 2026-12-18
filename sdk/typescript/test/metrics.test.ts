@@ -10,7 +10,7 @@ class TestReader extends MetricReader {
 }
 
 // evaluations returns realm.flag.evaluations as the reader collects it, as
-// "<flag> <path> <rule>" → count.
+// "<flag> <rule>" → count.
 async function evaluations(reader: TestReader): Promise<Record<string, number>> {
   const { resourceMetrics } = await reader.collect();
   const counts: Record<string, number> = {};
@@ -19,8 +19,9 @@ async function evaluations(reader: TestReader): Promise<Record<string, number>> 
       if (metric.descriptor.name !== 'realm.flag.evaluations') continue;
       expect(metric.dataPointType === DataPointType.SUM && metric.isMonotonic).toBe(true);
       for (const point of metric.dataPoints) {
-        const { flag, path, rule } = point.attributes;
-        counts[`${String(flag)} ${String(path)} ${String(rule)}`] = point.value as number;
+        expect(Object.keys(point.attributes).sort()).toEqual(['flag', 'rule']);
+        const { flag, rule } = point.attributes;
+        counts[`${String(flag)} ${String(rule)}`] = point.value as number;
       }
     }
   }
@@ -48,16 +49,22 @@ afterEach(async () => {
   cleanup = [];
 });
 
+// meter returns a meter of its own, and the reader of that meter.
+function meter() {
+  const reader = new TestReader();
+  const provider = new MeterProvider({ readers: [reader] });
+  cleanup.push(() => provider.shutdown());
+  return { meter: provider.getMeter('app'), reader };
+}
+
 // setup returns a started client of the chamber checkout at /prod/web/,
 // counting on a meter of its own, and the reader of that meter.
 async function setup() {
   const realm = await fakeRealm();
   cleanup.push(realm.close);
   realm.publish(checkout);
-  const reader = new TestReader();
-  const provider = new MeterProvider({ readers: [reader] });
-  cleanup.push(() => provider.shutdown());
-  const client = new ServerClient({ address: realm.address, path: 'prod/web', meter: provider.getMeter('app'), streaming: false });
+  const { meter: m, reader } = meter();
+  const client = new ServerClient({ address: realm.address, path: 'prod/web', meter: m, streaming: false });
   cleanup.push(() => client.stop());
   await client.start();
   return { client, reader };
@@ -76,12 +83,47 @@ describe('ServerClient meter', () => {
     client.bool('missing', undefined, false);
 
     expect(await evaluations(reader)).toEqual({
-      'checkout /prod/web/ beta': 2,
-      'checkout /prod/web/ #2': 1,
-      'checkout /prod/web/ default': 1,
-      'theme /prod/web/ default': 1,
-      'layout /prod/web/ default': 1,
+      'checkout beta': 2,
+      'checkout #2': 1,
+      'checkout default': 1,
+      'theme default': 1,
+      'layout default': 1,
     });
+  });
+
+  it('counts every chamber of a path template together, by flag and rule alone', async () => {
+    const chambers = [
+      { path: '/prod/tenants/', rules: { checkout: { type: 'boolean', value: false } } },
+      {
+        path: '/prod/tenants/acme/',
+        rules: {
+          checkout: {
+            type: 'boolean',
+            value: false,
+            targeting: [{ id: 'beta', clauses: [{ attribute: 'plan', op: 'in', values: ['pro'] }], value: true }],
+          },
+        },
+      },
+    ];
+    const { meter: m, reader } = meter();
+    const client = new ServerClient({
+      address: 'http://realm.test',
+      pathTemplate: '/prod/tenants/{tenantId}/',
+      meter: m,
+      streaming: false,
+      fetch: async () => Response.json({ data: { chambers } }),
+    });
+    cleanup.push(() => client.stop());
+    await client.start();
+
+    // acme's chamber serves beta, then its own default; globex's context
+    // resolves to the parent's chamber, which serves the parent's default
+    const contexts: Record<string, string>[] = [{ tenantId: 'acme', plan: 'pro' }, { tenantId: 'acme' }, { tenantId: 'globex' }];
+    for (const attributes of contexts) {
+      client.bool('checkout', { attributes }, false);
+    }
+
+    expect(await evaluations(reader)).toEqual({ 'checkout beta': 1, 'checkout default': 2 });
   });
 
   it('counts nothing for allFlags and initialState, whose values pages get counted where browsers are served', async () => {
