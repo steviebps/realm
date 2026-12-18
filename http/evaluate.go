@@ -86,7 +86,7 @@ func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 		ec := realm.EvaluationContext{Key: req.Key, Attributes: req.Attributes}
 
 		if isWatchRequest(r) {
-			streamed := &streamedRules{rules: map[string]string{}}
+			streamed := streamedRules{}
 			// evaluate keys are published in web pages, so anyone can open
 			// these streams
 			streamEvents(w, r, brk, path, "flags", true, func(ctx context.Context) (streamPayload, error) {
@@ -126,24 +126,22 @@ func countEvaluations(flags map[string]realm.EvaluatedFlag) {
 
 // streamedRules counts in realm.flag.evaluations what an evaluation stream
 // sends: each flag of its first event, then a flag again only when an event
-// serves it by another rule.
-type streamedRules struct {
-	// rules holds the rule that served each flag in the last event sent.
-	rules map[string]string
-}
+// serves it by another rule. It maps each flag to the rule that served it in
+// the last event sent.
+type streamedRules map[string]string
 
 // count counts flags, the evaluation of an event the stream sent.
-func (s *streamedRules) count(flags map[string]realm.EvaluatedFlag) {
-	for key := range s.rules {
+func (s streamedRules) count(flags map[string]realm.EvaluatedFlag) {
+	for key := range s {
 		if _, ok := flags[key]; !ok {
-			delete(s.rules, key)
+			delete(s, key)
 		}
 	}
 	for key, f := range flags {
-		if rule, ok := s.rules[key]; ok && rule == f.Rule() {
+		if rule, ok := s[key]; ok && rule == f.Rule() {
 			continue
 		}
-		s.rules[key] = f.Rule()
+		s[key] = f.Rule()
 		evaluations.Of(key, f.Rule()).Add()
 	}
 }
