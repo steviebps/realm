@@ -242,10 +242,10 @@ func (b *boundedReader) Read(p []byte) (int, error) {
 // newView returns the read view of the chamber c at path (canonical), at
 // the server's revision rev. It shares c's rules and realm's process-wide
 // attributes, which nothing changes afterwards, and counts the values it
-// serves at path.
+// serves.
 func (rlm *Realm) newView(path string, c *Chamber, rev uint64) *ChamberEntry {
 	return &ChamberEntry{rules: c.Rules, attributes: rlm.attributes, version: rlm.semver, revision: rev, path: path,
-		evaluations: &viewEvaluations{path: path}}
+		evaluations: &viewEvaluations{}}
 }
 
 // noteUnsupported logs, once each, the flags of views that this SDK cannot

@@ -37,22 +37,21 @@ func withTenant(rlm *Realm, tenant string) context.Context {
 }
 
 func TestEvaluationsCountTheRuleServed(t *testing.T) {
-	rlm := chamberRealm(t, "evaluations/served", `{"rules":{"checkout":{"type":"boolean","value":false,"targeting":[
+	rlm := chamberRealm(t, "evaluations/served", `{"rules":{"served-checkout":{"type":"boolean","value":false,"targeting":[
 		{"id":"beta","clauses":[{"attribute":"tenantId","op":"in","values":["acme"]}],"value":true},
 		{"clauses":[{"attribute":"tenantId","op":"in","values":["globex"]}],"value":true}]}}}`)
 	for _, tenant := range []string{"acme", "acme", "globex", "initech"} {
-		if _, err := rlm.Bool(withTenant(rlm, tenant), "checkout", false); err != nil {
+		if _, err := rlm.Bool(withTenant(rlm, tenant), "served-checkout", false); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	path := "/evaluations/served/"
 	want := map[series]int64{
-		{Flag: "checkout", Path: path, Rule: "beta"}:    2,
-		{Flag: "checkout", Path: path, Rule: "#2"}:      1,
-		{Flag: "checkout", Path: path, Rule: "default"}: 1,
+		{Flag: "served-checkout", Rule: "beta"}:    2,
+		{Flag: "served-checkout", Rule: "#2"}:      1,
+		{Flag: "served-checkout", Rule: "default"}: 1,
 	}
-	evaluationstest.Expect(t, path, want)
+	evaluationstest.Expect(t, "served-", want)
 }
 
 // TestEvaluationsCountWithoutAllocating checks that counting adds no
@@ -91,76 +90,100 @@ func BenchmarkRealmBoolCounted(b *testing.B) {
 // know) counts nothing.
 func TestEvaluationsCountOnlyValuesServed(t *testing.T) {
 	rlm := chamberRealm(t, "/evaluations/getters/", `{"rules":{
-		"on":{"type":"boolean","value":true},
-		"msg":{"type":"string","value":"hi"},
-		"rate":{"type":"number","value":0.5},
-		"cfg":{"type":"custom","value":{"a":1}},
-		"later":{"type":"futureType","value":1}}}`)
+		"getters-on":{"type":"boolean","value":true},
+		"getters-msg":{"type":"string","value":"hi"},
+		"getters-rate":{"type":"number","value":0.5},
+		"getters-cfg":{"type":"custom","value":{"a":1}},
+		"getters-later":{"type":"futureType","value":1}}}`)
 	ctx := rlm.NewContext(context.Background())
 
-	if _, err := rlm.Bool(ctx, "on", false); err != nil {
+	if _, err := rlm.Bool(ctx, "getters-on", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rlm.String(ctx, "msg", ""); err != nil {
+	if _, err := rlm.String(ctx, "getters-msg", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rlm.Float64(ctx, "rate", 0); err != nil {
+	if _, err := rlm.Float64(ctx, "getters-rate", 0); err != nil {
 		t.Fatal(err)
 	}
 	var cfg struct{ A int }
-	if err := rlm.CustomValue(ctx, "cfg", &cfg); err != nil {
+	if err := rlm.CustomValue(ctx, "getters-cfg", &cfg); err != nil {
 		t.Fatal(err)
 	}
 	// none of these serves the flag's value
-	if _, err := rlm.Bool(ctx, "missing", false); err == nil {
+	if _, err := rlm.Bool(ctx, "getters-missing", false); err == nil {
 		t.Error("Bool of a missing flag succeeded")
 	}
-	if _, err := rlm.Bool(ctx, "msg", false); err == nil {
+	if _, err := rlm.Bool(ctx, "getters-msg", false); err == nil {
 		t.Error("Bool of a string flag succeeded")
 	}
-	if _, err := rlm.Float64(ctx, "later", 0); err == nil {
+	if _, err := rlm.Float64(ctx, "getters-later", 0); err == nil {
 		t.Error("Float64 of a flag of an unknown type succeeded")
 	}
 	var wrong []string
-	if err := rlm.CustomValue(ctx, "cfg", &wrong); err == nil {
+	if err := rlm.CustomValue(ctx, "getters-cfg", &wrong); err == nil {
 		t.Error("CustomValue into the wrong type succeeded")
 	}
 
-	path := "/evaluations/getters/"
 	want := map[series]int64{
-		{Flag: "on", Path: path, Rule: "default"}:   1,
-		{Flag: "msg", Path: path, Rule: "default"}:  1,
-		{Flag: "rate", Path: path, Rule: "default"}: 1,
-		{Flag: "cfg", Path: path, Rule: "default"}:  1,
+		{Flag: "getters-on", Rule: "default"}:   1,
+		{Flag: "getters-msg", Rule: "default"}:  1,
+		{Flag: "getters-rate", Rule: "default"}: 1,
+		{Flag: "getters-cfg", Rule: "default"}:  1,
 	}
-	evaluationstest.Expect(t, path, want)
+	evaluationstest.Expect(t, "getters-", want)
 }
 
-// TestEvaluationsCountAtTheViewsPath checks that with a path template, an
-// evaluation counts at the path of the view the context resolves to.
-func TestEvaluationsCountAtTheViewsPath(t *testing.T) {
-	rlm := templateRealm(t, "/evaluations/tenants/{tenantId}/", []string{"/evaluations/tenants/", "/evaluations/tenants/acme/"})
-	for _, tenant := range []string{"acme", "acme", "globex"} {
-		if _, err := rlm.String(withTenant(rlm, tenant), "msg", ""); err != nil {
+// TestEvaluationsCountTogetherAcrossViews checks that with a path template,
+// the views of every chamber count in the same series, by flag and rule
+// alone, even where chambers define the flag differently.
+func TestEvaluationsCountTogetherAcrossViews(t *testing.T) {
+	rlm := templateRealm(t, "/evaluations/tenants/{tenantId}/", nil)
+	defs := map[string]string{
+		"/evaluations/tenants/": `{"rules":{"views-checkout":{"type":"boolean","value":false}}}`,
+		"/evaluations/tenants/acme/": `{"rules":{"views-checkout":{"type":"boolean","value":false,"targeting":[
+			{"id":"beta","clauses":[{"attribute":"plan","op":"in","values":["pro"]}],"value":true}]}}}`,
+	}
+	views := map[string]*ChamberEntry{}
+	for path, data := range defs {
+		c, err := decodeChamber([]byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		views[path] = rlm.newView(path, c, 0)
+	}
+	holdViews(rlm, views)
+
+	// acme's view serves beta, then its own default; globex's context
+	// resolves to the parent's view, which serves the parent's default
+	for _, attrs := range []map[string]string{
+		{"tenantId": "acme", "plan": "pro"},
+		{"tenantId": "acme"},
+		{"tenantId": "globex"},
+	} {
+		ctx := rlm.NewContextWithEvaluation(context.Background(), EvaluationContext{Attributes: attrs})
+		if _, err := rlm.Bool(ctx, "views-checkout", false); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for path, n := range map[string]int64{"/evaluations/tenants/acme/": 2, "/evaluations/tenants/": 1} {
-		want := map[series]int64{{Flag: "msg", Path: path, Rule: "default"}: n}
-		evaluationstest.Expect(t, path, want)
+
+	want := map[series]int64{
+		{Flag: "views-checkout", Rule: "beta"}:    1,
+		{Flag: "views-checkout", Rule: "default"}: 2,
 	}
+	evaluationstest.Expect(t, "views-", want)
 }
 
 // TestEvaluationsAccumulateAcrossChanges checks that a rule's count keeps
 // growing when the chamber changes, following the rule by its id when the
 // rules are reordered.
 func TestEvaluationsAccumulateAcrossChanges(t *testing.T) {
-	rlm := chamberRealm(t, "evaluations/changes", `{"rules":{"checkout":{"type":"boolean","value":false,"targeting":[
+	rlm := chamberRealm(t, "evaluations/changes", `{"rules":{"changes-checkout":{"type":"boolean","value":false,"targeting":[
 		{"id":"beta","clauses":[{"attribute":"tenantId","op":"in","values":["acme"]}],"value":true}]}}}`)
-	if _, err := rlm.Bool(withTenant(rlm, "acme"), "checkout", false); err != nil {
+	if _, err := rlm.Bool(withTenant(rlm, "acme"), "changes-checkout", false); err != nil {
 		t.Fatal(err)
 	}
-	reordered, err := decodeChamber([]byte(`{"rules":{"checkout":{"type":"boolean","value":false,"targeting":[
+	reordered, err := decodeChamber([]byte(`{"rules":{"changes-checkout":{"type":"boolean","value":false,"targeting":[
 		{"id":"pilot","clauses":[{"attribute":"tenantId","op":"in","values":["globex"]}],"value":true},
 		{"id":"beta","clauses":[{"attribute":"tenantId","op":"in","values":["acme"]}],"value":true}]}}}`))
 	if err != nil {
@@ -168,28 +191,26 @@ func TestEvaluationsAccumulateAcrossChanges(t *testing.T) {
 	}
 	rlm.snap.(*chamberSnapshot).set(context.Background(), reordered, 0, nil)
 	for _, tenant := range []string{"acme", "globex"} {
-		if _, err := rlm.Bool(withTenant(rlm, tenant), "checkout", false); err != nil {
+		if _, err := rlm.Bool(withTenant(rlm, tenant), "changes-checkout", false); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	path := "/evaluations/changes/"
 	want := map[series]int64{
-		{Flag: "checkout", Path: path, Rule: "beta"}:  2,
-		{Flag: "checkout", Path: path, Rule: "pilot"}: 1,
+		{Flag: "changes-checkout", Rule: "beta"}:  2,
+		{Flag: "changes-checkout", Rule: "pilot"}: 1,
 	}
-	evaluationstest.Expect(t, path, want)
+	evaluationstest.Expect(t, "changes-", want)
 }
 
 // TestEvaluationsCountPausedTargetingAsDefault checks that a flag whose
 // targeting is turned off counts its value as its default.
 func TestEvaluationsCountPausedTargetingAsDefault(t *testing.T) {
-	rlm := chamberRealm(t, "evaluations/paused", `{"rules":{"checkout":{"type":"boolean","value":false,"pausedTargeting":[
+	rlm := chamberRealm(t, "evaluations/paused", `{"rules":{"paused-checkout":{"type":"boolean","value":false,"pausedTargeting":[
 		{"id":"beta","clauses":[{"attribute":"tenantId","op":"in","values":["acme"]}],"value":true}]}}}`)
-	if _, err := rlm.Bool(withTenant(rlm, "acme"), "checkout", false); err != nil {
+	if _, err := rlm.Bool(withTenant(rlm, "acme"), "paused-checkout", false); err != nil {
 		t.Fatal(err)
 	}
-	path := "/evaluations/paused/"
-	want := map[series]int64{{Flag: "checkout", Path: path, Rule: "default"}: 1}
-	evaluationstest.Expect(t, path, want)
+	want := map[series]int64{{Flag: "paused-checkout", Rule: "default"}: 1}
+	evaluationstest.Expect(t, "paused-", want)
 }

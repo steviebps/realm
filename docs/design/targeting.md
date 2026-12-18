@@ -82,18 +82,32 @@ return flag.value                                  # fallthrough
 A rule's `id` is optional and unique within its flag. The Go SDK and the
 TypeScript `ServerClient` (given a `meter`) count each value a getter returns,
 and the evaluation endpoint each flag it serves, as the OpenTelemetry counter
-`realm.flag.evaluations`, with the attributes `flag`, `path`, and `rule`: the id of the rule that served
-it, its position (`#2`) when it has none, or `default` when no rule applied
-(or targeting is turned off). Recording the rule rather than the value keeps
-the number of series bounded for string and `custom` flags, and lets an
-application compare a rollout's cohort with the rest by joining on the rule
-id. A position changes when rules are reordered, so the UI gives each rule it
-adds a generated id (`r-k3x9q2`), and writes refuse the ids `default` and
-those starting with `#`, which would collide with those names. Reads accept
-them, as they accept every stored chamber.
+`realm.flag.evaluations`, with two attributes: `flag`, and `rule`, the id of
+the rule that served it, its position (`#2`) when it has none, or `default`
+when no rule applied (or targeting is turned off). Recording the rule rather
+than the value keeps the number of series bounded for string and `custom`
+flags, and lets an application compare a rollout's cohort with the rest by
+joining on the rule id. A position changes when rules are reordered, so the
+UI gives each rule it adds a generated id (`r-k3x9q2`), and writes refuse the
+ids `default` and those starting with `#`, which would collide with those
+names. Reads accept them, as they accept every stored chamber.
 
-The counts are process-wide atomic counters (`internal/evaluations`), read
-when the meter provider collects. Each view the Go SDK holds finds a flag's
+The counter carries no chamber path, so its series are the flags and rules
+served, however many chambers serve them. With a path template, one service
+holds a view of every tenant's chamber, and browsers evaluate at their
+tenant's: a path would make a set of series for each one, and 5,000 tenants
+reading 30 flags of two rules each would make 300,000 series, past Mimir's
+default limit of 150,000 per tenant and New Relic's of 100,000 per metric
+per day. The cost: chambers that define a flag differently count together,
+so `default`, and a position such as `#2`, add up what each definition
+served that way. An id is generated for one rule, so it still names that
+rule, but a rollout's `default` includes the contexts of chambers that
+override the flag. An application that needs the chamber reads it,
+`ChamberPath(ctx)` (Go) or `chamberPath()` (TypeScript), and records it
+itself.
+
+The counts are process-wide atomic counters (`internal/evaluations`), one
+for each flag and rule served, read when the meter provider collects. Each view the Go SDK holds finds a flag's
 counters on the flag's first read from it (`pkg/evaluations.go`), so every
 read after that adds one atomic increment and no allocation. Only a value
 served counts: a getter returning the caller's default (a missing flag, or one

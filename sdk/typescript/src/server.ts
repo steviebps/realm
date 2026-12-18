@@ -47,9 +47,10 @@ export interface ServerClientOptions extends ClientOptions {
    * An OpenTelemetry meter, such as `metrics.getMeter('my-service')` from
    * `@opentelemetry/api`, to report the values the client serves on, as the
    * observable counter `realm.flag.evaluations`: one count for each value a
-   * getter returns (not its fallback), with the attributes `flag`, `path`
-   * (the chamber's, see chamberPath), and `rule`, the targeting rule that
-   * served it: its id, its position (`#2`) when it has none, or `default`.
+   * getter returns (not its fallback), with the attributes `flag` and
+   * `rule`, the targeting rule that served it: its id, its position (`#2`)
+   * when it has none, or `default`. It carries no chamber path, so a
+   * pathTemplate adds no series; see chamberPath to record it yourself.
    * allFlags and initialState count nothing: a page's values are counted
    * where its browser is served them. Without a meter, nothing is counted.
    */
@@ -338,7 +339,7 @@ export class ServerClient {
     const rule = servingRule(key, flag, context ?? {}, this.#defaults);
     const value = ruleValue(flag, rule);
     if (!hasType(flag.type, value, want)) return fallback;
-    this.#evaluations?.count(target.path, key, flag, rule);
+    this.#evaluations?.count(key, flag, rule);
     this.#spans?.record(key, flag, rule);
     return (copy ? copyValue(value) : value) as T;
   }

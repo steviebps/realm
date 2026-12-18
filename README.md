@@ -545,7 +545,7 @@ docker run -p 8080:8080 \
   request except probes and streams gets a span, and the server records
   `realm.server.streams.active`, `realm.postgres.feed.reconnects`,
   `realm.etcd.feed.restarts`, and `realm.flag.evaluations`: each flag the
-  evaluation endpoint serves, by flag, path, and the rule that served it (a
+  evaluation endpoint serves, by flag and the rule that served it (a
   stream counts its first event, then a flag only when another rule serves it;
   see [Measure who got what](#measure-who-got-what)).
 - **Streams.** Beyond `maxStreams`, new streams get 503 and clients retry with
@@ -877,13 +877,16 @@ does not support.
 During a percentage rollout you will want to compare the contexts that got a
 feature with the rest. The SDK counts every value a getter serves (not your
 fallback, when a flag is missing or of another type) as the OpenTelemetry
-counter `realm.flag.evaluations`, with three attributes:
+counter `realm.flag.evaluations`, with two attributes:
 
 - `flag`: the flag's key;
-- `path`: the chamber's canonical path (with `WithPathTemplate`, the one the
-  context resolved to);
 - `rule`: the targeting rule that served the value, by its `id`; by its
   position (`#2`) when it has none; or `default`.
+
+It carries no chamber path, so a `WithPathTemplate` over thousands of tenants
+adds no series. Chambers that define a flag differently count together: a
+rollout's `default` includes the contexts of chambers that override the flag.
+Record `ChamberPath(ctx)` yourself where you need it.
 
 Recording the rule rather than the value keeps the number of series bounded,
 for string and `custom` flags too; join `rule` to your own metrics by the rule

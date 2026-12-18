@@ -5,6 +5,7 @@ package evaluationstest
 import (
 	"context"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 
@@ -14,18 +15,19 @@ import (
 )
 
 // Series names one series of realm.flag.evaluations.
-type Series struct{ Flag, Path, Rule string }
+type Series struct{ Flag, Rule string }
 
 var (
 	once   sync.Once
 	reader *sdkmetric.ManualReader
 )
 
-// Collect returns the series of realm.flag.evaluations at path, with their
-// counts, as a meter provider collects them. The first call installs that
-// provider as the global one. The counts are process-wide, so each test
-// counts at a path of its own.
-func Collect(t testing.TB, path string) map[Series]int64 {
+// Collect returns the series of realm.flag.evaluations of the flags whose
+// keys start with prefix, with their counts, as a meter provider collects
+// them. The first call installs that provider as the global one. The counts
+// are process-wide, so each test counts flags of its own, under a prefix no
+// other test's flags start with.
+func Collect(t testing.TB, prefix string) map[Series]int64 {
 	t.Helper()
 	once.Do(func() {
 		reader = sdkmetric.NewManualReader()
@@ -51,15 +53,13 @@ func Collect(t testing.TB, path string) map[Series]int64 {
 					switch kv.Key {
 					case "flag":
 						s.Flag = kv.Value.AsString()
-					case "path":
-						s.Path = kv.Value.AsString()
 					case "rule":
 						s.Rule = kv.Value.AsString()
 					default:
 						t.Errorf("realm.flag.evaluations has an unexpected attribute %s", kv.Key)
 					}
 				}
-				if s.Path == path {
+				if strings.HasPrefix(s.Flag, prefix) {
 					got[s] = dp.Value
 				}
 			}
@@ -68,11 +68,11 @@ func Collect(t testing.TB, path string) map[Series]int64 {
 	return got
 }
 
-// Expect reports an error unless realm.flag.evaluations at path holds
-// exactly want.
-func Expect(t testing.TB, path string, want map[Series]int64) {
+// Expect reports an error unless realm.flag.evaluations of the flags whose
+// keys start with prefix holds exactly want.
+func Expect(t testing.TB, prefix string, want map[Series]int64) {
 	t.Helper()
-	if got := Collect(t, path); !maps.Equal(got, want) {
-		t.Errorf("realm.flag.evaluations at %s = %v, want %v", path, got, want)
+	if got := Collect(t, prefix); !maps.Equal(got, want) {
+		t.Errorf("realm.flag.evaluations of %s* = %v, want %v", prefix, got, want)
 	}
 }

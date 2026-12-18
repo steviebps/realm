@@ -13,12 +13,12 @@ import (
 type series = evaluationstest.Series
 
 // TestEvaluateCountsEachFlagServed checks that the evaluation endpoint
-// counts each flag it serves, inherited ones included, at the path asked
-// for, and that a failed evaluation counts nothing.
+// counts each flag it serves, inherited ones included, by flag and rule
+// alone, and that a failed evaluation counts nothing.
 func TestEvaluateCountsEachFlagServed(t *testing.T) {
 	srv := newInheritableTestServer(t)
-	putChamber(t, srv.URL, "counted/", evaluateParent)
-	putChamber(t, srv.URL, "counted/web/", `{"rules":{"beta":{"type":"boolean","value":false,"targeting":[
+	putChamber(t, srv.URL, "counted/", `{"rules":{"counted-theme":{"type":"string","value":"light"}}}`)
+	putChamber(t, srv.URL, "counted/web/", `{"rules":{"counted-beta":{"type":"boolean","value":false,"targeting":[
 		{"id":"pilots","clauses":[{"attribute":"tenantId","op":"in","values":["acme"]}],"value":true}]}}}`)
 
 	for _, tenant := range []string{"acme", "acme", "initech"} {
@@ -31,14 +31,12 @@ func TestEvaluateCountsEachFlagServed(t *testing.T) {
 		t.Fatalf("status = %d, want 404", status)
 	}
 
-	path := "/counted/web/"
 	want := map[series]int64{
-		{Flag: "beta", Path: path, Rule: "pilots"}:   2,
-		{Flag: "beta", Path: path, Rule: "default"}:  1,
-		{Flag: "theme", Path: path, Rule: "default"}: 3,
+		{Flag: "counted-beta", Rule: "pilots"}:   2,
+		{Flag: "counted-beta", Rule: "default"}:  1,
+		{Flag: "counted-theme", Rule: "default"}: 3,
 	}
-	evaluationstest.Expect(t, path, want)
-	evaluationstest.Expect(t, "/counted/missing/", map[series]int64{})
+	evaluationstest.Expect(t, "counted-", want)
 }
 
 // TestEvaluateStreamCountsChangesOfRule checks that an evaluation stream
@@ -47,7 +45,7 @@ func TestEvaluateCountsEachFlagServed(t *testing.T) {
 // nor for one that changes only the flag's value, or another flag.
 func TestEvaluateStreamCountsChangesOfRule(t *testing.T) {
 	srv := newInheritableTestServer(t)
-	putChamber(t, srv.URL, "streamed/", `{"rules":{"theme":{"type":"string","value":"light"},"banner":{"type":"string","value":"hi"}}}`)
+	putChamber(t, srv.URL, "streamed/", `{"rules":{"streamed-theme":{"type":"string","value":"light"},"streamed-banner":{"type":"string","value":"hi"}}}`)
 
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/evaluate/streamed/?watch=true", strings.NewReader(`{"attributes":{"tenantId":"acme"}}`))
 	resp, err := http.DefaultClient.Do(req)
@@ -66,7 +64,7 @@ func TestEvaluateStreamCountsChangesOfRule(t *testing.T) {
 		{`{"id":"dark-acme","clauses":[{"attribute":"tenantId","op":"in","values":["acme"]}],"value":"black"}`, `"black"`},
 	}
 	for _, w := range writes {
-		putChamber(t, srv.URL, "streamed/", `{"rules":{"theme":{"type":"string","value":"light","targeting":[`+w.theme+`]},"banner":{"type":"string","value":"hi"}}}`)
+		putChamber(t, srv.URL, "streamed/", `{"rules":{"streamed-theme":{"type":"string","value":"light","targeting":[`+w.theme+`]},"streamed-banner":{"type":"string","value":"hi"}}}`)
 		if w.want == "" {
 			continue
 		}
@@ -76,11 +74,10 @@ func TestEvaluateStreamCountsChangesOfRule(t *testing.T) {
 	}
 
 	// the last event counted nothing, so the counts of those before it are in
-	path := "/streamed/"
 	want := map[series]int64{
-		{Flag: "theme", Path: path, Rule: "default"}:   1,
-		{Flag: "theme", Path: path, Rule: "dark-acme"}: 1,
-		{Flag: "banner", Path: path, Rule: "default"}:  1,
+		{Flag: "streamed-theme", Rule: "default"}:   1,
+		{Flag: "streamed-theme", Rule: "dark-acme"}: 1,
+		{Flag: "streamed-banner", Rule: "default"}:  1,
 	}
-	evaluationstest.Expect(t, path, want)
+	evaluationstest.Expect(t, "streamed-", want)
 }

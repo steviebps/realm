@@ -70,14 +70,13 @@ func spanAttributes(key string, f *Flag) [][]attribute.KeyValue {
 	return rules
 }
 
-// viewEvaluations records the values a view's flags serve: it counts them,
-// at the view's path, in realm.flag.evaluations, and sets them on the
-// reading span. It finds a flag's counters on the flag's first evaluation,
-// and its span attributes on the first that a span records, so that
-// recording one after that only adds to an atomic counter and hands the
-// span attributes it already holds, without allocating.
+// viewEvaluations records the values a view's flags serve: it counts them
+// in realm.flag.evaluations, and sets them on the reading span. It finds a
+// flag's counters on the flag's first evaluation, and its span attributes on
+// the first that a span records, so that recording one after that only adds
+// to an atomic counter and hands the span attributes it already holds,
+// without allocating.
 type viewEvaluations struct {
-	path string
 	// flags maps each flag evaluated so far to its *flagRecord.
 	flags sync.Map
 }
@@ -121,7 +120,7 @@ func (v *viewEvaluations) record(span trace.Span, key string, f *Flag, rule int)
 func (v *viewEvaluations) add(key string, f *Flag) any {
 	r := &flagRecord{series: make([]*evaluations.Series, len(f.Targeting)+1)}
 	for i := range r.series {
-		r.series[i] = evaluations.Of(v.path, key, f.ruleNameAt(i-1))
+		r.series[i] = evaluations.Of(key, f.ruleNameAt(i-1))
 	}
 	found, _ := v.flags.LoadOrStore(key, r)
 	return found
