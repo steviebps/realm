@@ -16,6 +16,7 @@ type series = evaluationstest.Series
 // counts each flag it serves, inherited ones included, by flag and rule
 // alone, and that a failed evaluation counts nothing.
 func TestEvaluateCountsEachFlagServed(t *testing.T) {
+	counts := evaluationstest.Since(t, "counted-")
 	srv := newInheritableTestServer(t)
 	putChamber(t, srv.URL, "counted/", `{"rules":{"counted-theme":{"type":"string","value":"light"}}}`)
 	putChamber(t, srv.URL, "counted/web/", `{"rules":{"counted-beta":{"type":"boolean","value":false,"targeting":[
@@ -36,7 +37,7 @@ func TestEvaluateCountsEachFlagServed(t *testing.T) {
 		{Flag: "counted-beta", Rule: "default"}:  1,
 		{Flag: "counted-theme", Rule: "default"}: 3,
 	}
-	evaluationstest.Expect(t, "counted-", want)
+	counts.Expect(t, want)
 }
 
 // TestEvaluateStreamCountsChangesOfRule checks that an evaluation stream
@@ -44,6 +45,7 @@ func TestEvaluateCountsEachFlagServed(t *testing.T) {
 // it sends serves it by another rule: not for a change that sends nothing,
 // nor for one that changes only the flag's value, or another flag.
 func TestEvaluateStreamCountsChangesOfRule(t *testing.T) {
+	counts := evaluationstest.Since(t, "streamed-")
 	srv := newInheritableTestServer(t)
 	putChamber(t, srv.URL, "streamed/", `{"rules":{"streamed-theme":{"type":"string","value":"light"},"streamed-banner":{"type":"string","value":"hi"}}}`)
 
@@ -79,5 +81,5 @@ func TestEvaluateStreamCountsChangesOfRule(t *testing.T) {
 		{Flag: "streamed-theme", Rule: "dark-acme"}: 1,
 		{Flag: "streamed-banner", Rule: "default"}:  1,
 	}
-	evaluationstest.Expect(t, "streamed-", want)
+	counts.Expect(t, want)
 }

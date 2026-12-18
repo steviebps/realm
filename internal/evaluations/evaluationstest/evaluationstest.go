@@ -26,7 +26,7 @@ var (
 // keys start with prefix, with their counts, as a meter provider collects
 // them. The first call installs that provider as the global one. The counts
 // are process-wide, so each test counts flags of its own, under a prefix no
-// other test's flags start with.
+// other test's flags start with; see Since.
 func Collect(t testing.TB, prefix string) map[Series]int64 {
 	t.Helper()
 	once.Do(func() {
@@ -68,11 +68,31 @@ func Collect(t testing.TB, prefix string) map[Series]int64 {
 	return got
 }
 
-// Expect reports an error unless realm.flag.evaluations of the flags whose
-// keys start with prefix holds exactly want.
-func Expect(t testing.TB, prefix string, want map[Series]int64) {
+// Counts holds the counts of realm.flag.evaluations of the flags whose keys
+// start with a prefix, at the time Since took them.
+type Counts struct {
+	prefix string
+	start  map[Series]int64
+}
+
+// Since takes the counts of the flags whose keys start with prefix, so that
+// Expect checks only what a test counts after it, however often the test is
+// repeated in one process.
+func Since(t testing.TB, prefix string) *Counts {
 	t.Helper()
-	if got := Collect(t, prefix); !maps.Equal(got, want) {
-		t.Errorf("realm.flag.evaluations of %s* = %v, want %v", prefix, got, want)
+	return &Counts{prefix: prefix, start: Collect(t, prefix)}
+}
+
+// Expect reports an error unless what has been counted since c was taken,
+// for the flags whose keys start with its prefix, is exactly want.
+func (c *Counts) Expect(t testing.TB, want map[Series]int64) {
+	t.Helper()
+	got := Collect(t, c.prefix)
+	for s, n := range c.start {
+		got[s] -= n
+	}
+	maps.DeleteFunc(got, func(_ Series, n int64) bool { return n == 0 })
+	if !maps.Equal(got, want) {
+		t.Errorf("realm.flag.evaluations of %s* = %v, want %v", c.prefix, got, want)
 	}
 }

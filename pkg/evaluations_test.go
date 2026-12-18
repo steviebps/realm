@@ -37,6 +37,7 @@ func withTenant(rlm *Realm, tenant string) context.Context {
 }
 
 func TestEvaluationsCountTheRuleServed(t *testing.T) {
+	counts := evaluationstest.Since(t, "served-")
 	rlm := chamberRealm(t, "evaluations/served", `{"rules":{"served-checkout":{"type":"boolean","value":false,"targeting":[
 		{"id":"beta","clauses":[{"attribute":"tenantId","op":"in","values":["acme"]}],"value":true},
 		{"clauses":[{"attribute":"tenantId","op":"in","values":["globex"]}],"value":true}]}}}`)
@@ -51,7 +52,7 @@ func TestEvaluationsCountTheRuleServed(t *testing.T) {
 		{Flag: "served-checkout", Rule: "#2"}:      1,
 		{Flag: "served-checkout", Rule: "default"}: 1,
 	}
-	evaluationstest.Expect(t, "served-", want)
+	counts.Expect(t, want)
 }
 
 // TestEvaluationsCountWithoutAllocating checks that counting adds no
@@ -89,6 +90,7 @@ func BenchmarkRealmBoolCounted(b *testing.B) {
 // that does not exist, is of another type, or of a type this SDK does not
 // know) counts nothing.
 func TestEvaluationsCountOnlyValuesServed(t *testing.T) {
+	counts := evaluationstest.Since(t, "getters-")
 	rlm := chamberRealm(t, "/evaluations/getters/", `{"rules":{
 		"getters-on":{"type":"boolean","value":true},
 		"getters-msg":{"type":"string","value":"hi"},
@@ -131,13 +133,14 @@ func TestEvaluationsCountOnlyValuesServed(t *testing.T) {
 		{Flag: "getters-rate", Rule: "default"}: 1,
 		{Flag: "getters-cfg", Rule: "default"}:  1,
 	}
-	evaluationstest.Expect(t, "getters-", want)
+	counts.Expect(t, want)
 }
 
 // TestEvaluationsCountTogetherAcrossViews checks that with a path template,
 // the views of every chamber count in the same series, by flag and rule
 // alone, even where chambers define the flag differently.
 func TestEvaluationsCountTogetherAcrossViews(t *testing.T) {
+	counts := evaluationstest.Since(t, "views-")
 	rlm := templateRealm(t, "/evaluations/tenants/{tenantId}/", nil)
 	defs := map[string]string{
 		"/evaluations/tenants/": `{"rules":{"views-checkout":{"type":"boolean","value":false}}}`,
@@ -171,13 +174,14 @@ func TestEvaluationsCountTogetherAcrossViews(t *testing.T) {
 		{Flag: "views-checkout", Rule: "beta"}:    1,
 		{Flag: "views-checkout", Rule: "default"}: 2,
 	}
-	evaluationstest.Expect(t, "views-", want)
+	counts.Expect(t, want)
 }
 
 // TestEvaluationsAccumulateAcrossChanges checks that a rule's count keeps
 // growing when the chamber changes, following the rule by its id when the
 // rules are reordered.
 func TestEvaluationsAccumulateAcrossChanges(t *testing.T) {
+	counts := evaluationstest.Since(t, "changes-")
 	rlm := chamberRealm(t, "evaluations/changes", `{"rules":{"changes-checkout":{"type":"boolean","value":false,"targeting":[
 		{"id":"beta","clauses":[{"attribute":"tenantId","op":"in","values":["acme"]}],"value":true}]}}}`)
 	if _, err := rlm.Bool(withTenant(rlm, "acme"), "changes-checkout", false); err != nil {
@@ -200,17 +204,18 @@ func TestEvaluationsAccumulateAcrossChanges(t *testing.T) {
 		{Flag: "changes-checkout", Rule: "beta"}:  2,
 		{Flag: "changes-checkout", Rule: "pilot"}: 1,
 	}
-	evaluationstest.Expect(t, "changes-", want)
+	counts.Expect(t, want)
 }
 
 // TestEvaluationsCountPausedTargetingAsDefault checks that a flag whose
 // targeting is turned off counts its value as its default.
 func TestEvaluationsCountPausedTargetingAsDefault(t *testing.T) {
+	counts := evaluationstest.Since(t, "paused-")
 	rlm := chamberRealm(t, "evaluations/paused", `{"rules":{"paused-checkout":{"type":"boolean","value":false,"pausedTargeting":[
 		{"id":"beta","clauses":[{"attribute":"tenantId","op":"in","values":["acme"]}],"value":true}]}}}`)
 	if _, err := rlm.Bool(withTenant(rlm, "acme"), "paused-checkout", false); err != nil {
 		t.Fatal(err)
 	}
 	want := map[series]int64{{Flag: "paused-checkout", Rule: "default"}: 1}
-	evaluationstest.Expect(t, "paused-", want)
+	counts.Expect(t, want)
 }
