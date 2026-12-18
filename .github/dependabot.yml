@@ -25,6 +25,14 @@ updates:
     groups:
       ui:
         update-types: [minor, patch]
+    ignore:
+      # From TypeScript 7 on, `typescript` exports no compiler API, which
+      # typescript-eslint and the wire-type tests (src/models/response.test.ts
+      # here, test/schema.test.ts in the SDK) load. Lift this ignore and the
+      # SDK's together once typescript-eslint accepts typescript@7:
+      # https://github.com/typescript-eslint/typescript-eslint/issues/10940
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: /sdk/typescript
@@ -33,3 +41,7 @@ updates:
     groups:
       sdk:
         update-types: [minor, patch]
+    ignore:
+      # TypeScript majors: see /http/realm-ui above.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
