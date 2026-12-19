@@ -276,9 +276,9 @@ func (b *BoltStorage) List(ctx context.Context, prefix string) ([]string, error)
 }
 
 // Scan yields the entry at prefix and every entry below it, in key order (see
-// Scanner), from one read transaction. Unlike the network backends it does
-// not stream: it copies the entries out of the transaction before yielding
-// any, because a read transaction held open while a caller writes them to a
+// Scanner), from one read transaction. It copies the entries out of the
+// transaction before yielding any, because a read transaction held open
+// while a caller writes them to a
 // slow client would keep the database file from growing (bbolt remaps it
 // only when no transaction holds the old mapping), stalling every write. The
 // database is local, so the copy costs memory, not round trips.

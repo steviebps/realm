@@ -27,10 +27,11 @@ type Scanner interface {
 	// and Version are what Get returns for that path. At "/", entries under realm's reserved paths
 	// (see IsReservedPath) are left out.
 	//
-	// Backends stream the entries where they can, so a scan may hold a
-	// connection (or a page of entries) until the caller stops iterating. A
-	// caller must not wait for other reads of the same storage while it
-	// iterates: they may need the connection the scan holds.
+	// Backends read a page of entries at a time where they can. While the
+	// caller has an entry, a scan holds nothing that another read or write
+	// of the same storage waits for (a pooled connection, a lock, a
+	// transaction): the server writes each entry to a client that may stop
+	// reading. The entries need not be one snapshot of the storage.
 	Scan(ctx context.Context, prefix string) iter.Seq2[*StorageEntry, error]
 	// ScanKeys yields the keys Scan would yield, without reading the
 	// entries' values.
