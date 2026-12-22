@@ -591,8 +591,9 @@ exporters). It is off unless `--traces` / `$REALM_TRACES` selects `otlp` or
 `stdout` (`cmd/root.go`); the exporter is configured by the standard `OTEL_*`
 environment variables, which override the default `service.name` of `realm`. The server wraps its whole
 handler chain in one `otelhttp` span per request (named by route, so refused
-requests are traced too); probes and watch streams are not traced. Logging
-goes through `helper/logging` — a zerolog `TracedLogger` accessed as
+requests are traced too, and without the query of a sign-in callback, which
+holds the provider's authorization code); probes and watch streams are not
+traced. Logging goes through `helper/logging` — a zerolog `TracedLogger` accessed as
 `logging.Ctx(ctx)` that writes JSON lines to standard error, so logs are
 correlated with the active span. Handlers and commands wrap work in
 `tracer.Start(ctx, "…")`; storage spans mark failures with an error status

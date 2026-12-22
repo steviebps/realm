@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -277,6 +278,11 @@ func wrapCommonHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if info := requestInfoFrom(r.Context()); info != nil {
 			info.span = trace.SpanContextFromContext(r.Context())
+		}
+		if strings.HasPrefix(r.URL.Path, auth.CallbackPath) {
+			// otelhttp records the query, which here holds the provider's
+			// authorization code; setting the attribute again replaces it.
+			trace.SpanFromContext(r.Context()).SetAttributes(semconv.URLQuery("REDACTED"))
 		}
 		apiCounter.Add(r.Context(), 1)
 		h := w.Header()
