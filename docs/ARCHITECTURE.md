@@ -234,9 +234,12 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   above first, then reads the chambers below (`checkBelow`: `ListTree`, then
   `ReadLayers`) and is refused, naming them, when any serves a definition
   they refuse; each is judged by the lineage it would have with the write
-  stored, so definitions a seal hides are skipped. Within the write's
-  `Update` the server checks that the constraints it changes are those it
-  scanned for, and answers 409 otherwise. See [design/constraints.md](design/constraints.md).
+  stored, so definitions a seal hides are skipped. A write that lifts a seal
+  (`liftedSeals`), a DELETE included, scans the same way, and is refused when
+  a definition it uncovers breaks the constraints of any chamber above it.
+  Within the write's `Update` the server checks that the constraints it
+  changes and the seals it lifts are those it scanned for, and answers 409
+  otherwise. See [design/constraints.md](design/constraints.md).
 - **Safe editing** — `GET ?inherit=false` and `GET ?inherit=layers` return an
   `ETag` of the chamber as stored at its path (the inherited view carries
   none); the layers view's comes from the same read as its layers, so the UI

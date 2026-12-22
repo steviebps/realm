@@ -162,3 +162,50 @@ func TestChambersWithoutInheritance(t *testing.T) {
 		t.Errorf("ViewFrom = %+v, %v; want no inherited flags", v, err)
 	}
 }
+
+// TestLineageForUpdate checks that the chamber itself is read past a cache
+// that lags it, as Update reads it, and that it need not be stored.
+func TestLineageForUpdate(t *testing.T) {
+	ctx := context.Background()
+	source, err := NewBigCacheStorage(map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache, err := NewBigCacheStorage(map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stg, err := NewCacheableStorage(cache, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chambers := NewChambers(stg, true)
+	const old, now = `{"rules":{"x":{"type":"boolean","value":false}}}`, `{"rules":{"x":{"type":"boolean","value":true}}}`
+	for _, p := range []string{"/", "/a/"} {
+		if err := stg.Put(ctx, StorageEntry{Key: p, Value: []byte(old)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := chambers.Lineage(ctx, "/a/"); err != nil { // fills the cache
+		t.Fatal(err)
+	}
+	if err := source.Put(ctx, StorageEntry{Key: "/a/", Value: []byte(now)}); err != nil {
+		t.Fatal(err)
+	}
+
+	lin, err := chambers.LineageForUpdate(ctx, "/a/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lin.Layers) != 2 || lin.Layers[1].Path != "/" || lin.Layers[1].Chamber == nil {
+		t.Fatalf("layers = %+v, want /a/ then /", lin.Layers)
+	}
+	if own := lin.Layers[0]; string(own.Raw) != now || own.Chamber.Rules["x"].Value != true {
+		t.Errorf("own layer = %s, want the stored %s", own.Raw, now)
+	}
+
+	lin, err = chambers.LineageForUpdate(ctx, "/b/")
+	if err != nil || lin.Stored() || len(lin.Layers) != 2 {
+		t.Errorf("a chamber not stored: %+v, %v; want its ancestors alone", lin, err)
+	}
+}

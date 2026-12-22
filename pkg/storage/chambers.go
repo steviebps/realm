@@ -133,6 +133,26 @@ func (c *Chambers) LineageFrom(ctx context.Context, read LayerReader, p string) 
 	return buildLineage(ctx, read, p, c.inheritable)
 }
 
+// LineageForUpdate returns the lineage of the canonical path p for a caller
+// that decides, ahead of an Update of p, what to write there: it reads the
+// chamber itself as Update does (see UpdateReader), so that the two agree on
+// what is stored, and its ancestors with Layer. The chamber need not be
+// stored (see Lineage.Stored); when it is, its layer has Raw set.
+func (c *Chambers) LineageForUpdate(ctx context.Context, p string) (*Lineage, error) {
+	return c.LineageFrom(ctx, func(ctx context.Context, q string) (Layer, error) {
+		if q != p {
+			return c.Layer(ctx, q)
+		}
+		entry, err := readForUpdate(ctx, c.store, p)
+		if entry == nil || err != nil {
+			return Layer{Path: p}, err
+		}
+		layer := c.cache.parseLayer(p, entry)
+		layer.Raw = entry.Value
+		return layer, nil
+	}, p)
+}
+
 // ViewFrom builds the view of the canonical path p from the chambers read
 // returns, as View builds it (see View, the type): when no chamber is
 // stored at p, from the chambers above it alone.

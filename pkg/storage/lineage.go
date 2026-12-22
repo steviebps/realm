@@ -30,8 +30,8 @@ type Layer struct {
 	// does not track revisions.
 	Version uint64
 	// Raw is the chamber exactly as stored, set only on the chamber's own
-	// layer of a lineage read with Chambers.Lineage, so that
-	// callers can tell the stored chamber that writes are checked against
+	// layer of a lineage read with Chambers.Lineage or LineageForUpdate, so
+	// that callers can tell the stored chamber that writes are checked against
 	// (its ETag, say) from the same read as its lineage.
 	Raw []byte
 }

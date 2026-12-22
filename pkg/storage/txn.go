@@ -198,14 +198,19 @@ func updateTransactional(ctx context.Context, t Transactional, keys []string, fn
 	return ErrConflict
 }
 
-func readEntries(ctx context.Context, s Storage, keys []string) (map[string]*StorageEntry, error) {
-	get := s.Get
+// readForUpdate returns the entry at key as Update reads it (see
+// UpdateReader), or nil when it does not exist.
+func readForUpdate(ctx context.Context, s Storage, key string) (*StorageEntry, error) {
 	if r, ok := s.(UpdateReader); ok {
-		get = r.ReadForUpdate
+		return optional(r.ReadForUpdate(ctx, key))
 	}
+	return getOptional(ctx, s, key)
+}
+
+func readEntries(ctx context.Context, s Storage, keys []string) (map[string]*StorageEntry, error) {
 	out := make(map[string]*StorageEntry, len(keys))
 	for _, k := range keys {
-		e, err := optional(get(ctx, k))
+		e, err := readForUpdate(ctx, s, k)
 		if err != nil {
 			return nil, err
 		}
