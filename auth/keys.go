@@ -88,6 +88,9 @@ func (r *NewKeyRequest) validate() error {
 	if r.Delegate && !r.Access.delegates() {
 		return errors.New("only write keys may be delegate keys")
 	}
+	if err := storage.ValidateChamberPath(r.Path); err != nil {
+		return fmt.Errorf("path %q: %w", r.Path, err)
+	}
 	var err error
 	if r.Path, err = scopePath(r.Path); err != nil {
 		return fmt.Errorf("path %w", err)

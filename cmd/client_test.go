@@ -201,3 +201,21 @@ func TestClientPutNeverEmptiesAChamber(t *testing.T) {
 		t.Fatalf("put of an invalid file: err = %v", err)
 	}
 }
+
+// TestClientRefusesWhitespaceInPaths checks that a path with whitespace is
+// refused before any request is sent.
+func TestClientRefusesWhitespaceInPaths(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("sent %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+	for _, command := range []string{"get", "list", "put", "delete"} {
+		for _, p := range []string{" ", "/ /", "/prod ", "/my app/"} {
+			t.Run(command+" "+p, func(t *testing.T) {
+				if err := runClient(t, srv.URL, "", command, p); err == nil || !strings.Contains(err.Error(), "whitespace") {
+					t.Errorf("err = %v, want one naming whitespace", err)
+				}
+			})
+		}
+	}
+}

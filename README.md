@@ -226,7 +226,7 @@ flowchart LR
 
 | Term | Meaning |
 |---|---|
-| **Chamber** | A namespace of flags at a path, for example `/prod/checkout/`. In JSON, `rules` maps each flag key to its flag. When the server's [`inheritable`](#where-realm-finds-its-config) setting is on, a chamber inherits the flags of its parent chambers. |
+| **Chamber** | A namespace of flags at a path, for example `/prod/checkout/`. In JSON, `rules` maps each flag key to its flag. When the server's [`inheritable`](#where-realm-finds-its-config) setting is on, a chamber inherits the flags of its parent chambers. A path cannot contain whitespace, nor `..`. |
 | **Flag** | A typed default `value` and an ordered list of `targeting` rules. A flag with `"sealed": true` cannot be overridden by the chambers below its chamber. While a flag's targeting is turned off, its rules are kept in `pausedTargeting` instead. |
 | **Targeting rule** | A `value`, with optional `clauses`, `rollout`, `schedule`, and `id`. All clauses must match, so a rule without clauses matches every context. |
 | **Clause** | `{ "attribute", "op", "values" }`. A clause on an attribute that is not set never matches. |

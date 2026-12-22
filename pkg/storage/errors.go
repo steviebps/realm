@@ -16,10 +16,11 @@ func (nf *NotFoundError) Error() string {
 	return fmt.Sprintf("%v does not exist", nf.Key)
 }
 
-// ErrInvalidPath is wrapped by the errors for a key or path that storage
-// cannot hold: one that references a parent (see ValidatePath), or one a
-// backend cannot represent (see KeyValidator), such as a name too long for
-// the file backend's file system. It is the caller's mistake, not a failure.
+// ErrInvalidPath is wrapped by the errors for a key or path realm refuses:
+// one that references a parent (see ValidatePath), a chamber's that holds
+// whitespace (see ValidateChamberPath), or one a backend cannot represent
+// (see KeyValidator), such as a name too long for the file backend's file
+// system. It is the caller's mistake, not a failure.
 var ErrInvalidPath = errors.New("invalid path")
 
 // ErrTooLarge is wrapped by the errors for a change a backend refuses for its

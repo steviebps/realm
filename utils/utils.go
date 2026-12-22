@@ -155,9 +155,9 @@ func isEnvName(s string) bool {
 	return true
 }
 
+// EnsureTrailingSlash adds a trailing slash to s if it lacks one, and leaves
+// an empty s as it is. Spaces are kept: they are part of storage keys.
 func EnsureTrailingSlash(s string) string {
-	s = strings.TrimSpace(s)
-
 	if len(s) > 0 && s[len(s)-1] != '/' {
 		s += "/"
 	}

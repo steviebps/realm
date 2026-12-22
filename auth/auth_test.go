@@ -417,6 +417,7 @@ func TestConfigValidate(t *testing.T) {
 		{"empty paths", func(c *Config) { c.Access.Editors = Grants{{Paths: []string{}}} }, "paths is empty"},
 		{"empty path", func(c *Config) { c.Access.Viewers = Grants{{Paths: []string{"/prod/", ""}}} }, "empty path"},
 		{"path with parents", func(c *Config) { c.Access.Editors = Grants{{Paths: []string{"/prod/../x/"}}} }, "parents"},
+		{"path with whitespace", func(c *Config) { c.Access.Editors = Grants{{Paths: []string{"/prod /"}}} }, "whitespace"},
 		{"reserved path", func(c *Config) { c.Access.Editors = Grants{{Paths: []string{"/_realm/keys/"}}} }, "reserved"},
 		{"reserved path in disguise", func(c *Config) { c.Access.Viewers = Grants{{Paths: []string{"//./_REALM"}}} }, "reserved"},
 		{"errors name the grant", func(c *Config) { c.Access.Editors = Grants{{}, {Paths: []string{}}} }, "auth.access.editors[1]"},
@@ -589,6 +590,9 @@ func TestKeyStore(t *testing.T) {
 	}
 	if _, _, err := keys.Create(ctx, NewKeyRequest{Name: "x", Access: "admin"}, "t"); err == nil {
 		t.Error("created a key with unknown access")
+	}
+	if _, _, err := keys.Create(ctx, NewKeyRequest{Name: "x", Access: AccessRead, Path: "/prod /"}, "t"); err == nil {
+		t.Error("a key on a path with whitespace should be refused")
 	}
 	if _, _, err := keys.Create(ctx, NewKeyRequest{Name: "x", Access: AccessRead, Path: "/_realm/keys"}, "t"); err == nil {
 		t.Error("created a key scoped to realm's metadata")

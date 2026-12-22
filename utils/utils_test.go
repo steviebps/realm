@@ -27,6 +27,21 @@ func TestPathSplit(t *testing.T) {
 	}
 }
 
+func TestEnsureTrailingSlash(t *testing.T) {
+	for in, want := range map[string]string{
+		"":     "",
+		"/":    "/",
+		"/a":   "/a/",
+		"/a/":  "/a/",
+		" ":    " /",
+		"/ a ": "/ a /",
+	} {
+		if got := EnsureTrailingSlash(in); got != want {
+			t.Errorf("EnsureTrailingSlash(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestCanonicalPath(t *testing.T) {
 	for in, want := range map[string]string{
 		"":          "/",
