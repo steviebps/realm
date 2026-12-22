@@ -157,6 +157,34 @@ than once, and file backends hold a lock while it runs), so:
   can escape a seal; it is checked against the constraints when it next
   changes.
 
+### Lifting a seal
+
+Status: **proposed**, not implemented yet.
+
+Definitions a seal hides are skipped above, so one may break constraints that
+were added while it was hidden. Lifting the seal would serve it. So a write
+that lifts a seal is checked as one that adds constraints is: the server reads
+the chambers below, and **refuses** the write (400, naming up to ten of them)
+when a definition it would uncover breaks the constraints of any chamber above
+that definition, whichever of them sets them.
+
+A write lifts a flag's seal when the chamber as stored seals the flag, no
+chamber above it does, and the chamber as written does not: the flag is stored
+unsealed, or left out, or the chamber is deleted. A definition that a seal
+between the two still hides is not uncovered. A recursive delete uncovers
+nothing, as it deletes every chamber below too.
+
+To lift the seal, first remove the definitions named (a write below a seal may
+remove a definition, though not change it), or loosen the constraints in the
+same write. Without constraints, lifting a seal uncovers what it hid, as
+before.
+
+The scan and its limits are those above: within the write, the server answers
+`409` if the seals it lifts are not those it scanned for. What a stored
+chamber that cannot be parsed sealed cannot be known, so replacing or deleting
+one is not checked, and neither is a delete below one: a broken chamber can
+always be repaired or removed.
+
 Without inheritance no chamber is above another: a chamber's constraints bind
 only itself, and nothing is scanned.
 
