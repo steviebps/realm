@@ -511,9 +511,16 @@ reason.
    `make ui-test` when the change reaches the TypeScript SDK or the UI;
    `make e2e` for a change to evaluation, the HTTP API, the CLI, or an
    SDK, and when it does not exercise the new behavior, exercise that by
-   hand against `make run`. `make sdk-test` and `make e2e` each reinstall
-   `sdk/typescript`'s modules, so run them one after the other. After a
-   hot-path change, run the `alloc-guard` agent last, on its own.
+   hand against `make run`. Run the checks that apply in two groups, side
+   by side within a group except where noted:
+   - `make test-race` and `make lint`, to completion: they walk every
+     directory, and fail if an `npm ci` is replacing a `node_modules`
+     meanwhile;
+   - then `make ui-test`; the `make stress` runs, one after another; and
+     `make sdk-test`, then `make e2e` (in that order, because both reinstall
+     `sdk/typescript`'s modules).
+
+   After a hot-path change, run the `alloc-guard` agent last, on its own.
 7. **Describe the PR**: what changed and how it was verified; each existing
    test or contract case it changed, and why; and, for a medium or large
    change, *Changed from the plan*: each amendment with its evidence.
