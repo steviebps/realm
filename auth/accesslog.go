@@ -163,7 +163,8 @@ const (
 	// knows, or its signature fails.
 	problemSignature = "signature"
 	// problemChain: an entry is missing, cannot be read, is out of place,
-	// or does not follow the one before it.
+	// or does not follow the one before it, or the log does not end at the
+	// entry its head names.
 	problemChain = "chain"
 	// problemRollback: storage holds an older log than this server read.
 	problemRollback = "rollback"
@@ -173,8 +174,9 @@ const (
 type LogProblem struct {
 	// Reason is "signature", "chain", or "rollback".
 	Reason string `json:"reason"`
-	// Seq is the entry that failed its checks; for a rollback, the newest
-	// entry this server had read.
+	// Seq is the entry that failed its checks, or the one after the newest
+	// when only the log's head did; for a rollback, the newest entry this
+	// server had read.
 	Seq     uint64 `json:"seq"`
 	Message string `json:"message"`
 }
@@ -474,15 +476,26 @@ func (l *AccessLog) current(ctx context.Context, head *logHead) (*accessView, er
 
 // readHead reads the log's head; nil when there is no log yet.
 func (l *AccessLog) readHead(ctx context.Context) (*logHead, error) {
-	var head logHead
-	found, err := storage.ReadJSON(ctx, l.strg, accessKey, &head)
+	e, err := l.strg.Get(ctx, accessKey)
+	var nf *storage.NotFoundError
+	if errors.As(err, &nf) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("could not read the access log: %w", err)
 	}
-	if !found {
-		return nil, nil
+	return decodeHead(e.Value), nil
+}
+
+// decodeHead returns the head stored as value, or one that names no entry
+// when value is not a head: a problem to repair, as any damaged head is, and
+// not an error, which would keep a server from starting.
+func decodeHead(value []byte) *logHead {
+	head := &logHead{}
+	if json.Unmarshal(value, head) != nil {
+		return &logHead{Hash: "damaged"}
 	}
-	return &head, nil
+	return head
 }
 
 // record is an entry as stored: its body, as written and signed, its
@@ -561,7 +574,8 @@ func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (
 	if head == nil {
 		head = &logHead{}
 	}
-	behind := head.Seq < v.seq || (head.Seq == v.seq && head.Hash != v.hash)
+	// a server that has read no entry has nothing to compare head with
+	behind := v.seq > 0 && (head.Seq < v.seq || (head.Seq == v.seq && head.Hash != v.hash))
 	switch {
 	case v.problem != nil && v.problem.Reason == problemRollback:
 		// kept until the server restarts
@@ -569,8 +583,8 @@ func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (
 	case v.problem == nil && behind:
 		n := *v
 		n.problem = &LogProblem{Reason: problemRollback, Seq: v.seq, Message: fmt.Sprintf(
-			"the access log in storage ends at entry %d, but this server had read entry %d: an older copy of the log was restored. "+
-				"This server keeps what it had read, and refuses access changes. Once the log is as it should be, restart every server", head.Seq, v.seq)}
+			"the access log in storage ends at entry %d (hash %.8s), but this server had read entry %d (hash %.8s): an older copy of the log was restored, or its head was changed. "+
+				"This server keeps what it had read, and refuses access changes. Once the log is as it should be, restart every server", head.Seq, head.Hash, v.seq, v.hash)}
 		return &n, nil
 	case v.problem != nil:
 		// Past an entry that failed, only a newer checkpoint helps: one a
@@ -614,22 +628,32 @@ func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (
 // replay returns v with the entries after it, up to head's newest,
 // applied; v itself when there are none. It stops at the first entry that
 // fails its checks, and records why.
+//
+// When head's hash is not its entry's, head is at fault: it is not signed,
+// and the entries are. That is a problem too, but every entry that passes
+// its checks still counts, those after head's newest included, so that the
+// damage undoes no revocation. An entry after the one a sound head names
+// does not count: its write never finished.
 func (l *AccessLog) replay(ctx context.Context, v *accessView, head *logHead) (*accessView, error) {
-	if head == nil || head.Seq <= v.seq {
+	if head.Seq == v.seq && head.Hash == v.hash {
 		return v, nil
 	}
 	n := v.clone()
-	current := l.signer.id
-	for seq := v.seq + 1; seq <= head.Seq; seq++ {
+	for n.seq != head.Seq || n.hash != head.Hash {
+		seq := n.seq + 1
 		r, err := l.readRecord(ctx, seq)
 		if err != nil {
 			return nil, err
 		}
 		if p := l.check(seq, n.hash, r); p != nil {
+			if seq > head.Seq {
+				p = &LogProblem{Reason: problemChain, Seq: seq, Message: fmt.Sprintf(
+					"the access log's head does not name entry %d, the newest that passes its checks", n.seq)}
+			}
 			n.problem = p
 			return n, nil
 		}
-		n.apply(r.entry, hashBody(r.body), current)
+		n.apply(r.entry, hashBody(r.body), l.signer.id)
 	}
 	return n, nil
 }
@@ -689,10 +713,7 @@ func (l *AccessLog) write(ctx context.Context, load func(context.Context, *logHe
 		loaded, sealed, written = nil, nil, nil
 		var head *logHead
 		if e := cur[accessKey]; e != nil {
-			head = &logHead{}
-			if err := json.Unmarshal(e.Value, head); err != nil {
-				return nil, fmt.Errorf("could not read the access log's head: %w", err)
-			}
+			head = decodeHead(e.Value)
 		}
 		v, err := load(ctx, head)
 		if err != nil {
@@ -723,16 +744,15 @@ func (l *AccessLog) write(ctx context.Context, load func(context.Context, *logHe
 	return written, nil
 }
 
-// seal numbers entries after head's newest, chains them, signs them, and
-// adds a checkpoint when one is due. It returns the ops that store them,
-// with the head, and the view after them, from v.
+// seal numbers entries after the newest of v and head, chains them, signs
+// them, and adds a checkpoint when one is due. It returns the ops that
+// store them, with the head, and the view after them, from v.
 //
 // No checkpoint is due while entries a fallback key signed wait for an
 // admin to confirm them: a checkpoint would adopt them unseen.
 func (l *AccessLog) seal(v *accessView, head *logHead, entries []*Entry) ([]storage.Op, *accessView, error) {
 	n := v.clone()
-	n.seq, n.hash = 0, ""
-	if head != nil {
+	if head != nil && head.Seq > v.seq {
 		n.seq, n.hash = head.Seq, head.Hash
 	}
 	now := time.Now().UTC()
@@ -793,7 +813,7 @@ func refused(p *LogProblem) error {
 	if p.Reason == problemRollback {
 		return fmt.Errorf("%w: %s", ErrAccessChangesRefused, p.Message)
 	}
-	return fmt.Errorf("%w: %s. An admin must repair the access log (POST /v1/access/repair), which discards it and every entry after it", ErrAccessChangesRefused, p.Message)
+	return fmt.Errorf("%w: %s. An admin must repair the access log (POST /v1/access/repair), which discards entry %d and every entry after it", ErrAccessChangesRefused, p.Message, p.Seq)
 }
 
 // AccessLogPage is a page of the access log, newest first.
@@ -872,16 +892,20 @@ func (l *AccessLog) Entries(ctx context.Context, before uint64, limit int) (Acce
 		limit = DefaultLogPage
 	}
 	limit = min(limit, MaxLogPage)
+	v := l.view.Load()
+	broken := v.problem != nil && v.problem.Reason != problemRollback
 	newest := uint64(0)
 	if head != nil {
 		newest = head.Seq
 	}
+	if broken {
+		// a damaged head may number an entry before the newest
+		newest = max(newest, v.seq)
+	}
 	if before == 0 || before > newest+1 {
 		before = newest + 1
 	}
-	v := l.view.Load()
 	page := AccessLogPage{Entries: []LoggedEntry{}, Newest: LogPosition{Seq: v.seq, Hash: v.hash}, SigningKey: l.signer.id, AwaitingConfirmation: v.foreign, Problem: v.problem}
-	broken := v.problem != nil && v.problem.Reason != problemRollback
 	n := min(uint64(limit), before-1)
 	// sized by MaxLogPage rather than by n, which comes from the request
 	var read [MaxLogPage]*record

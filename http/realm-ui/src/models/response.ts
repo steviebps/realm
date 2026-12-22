@@ -179,11 +179,15 @@ export type CreatedKey = {
 /**
  * Why a server ignores entries of the access log, and refuses access changes: `signature` (an entry is unsigned, or
  * not signed by a key realm knows, or its signature fails), `chain` (an entry is missing, cannot be read, is out of
- * place, or does not follow the one before), or `rollback` (storage holds an older log than the server read).
+ * place, or does not follow the one before, or the log does not end at the entry its head names), or `rollback`
+ * (storage holds an older log than the server read).
  */
 export type AccessLogProblem = {
   reason: 'signature' | 'chain' | 'rollback';
-  /** The entry that failed its checks; for a rollback, the newest entry the server had read. */
+  /**
+   * The entry that failed its checks, or the one after the newest when only the log's head did; for a rollback, the
+   * newest entry the server had read.
+   */
   seq: number;
   message: string;
 };

@@ -125,8 +125,17 @@ func writeEntry(t *testing.T, strg storage.Storage, e Entry, secret string) {
 	if err := strg.Put(ctx, storage.StorageEntry{Key: entryKey(e.Seq), Value: rec}); err != nil {
 		t.Fatal(err)
 	}
-	head, _ := json.Marshal(logHead{Seq: e.Seq, Hash: hashBody(body)})
-	if err := strg.Put(ctx, storage.StorageEntry{Key: accessKey, Value: head}); err != nil {
+	writeHead(t, strg, logHead{Seq: e.Seq, Hash: hashBody(body)})
+}
+
+// writeHead stores head as the log's head.
+func writeHead(t *testing.T, strg storage.Storage, head logHead) {
+	t.Helper()
+	b, err := json.Marshal(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := strg.Put(context.Background(), storage.StorageEntry{Key: accessKey, Value: b}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -280,10 +289,7 @@ func TestAccessLogTampering(t *testing.T) {
 			if err := strg.Put(ctx, storage.StorageEntry{Key: entryKey(4), Value: rec.Value}); err != nil {
 				t.Fatal(err)
 			}
-			head, _ := json.Marshal(logHead{Seq: 4, Hash: hashBody(storedBody(t, strg, 3))})
-			if err := strg.Put(ctx, storage.StorageEntry{Key: accessKey, Value: head}); err != nil {
-				t.Fatal(err)
-			}
+			writeHead(t, strg, logHead{Seq: 4, Hash: hashBody(storedBody(t, strg, 3))})
 		}, "chain", 4, 2, false},
 	}
 	for _, tt := range tests {
@@ -484,6 +490,138 @@ func TestAccessLogRollback(t *testing.T) {
 	if _, err := b.Keys().Verify(ctx, token); err != nil {
 		t.Errorf("a server started after the rollback refuses the restored key: %v", err)
 	}
+}
+
+// TestAccessLogDamagedHead changes the log's head, which is not signed, and
+// none of its entries: no entry may stop counting, the revocation the log
+// ends with least of all, and a repair clears it.
+func TestAccessLogDamagedHead(t *testing.T) {
+	ctx := context.Background()
+	cfg := Config{}
+	create := NewKeyRequest{Name: "x", Access: AccessRead}
+	wrong := hashBody([]byte("no entry of the log"))
+	marshal := func(head logHead) string {
+		b, err := json.Marshal(head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	// Each case starts from a log of a config loaded (1), two keys created
+	// (2, 3), and the first of them revoked (4).
+	tests := []struct {
+		name   string
+		damage func(head logHead) string
+	}{
+		{"another hash", func(head logHead) string { head.Hash = wrong; return marshal(head) }},
+		{"an earlier entry's number", func(head logHead) string { head.Seq = 3; return marshal(head) }},
+		{"no entry's number", func(head logHead) string { head.Seq = 0; return marshal(head) }},
+		{"not JSON", func(head logHead) string { return marshal(head)[1:] }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			strg := newStorage(t)
+			running := startServer(t, strg, cfg)
+			revoked, revokedToken, err := running.Keys().Create(ctx, create, "admin@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, goodToken, err := running.Keys().Create(ctx, create, "admin@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := running.Keys().Revoke(ctx, revoked.ID, "admin@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			// it next reads the log once it is repaired
+			idle := startServer(t, strg, cfg)
+
+			head, err := running.AccessLog().readHead(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := strg.Put(ctx, storage.StorageEntry{Key: accessKey, Value: []byte(tt.damage(*head))}); err != nil {
+				t.Fatal(err)
+			}
+
+			checkKeys := func(name string, a *Authenticator) {
+				t.Helper()
+				if _, err := a.Keys().Verify(ctx, goodToken); err != nil {
+					t.Errorf("%s: the good key: %v", name, err)
+				}
+				if _, err := a.Keys().Verify(ctx, revokedToken); err == nil {
+					t.Errorf("%s accepts the revoked key", name)
+				}
+			}
+			checkDamaged := func(name string, a *Authenticator) {
+				t.Helper()
+				// the same on every read, not only the first
+				for range 2 {
+					if p := refreshed(t, a).Problem(); p == nil || p.Reason != "chain" || p.Seq != 5 || p.Message == "" {
+						t.Errorf("%s: Problem = %+v, want chain at entry 5, after the newest", name, p)
+					}
+				}
+				checkKeys(name, a)
+				if page := logOf(t, a); len(page.Entries) != 4 || slices.ContainsFunc(page.Entries, func(e LoggedEntry) bool { return e.Ignored }) {
+					t.Errorf("%s: entries = %+v, want all 4, none ignored", name, page.Entries)
+				}
+				if _, _, err := a.Keys().Create(ctx, create, "admin@example.com"); !errors.Is(err, ErrAccessChangesRefused) {
+					t.Errorf("%s: Create = %v, want ErrAccessChangesRefused", name, err)
+				}
+			}
+
+			started, other := startServer(t, strg, cfg), startServer(t, strg, cfg)
+			checkDamaged("a server started after", started)
+			checkDamaged("another server started after", other)
+			// a running server can't tell it from an older copy restored
+			if p := refreshed(t, running).Problem(); p == nil || p.Reason != "rollback" || p.Seq != 4 {
+				t.Errorf("a running server: Problem = %+v, want a rollback from entry 4", p)
+			}
+			checkKeys("a running server", running)
+
+			e, err := started.AccessLog().Repair(ctx, "admin@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.Seq != 5 || e.Prev != hashBody(storedBody(t, strg, 4)) || len(e.Discarded) != 0 || e.State == nil || len(e.State.Keys) != 1 {
+				t.Errorf("repair = %+v, want a checkpoint of the one good key at entry 5, following entry 4 and discarding none", e)
+			}
+			for name, a := range map[string]*Authenticator{
+				"the repairing server": started, "another server": other, "an idle server": idle,
+				"a server started after the repair": startServer(t, strg, cfg),
+			} {
+				if p := refreshed(t, a).Problem(); p != nil {
+					t.Errorf("%s: Problem = %+v after the repair", name, p)
+				}
+				checkKeys(name, a)
+			}
+			if _, _, err := other.Keys().Create(ctx, create, "admin@example.com"); err != nil {
+				t.Errorf("Create after the repair: %v", err)
+			}
+		})
+	}
+
+	t.Run("of a log that ends with a checkpoint", func(t *testing.T) {
+		strg := newStorage(t)
+		a := startServer(t, strg, cfg)
+		writeEntry(t, strg, Entry{Seq: 2, Time: time.Now(), Actor: "attacker", Kind: EntryKeyCreated, Key: &planted}, "")
+		refreshed(t, a)
+		if _, err := a.AccessLog().Repair(ctx, "admin@example.com"); err != nil {
+			t.Fatal(err)
+		}
+		writeHead(t, strg, logHead{Seq: 3, Hash: wrong, Checkpoint: 3})
+		started := startServer(t, strg, cfg)
+		if p := refreshed(t, started).Problem(); p == nil || p.Reason != "chain" || p.Seq != 4 {
+			t.Errorf("Problem = %+v, want chain at entry 4", p)
+		}
+		if _, err := started.AccessLog().Repair(ctx, "admin@example.com"); err != nil {
+			t.Fatal(err)
+		}
+		if p := startServer(t, strg, cfg).AccessLog().Problem(); p != nil {
+			t.Errorf("Problem = %+v after the repair", p)
+		}
+	})
 }
 
 // TestAccessLogRotation rotates the server secret as docs/design/auth.md
