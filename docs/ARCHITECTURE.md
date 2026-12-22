@@ -217,7 +217,7 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   who may read it (`mayKnowWhy`); others are told only that one cannot be,
   or the bare status of a 500. Chamber,
   evaluation, and history routes take their path through `chamberPath`,
-  which refuses reserved and invalid paths with 400.
+  which refuses reserved and invalid paths (`..`, whitespace) with 400.
 - **Sealed flags** — a PUT or PATCH that adds a flag a parent seals, or
   changes the chamber's stored definition of one, is refused with 400 naming
   the parent (`writeGuard.check` in `http/write.go`, from

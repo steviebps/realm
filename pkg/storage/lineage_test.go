@@ -116,6 +116,10 @@ func TestConsultedAncestors(t *testing.T) {
 		{"/a//b/", []string{"/", "/a/"}},
 		{"/a/b/c/", []string{"/", "/a/", "/a/b/"}},
 		{"/x/_realm/y/", []string{"/", "/x/", "/x/_realm/"}},
+		// the server refuses these, but the storage may hold them
+		{"/a / b/c/", []string{"/", "/a /", "/a / b/"}},
+		{"/ /a/", []string{"/", "/ /"}},
+		{"/ /", []string{"/"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {

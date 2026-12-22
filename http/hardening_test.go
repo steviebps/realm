@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -242,6 +243,50 @@ func TestStorageFailuresAreNotMissingChambers(t *testing.T) {
 		}
 		if strings.Contains(strings.Join(out.Errors, " "), "storage unavailable") {
 			t.Errorf("GET %s revealed the storage error: %v", path, out.Errors)
+		}
+	}
+}
+
+// TestWhitespaceInPathsIsABadRequest checks that every route that takes a
+// chamber path refuses one with whitespace, saying why, even where a chamber
+// is stored.
+func TestWhitespaceInPathsIsABadRequest(t *testing.T) {
+	const chamber = `{"rules":{}}`
+	stg := newBigCache(t)
+	storeChambers(t, stg, map[string]string{"/a b/": chamber, "/ /": chamber})
+	srv := newInheritableTestServerOn(t, stg)
+	routes := []struct{ method, prefix, query, body string }{
+		{http.MethodGet, "/v1/chambers", "", ""},
+		{http.MethodGet, "/v1/chambers", "?inherit=layers", ""},
+		{http.MethodGet, "/v1/chambers", "?list=true", ""},
+		{http.MethodGet, "/v1/chambers", "?subtree=true", ""},
+		{http.MethodPost, "/v1/chambers", "", chamber},
+		{http.MethodPatch, "/v1/chambers", "", chamber},
+		{http.MethodDelete, "/v1/chambers", "", ""},
+		{http.MethodDelete, "/v1/chambers", "?recursive=true", ""},
+		{http.MethodGet, "/v1/history", "", ""},
+		{http.MethodPost, "/v1/evaluate", "", `{}`},
+	}
+	for _, r := range routes {
+		for _, p := range []string{"/a%20b/", "/%20"} {
+			t.Run(r.method+" "+r.prefix+p+r.query, func(t *testing.T) {
+				status, out := call(t, nil, r.method, srv.URL+r.prefix+p+r.query, r.body, "")
+				if want := []string{"invalid path: it cannot contain whitespace"}; status != http.StatusBadRequest || !slices.Equal(out.Errors, want) {
+					t.Errorf("= %d %q, want 400 %q", status, out.Errors, want)
+				}
+			})
+		}
+	}
+
+	// only the status is read: a stream that did open would never end
+	for _, u := range []string{"/v1/chambers/a%20b/?watch=true", "/v1/chambers/a%20b/?watch=true&subtree=true"} {
+		res, err := http.Get(srv.URL + u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusBadRequest {
+			t.Errorf("GET %s = %d, want 400", u, res.StatusCode)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/utils"
 )
 
@@ -365,6 +366,13 @@ func (c *Config) validateAccess() error {
 // canonical (grantPaths), and its groups checked, with GitHub teams
 // lowercased (grantGroups).
 func (c *Config) normalizeGrant(g Grant) (Grant, error) {
+	// Not in grantPaths, which also judges stored grants: one stored with
+	// such a path must keep giving its role on its others.
+	for _, p := range g.Paths {
+		if err := storage.ValidateChamberPath(p); err != nil {
+			return Grant{}, fmt.Errorf("paths: %q: %w", p, err)
+		}
+	}
 	var err error
 	if g.Paths, err = grantPaths(g.Paths); err != nil {
 		return Grant{}, err

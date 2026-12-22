@@ -88,7 +88,7 @@ func chamberPathArg(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = false
 		return err
 	}
-	if err := storage.ValidatePath(args[0]); err != nil {
+	if err := storage.ValidateChamberPath(args[0]); err != nil {
 		return fmt.Errorf("invalid path specified: %s, %w", args[0], err)
 	}
 	return nil

@@ -308,6 +308,9 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 - **Paths are canonicalized once** (`utils.CanonicalPath`: request paths in
   `logicalPath`, `http/agent.go`; key and grant paths in `auth.scopePath`) and
   never unescaped twice; check `storage.IsReservedPath` on the canonical form.
+  A path a caller names (a request's, a key's, a grant's, the CLI's) is
+  checked with `storage.ValidateChamberPath`, which refuses `..` and
+  whitespace; backends check their keys with `ValidatePath`.
 - **Domain types validate in `UnmarshalJSON`.** Values that depend on the
   flag's type (like `TargetingRule.Value`) are type-checked by the owning
   `Flag` via `Rule.assertType`; other types validate their own invariants. Give them json tags so they round-trip through the server

@@ -178,6 +178,27 @@ func TestGrantStoreListsWhatCounts(t *testing.T) {
 	}
 }
 
+// TestStoredGrantOnAPathWithWhitespace checks that a grant stored when paths
+// could hold whitespace still gives its role on its other paths, and can be
+// listed and removed.
+func TestStoredGrantOnAPathWithWhitespace(t *testing.T) {
+	ctx := context.Background()
+	strg := newStorage(t)
+	a := startServer(t, strg, Config{})
+	old := StoredGrant{ID: "feedfacefeedface", Role: "editor", Grant: Grant{Emails: []string{"dev@other.io"}, Paths: []string{"/prod/", "/my app/"}}}
+	writeEntry(t, strg, Entry{Seq: logOf(t, a).Newest.Seq + 1, Actor: grantAdmin, Kind: EntryGrantAdded, Grant: &old}, authtest.Secret)
+
+	if list, err := a.Grants().List(ctx); err != nil || len(list) != 1 || list[0].ID != old.ID {
+		t.Fatalf("List = %+v, %v, want the grant", list, err)
+	}
+	if got := roleGrantsOf(map[string]StoredGrant{old.ID: old}); len(got) != 1 || got[0].role != RoleEditor {
+		t.Errorf("roleGrantsOf = %+v, want its editor role", got)
+	}
+	if err := a.Grants().Remove(ctx, old.ID, grantAdmin); err != nil {
+		t.Errorf("Remove: %v", err)
+	}
+}
+
 // TestGrantStoreRefuses refuses what a config would refuse, and what a
 // stored grant may not be.
 func TestGrantStoreRefuses(t *testing.T) {
@@ -198,6 +219,7 @@ func TestGrantStoreRefuses(t *testing.T) {
 		{"a blank domain", NewGrantRequest{Role: "viewer", Grant: Grant{Domains: []string{" "}}}, "domains"},
 		{"an empty organization", NewGrantRequest{Role: "viewer", Grant: Grant{GitHubOrgs: []string{""}}}, "githubOrgs"},
 		{"empty paths", NewGrantRequest{Role: "viewer", Grant: Grant{Emails: someone.Emails, Paths: []string{}}}, "paths is empty"},
+		{"a path with whitespace", NewGrantRequest{Role: "viewer", Grant: Grant{Emails: someone.Emails, Paths: []string{"/prod/", "/my app/"}}}, "whitespace"},
 		{"a group of no provider", NewGrantRequest{Role: "viewer", Grant: Grant{Groups: []string{"okta:release"}}}, "names no provider"},
 		{"a group of a provider without groups", NewGrantRequest{Role: "viewer", Grant: Grant{Groups: []string{"plain:release"}}}, "groupsClaim"},
 		{"a GitHub group that is not a team", NewGrantRequest{Role: "viewer", Grant: Grant{Groups: []string{"gh:example-org"}}}, "not a GitHub team"},

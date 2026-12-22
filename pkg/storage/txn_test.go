@@ -93,6 +93,19 @@ func TestValidatePathWrapsErrInvalidPath(t *testing.T) {
 	}
 }
 
+func TestValidateChamberPath(t *testing.T) {
+	for _, p := range []string{"", "/", "/a/b/", "a", "/a%20b/", "/t:1/a@b.c/", "/café/"} {
+		if err := ValidateChamberPath(p); err != nil {
+			t.Errorf("ValidateChamberPath(%q) = %v, want nil", p, err)
+		}
+	}
+	for _, p := range []string{"/a/../b/", " ", "/ /", "/a /", "/ a/", "/a b/", "/a\tb/", "/a\n", "/a\u00a0b/", "/a\u3000/"} {
+		if err := ValidateChamberPath(p); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("ValidateChamberPath(%q) = %v, want an error wrapping ErrInvalidPath", p, err)
+		}
+	}
+}
+
 // TestUpdateWithinOneProcess checks that Update serializes concurrent
 // read-modify-writes within one process on every backend: none is lost, and,
 // since writers in one process take turns, none gives up after conflicts on a

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 type StorageEntry struct {
@@ -74,6 +75,19 @@ func ValidatePath(path string) error {
 		return fmt.Errorf("%w: it cannot reference parents (\"..\")", ErrInvalidPath)
 	}
 
+	return nil
+}
+
+// ValidateChamberPath ensures path, a chamber's as a caller names it, is one
+// ValidatePath allows and holds no whitespace, as Unicode defines it: names
+// that differ only in spaces read alike. Its error wraps ErrInvalidPath.
+func ValidateChamberPath(path string) error {
+	if err := ValidatePath(path); err != nil {
+		return err
+	}
+	if strings.ContainsFunc(path, unicode.IsSpace) {
+		return fmt.Errorf("%w: it cannot contain whitespace", ErrInvalidPath)
+	}
 	return nil
 }
 

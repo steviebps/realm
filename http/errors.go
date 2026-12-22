@@ -176,7 +176,7 @@ func chamberPath(r *http.Request, prefix string) (string, error) {
 	if storage.IsReservedPath(path) {
 		return path, withStatus(http.StatusBadRequest, fmt.Errorf("paths under %q are reserved", storage.ReservedPrefix))
 	}
-	if err := storage.ValidatePath(path); err != nil {
+	if err := storage.ValidateChamberPath(path); err != nil {
 		return path, withStatus(http.StatusBadRequest, err)
 	}
 	return path, nil

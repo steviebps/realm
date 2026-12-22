@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/steviebps/realm/helper/logging"
+	"github.com/steviebps/realm/utils"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -29,7 +30,7 @@ type bucketLayout struct {
 // newBucketLayout returns the layout for a configured prefix, which may have
 // leading or trailing slashes.
 func newBucketLayout(prefix string) bucketLayout {
-	return bucketLayout{prefix: withSlash(strings.Trim(prefix, "/"))}
+	return bucketLayout{prefix: utils.EnsureTrailingSlash(strings.Trim(prefix, "/"))}
 }
 
 // objectKey returns the object key for a logical path under the prefix.
@@ -41,7 +42,7 @@ func (l bucketLayout) objectKey(logicalPath string) string {
 // The caller lists the objects under its Prefix with the delimiter "/" and
 // adds each common prefix and object to it.
 func (l bucketLayout) listing(prefix string) *bucketListing {
-	p := withSlash(l.prefix + strings.TrimPrefix(prefix, "/"))
+	p := utils.EnsureTrailingSlash(l.prefix + strings.TrimPrefix(prefix, "/"))
 	return &bucketListing{Prefix: p, entry: p + "_" + objectEntryKey, names: make([]string, 0)}
 }
 
@@ -187,16 +188,6 @@ func (l bucketLayout) entryPath(key string) (string, bool) {
 		return "", false
 	}
 	return p, true
-}
-
-// withSlash adds a trailing slash to a non-empty key prefix that lacks one.
-// Unlike utils.EnsureTrailingSlash it keeps surrounding spaces, which are
-// part of object keys.
-func withSlash(p string) string {
-	if p != "" && !strings.HasSuffix(p, "/") {
-		p += "/"
-	}
-	return p
 }
 
 // objectKeyFor maps a logical path such as "/a/b/" to its object key "a/b/_entry".

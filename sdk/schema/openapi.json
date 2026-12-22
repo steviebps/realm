@@ -2273,7 +2273,7 @@
             ]
           },
           "path": {
-            "description": "The path the key's access is limited to: `/` when empty.",
+            "description": "The path the key's access is limited to: `/` when empty. It cannot contain whitespace.",
             "type": "string"
           },
           "catalog": {
@@ -2778,7 +2778,7 @@
             }
           },
           "paths": {
-            "description": "Limits the grant to the chambers at and beneath these paths; `/` covers every chamber, as leaving it out does. Not empty when present.",
+            "description": "Limits the grant to the chambers at and beneath these paths; `/` covers every chamber, as leaving it out does. Not empty when present; no path can contain whitespace.",
             "type": "array",
             "items": {
               "type": "string"
@@ -2933,7 +2933,7 @@
         "name": "path",
         "in": "path",
         "required": true,
-        "description": "A chamber path, without its leading `/`: segments separated by `/`, such as `prod/web/` (empty for the root chamber, `/`). Slashes may be sent as they are or as `%2F`; a trailing slash is optional. Paths under `_realm/` are reserved, and `..` is refused.",
+        "description": "A chamber path, without its leading `/`: segments separated by `/`, such as `prod/web/` (empty for the root chamber, `/`). Slashes may be sent as they are or as `%2F`; a trailing slash is optional. Paths under `_realm/` are reserved, and `..` and whitespace are refused.",
         "schema": {
           "type": "string"
         }
