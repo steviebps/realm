@@ -146,7 +146,7 @@ A write below a chamber that cannot be parsed is refused (409, naming it):
 what that chamber seals and constrains cannot be known, and reads below it
 fail anyway.
 
-Only writes that change constraints pay for the scan. It happens before the
+Only writes that change constraints or lift a seal pay for the scan. It happens before the
 write, outside its transaction (`storage.Update` may run its function more
 than once, and file backends hold a lock while it runs), so:
 
@@ -158,8 +158,6 @@ than once, and file backends hold a lock while it runs), so:
   changes.
 
 ### Lifting a seal
-
-Status: **proposed**, not implemented yet.
 
 Definitions a seal hides are skipped above, so one may break constraints that
 were added while it was hidden. Lifting the seal would serve it. So a write
@@ -180,10 +178,14 @@ same write. Without constraints, lifting a seal uncovers what it hid, as
 before.
 
 The scan and its limits are those above: within the write, the server answers
-`409` if the seals it lifts are not those it scanned for. What a stored
-chamber that cannot be parsed sealed cannot be known, so replacing or deleting
-one is not checked, and neither is a delete below one: a broken chamber can
-always be repaired or removed.
+`409` if the seals it lifts are not those it scanned for. Two writes at the
+same moment can together uncover a definition that neither checked: when each
+lifts one of two seals over it, or one lifts the seal as the other adds
+constraints above it.
+
+What a stored chamber that cannot be parsed sealed cannot be known, so
+replacing or deleting one is not checked, and neither is a delete below one: a
+broken chamber can always be repaired or removed.
 
 Without inheritance no chamber is above another: a chamber's constraints bind
 only itself, and nothing is scanned.

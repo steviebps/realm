@@ -20,14 +20,14 @@ import (
 )
 
 // chamberWriter is the one place chambers are added, changed, and deleted.
-// It enforces everything a write must respect beyond its own body, in order:
-// the seals and constraints of the chambers above (refusing a write below a
+// It enforces everything a write must respect beyond its own body: the
+// seals and constraints of the chambers above (refusing a write below a
 // chamber that cannot be parsed, as reads fail below one), the constraints
-// it adds or changes against the chambers below, and the caller's
-// preconditions; it records each change in the chamber's history in the
-// same storage.Update, and announces it to the broker. Its interface takes
-// no request: handlers turn requests into a writeRequest, and answer its
-// errors with respondErr.
+// it adds or changes, and those of the flags it stops sealing, against the
+// chambers below, and the caller's preconditions; it records each change in
+// the chamber's history in the same storage.Update, and announces it to the
+// broker. Its interface takes no request: handlers turn requests into a
+// writeRequest, and answer its errors with respondErr.
 type chamberWriter struct {
 	// chambers are the server's chambers; their storage holds their
 	// history too.
@@ -154,63 +154,56 @@ func (e *busyError) Unwrap() error { return storage.ErrConflict }
 // write applies a PUT, PATCH, or DELETE of req.Path and records it in the
 // chamber's history, atomically. Preconditions are checked against the
 // chamber as stored, and a PATCH merges into it rather than its inherited
-// view, so inherited rules are never copied into the child. A PUT or PATCH
-// is checked against the chambers above and below it first (see prepare),
-// and again within the write (see writeGuard.check).
+// view, so inherited rules are never copied into the child. The write is
+// checked against the chambers above and below it first (see prepare), and
+// again within the Update (see writeGuard.check).
 func (cw *chamberWriter) write(ctx context.Context, req writeRequest) (writeResult, error) {
-	var guard *writeGuard
 	switch req.Operation {
 	case PutOperation, PatchOperation:
 		if req.Body == nil {
 			return writeResult{}, errors.New("a PUT or PATCH needs a chamber")
 		}
-		var err error
-		if guard, err = cw.prepare(ctx, req); err != nil {
-			return writeResult{}, err
-		}
 	case DeleteOperation:
 	default:
 		return writeResult{}, fmt.Errorf("cannot write a chamber with %s", req.Operation)
 	}
+	guard, err := cw.prepare(ctx, req)
+	if err != nil {
+		return writeResult{}, err
+	}
 
 	var etag string
-	err := storage.Update(ctx, cw.chambers.Store(), append([]string{req.Path}, historyKeys(req.Path)...), func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
+	err = storage.Update(ctx, cw.chambers.Store(), append([]string{req.Path}, historyKeys(req.Path)...), func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
 		stored := cur[req.Path]
 		if err := req.Preconditions.check(stored); err != nil {
 			return nil, err
 		}
 
-		var next *realm.Chamber
-		switch req.Operation {
-		case PutOperation:
-			next = req.Body
-			if guard.active() {
-				if err := guard.check(storedChamber(req.Path, stored), next); err != nil {
-					return nil, err
-				}
-			}
-		case PatchOperation:
-			if stored == nil {
-				return nil, fmt.Errorf("%w: %w", errPatchMissing, &storage.NotFoundError{Key: req.Path})
-			}
-			layer := storage.ParseLayer(req.Path, stored)
-			if layer.Err != nil {
-				return nil, fmt.Errorf("could not unmarshal current chamber while patching: %w", layer.Err)
-			}
-			next = nextChamber(PatchOperation, layer.Chamber, req.Body)
-			if err := guard.check(layer.Chamber, next); err != nil {
+		var layer storage.Layer
+		if stored != nil {
+			layer = storage.ParseLayer(req.Path, stored)
+		}
+		switch {
+		case req.Operation == PatchOperation && stored == nil:
+			return nil, fmt.Errorf("%w: %w", errPatchMissing, &storage.NotFoundError{Key: req.Path})
+		case req.Operation == PatchOperation && layer.Err != nil:
+			return nil, fmt.Errorf("could not unmarshal current chamber while patching: %w", layer.Err)
+		case req.Operation == DeleteOperation && stored == nil:
+			return nil, &storage.NotFoundError{Key: req.Path}
+		}
+		// a PUT or DELETE may replace a chamber that cannot be parsed
+		before := orEmpty(layer.Chamber)
+		next := nextChamber(req.Operation, before, req.Body)
+		if guard != nil {
+			if err := guard.check(before, next); err != nil {
 				return nil, err
-			}
-		case DeleteOperation:
-			if stored == nil {
-				return nil, &storage.NotFoundError{Key: req.Path}
 			}
 		}
 
 		rev := req.revision(time.Now().UTC(), req.Operation)
 		var value []byte
 		etag = ""
-		if next != nil {
+		if req.Operation != DeleteOperation {
 			var err error
 			if value, err = json.Marshal(next); err != nil {
 				return nil, err
@@ -284,74 +277,89 @@ func (cw *chamberWriter) deleteTree(ctx context.Context, req writeRequest) (writ
 	return writeResult{Deleted: deleted}, err
 }
 
-// writeGuard is what a PUT or PATCH must respect beyond its own body: what
-// the chambers above say about the flags it defines, and which flags'
-// constraints it checked against the chambers below.
+// writeGuard is what a write must respect beyond its own body: what the
+// chambers above say about the flags it defines, and which of its changes
+// were checked against the chambers below.
 type writeGuard struct {
 	// ancestry is read before the write, not with it: a seal that lands
 	// meanwhile still hides what this write stores (Lineage.Merge enforces
 	// seals; the check explains them), and constraints that land meanwhile
-	// check the chambers below them, this one included.
+	// check the definitions below them that no seal hides. One this write
+	// uncovers at that moment escapes both checks, as
+	// docs/design/constraints.md accepts.
 	ancestry *storage.Ancestry
-	// scanned reports whether checkBelow ran, and checkedBelow holds the
-	// flags whose new constraints it checked against the definitions below.
+	// scanned reports whether the body may change constraints, and
+	// checkedBelow holds the flags whose new constraints were checked
+	// against the definitions below.
 	scanned      bool
 	checkedBelow []string
+	// lifted holds the flags the write was found to stop sealing, whose
+	// definitions below were checked against every constraint above them.
+	lifted []string
 }
 
 // prepare reads the lineage of req.Path and checks req against it: it
-// refuses a write below a chamber that cannot be parsed and, when the write
-// adds or changes constraints, checks them against the chambers below (see
-// checkBelow), after the chambers above have had their say.
+// refuses a PUT or PATCH below a chamber that cannot be parsed and, when the
+// write adds or changes constraints or lifts a seal, checks the chambers
+// below (see checkBelow), after the preconditions and the chambers above
+// have had their say. It returns nil when nothing binds the write: chambers
+// do not inherit, or it deletes a chamber below one that cannot be parsed,
+// where reads fail anyway.
 func (cw *chamberWriter) prepare(ctx context.Context, req writeRequest) (*writeGuard, error) {
 	ctx, span := otel.Tracer("github.com/steviebps/realm").Start(ctx, "chamberWriter prepare", trace.WithAttributes(attribute.String("realm.server.path", req.Path)))
 	defer span.End()
 
 	if !cw.chambers.Inheritable() {
-		// without inheritance, no chamber is above another
-		return &writeGuard{ancestry: &storage.Ancestry{}}, nil
+		return nil, nil
 	}
-	lin, err := cw.chambers.LineageFrom(ctx, cw.chambers.Layer, req.Path)
+	lin, err := cw.chambers.LineageForUpdate(ctx, req.Path)
 	if err != nil {
 		return nil, err
 	}
 	ancestry, err := lin.Ancestry()
 	if err != nil {
+		if req.Operation == DeleteOperation {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("chambers below a parent chamber that cannot be parsed cannot be written until it is fixed: %w", err)
 	}
-	g := &writeGuard{ancestry: ancestry}
-	if !hasConstraints(req.Body) {
-		// only a body with constraints can add or change them
-		return g, nil
-	}
-	// Which constraints change is known for certain only within the write;
-	// check refuses a write whose changes differ from those checked here.
+	// What changes is known for certain only within the write; check refuses
+	// a write whose changes differ from those checked here.
 	before := orEmpty(lin.Layers[0].Chamber)
 	next := nextChamber(req.Operation, before, req.Body)
+	g := &writeGuard{ancestry: ancestry, lifted: liftedSeals(before, next, ancestry)}
+	// only a body with constraints can add or change them
+	if req.Body != nil && hasConstraints(req.Body) {
+		g.scanned, g.checkedBelow = true, constraintChanges(before, next)
+	}
+	if len(g.checkedBelow) == 0 && len(g.lifted) == 0 {
+		return g, nil
+	}
+	// a caller who has not seen the chamber as it is must learn that first
+	var stored *storage.StorageEntry
+	if lin.Stored() {
+		stored = &storage.StorageEntry{Key: req.Path, Value: lin.Layers[0].Raw}
+	}
+	if err := req.Preconditions.check(stored); err != nil {
+		return nil, err
+	}
 	if err := g.check(before, next); err != nil {
 		return nil, err
 	}
-	g.scanned, g.checkedBelow = true, constraintChanges(before, next)
-	if err := checkBelow(ctx, cw.chambers, req.Path, next, g.checkedBelow); err != nil {
+	if err := checkBelow(ctx, cw.chambers, lin, next, g.checkedBelow, g.lifted); err != nil {
 		return nil, err
 	}
 	return g, nil
-}
-
-// active reports whether check can refuse anything: whether the chambers
-// above seal or constrain any flag, or the chambers below were checked.
-func (g *writeGuard) active() bool {
-	return len(g.ancestry.Seals) > 0 || len(g.ancestry.Constraints) > 0 || g.scanned
 }
 
 // check refuses next, the chamber a write would store over before (the
 // chamber as stored), for the flags it adds or changes: with a sealedError
 // when parents seal any, else with a constraintError when any breaks a
 // parent's constraints. A definition stored before the seal or the
-// constraints may stay as it is, so the chamber can still be edited. Once
-// the chambers below are checked, it also refuses with storage.ErrConflict a
-// write whose constraint changes are not those checked (the chamber changed
-// since).
+// constraints may stay as it is, so the chamber can still be edited. It also
+// refuses with storage.ErrConflict a write that changes constraints or lifts
+// seals other than those checked against the chambers below (the chamber
+// changed since).
 func (g *writeGuard) check(before, next *realm.Chamber) error {
 	var sealed []sealedFlag
 	var reasons []string
@@ -376,24 +384,14 @@ func (g *writeGuard) check(before, next *realm.Chamber) error {
 	case len(reasons) > 0:
 		return &constraintError{reasons: reasons}
 	}
-	if g.scanned {
-		for _, key := range constraintChanges(before, next) {
-			if !slices.Contains(g.checkedBelow, key) {
-				return storage.ErrConflict
-			}
-		}
+	unchecked := func(checked []string) func(string) bool {
+		return func(key string) bool { return !slices.Contains(checked, key) }
+	}
+	if g.scanned && slices.ContainsFunc(constraintChanges(before, next), unchecked(g.checkedBelow)) ||
+		slices.ContainsFunc(liftedSeals(before, next, g.ancestry), unchecked(g.lifted)) {
+		return storage.ErrConflict
 	}
 	return nil
-}
-
-// storedChamber decodes the chamber stored at p as reads do (see
-// storage.ParseLayer): a missing chamber, or one that cannot be parsed,
-// keeps no flags, so a write may replace it.
-func storedChamber(p string, stored *storage.StorageEntry) *realm.Chamber {
-	if stored == nil {
-		return orEmpty(nil)
-	}
-	return orEmpty(storage.ParseLayer(p, stored).Chamber)
 }
 
 // orEmpty returns c, or a chamber without flags when c is nil.
@@ -414,10 +412,14 @@ func hasConstraints(c *realm.Chamber) bool {
 	return false
 }
 
-// nextChamber returns the chamber a PUT or PATCH of body would store over
-// before, the chamber as stored, which it leaves as it is.
+// nextChamber returns the chamber a write of body would leave in place of
+// before, the chamber as stored, which it leaves as it is: one without flags
+// for a DELETE, as the chambers below then inherit nothing from it.
 func nextChamber(op Operation, before, body *realm.Chamber) *realm.Chamber {
-	if op != PatchOperation {
+	switch op {
+	case DeleteOperation:
+		return orEmpty(nil)
+	case PutOperation:
 		return body
 	}
 	merged := &realm.Chamber{Rules: maps.Clone(before.Rules)}

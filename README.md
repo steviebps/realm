@@ -639,6 +639,10 @@ the flag in the parent:
   in its chamber until someone deletes it, and writes that leave it unchanged
   still succeed. `?inherit=layers` lists these definitions under `hidden`.
 - To change the flag, edit it in the chamber that seals it, or unseal it there.
+- Unsealing the flag, leaving it out of its chamber, or deleting that chamber
+  serves the definitions the seal hid. If one breaks the `constraints` of a
+  chamber above it, the write fails with `400 Bad Request`, naming it. Remove
+  that definition first, or loosen the constraints in the same write.
 - Without `inheritable`, `sealed` is stored but has no effect.
 
 ### Turning targeting off

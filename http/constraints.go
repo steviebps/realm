@@ -24,14 +24,17 @@ import (
 // changes (a definition stored before the constraints may stay as it is, as
 // with seals), and a write that adds or changes a flag's constraints is
 // checked against every definition below it, so that none is left serving a
-// value the flag no longer allows.
+// value the flag no longer allows. Definitions a seal hides are not served,
+// so they may break constraints added since: a write that lifts the seal is
+// checked against those it uncovers.
 
 // maxOffenders bounds the definitions below a chamber that a constraintError
 // names for each flag.
 const maxOffenders = 10
 
 // constraintError refuses a write whose values a parent's constraints
-// refuse, or whose new constraints refuse what chambers below define.
+// refuse, or that would leave chambers below serving values their
+// constraints refuse.
 type constraintError struct {
 	reasons []string
 }
@@ -92,21 +95,51 @@ func sameJSON(a, b json.RawMessage) bool {
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
-// checkBelow refuses next, the chamber a write would store at root, when a
-// chamber below root serves a definition of one of keys (from
-// constraintChanges) with another type, or with values next's constraints
-// for it refuse. Each chamber below is judged by the view it would serve
-// with next stored: definitions a seal hides are not served, so they are not
-// checked, and neither are chambers whose view cannot be built (they, or one
-// they inherit from, cannot be parsed), which fail every read until fixed.
-// Seals above root are not consulted: the write has already been refused if
-// it changes a flag one seals.
+// liftedSeals returns, sorted, the keys of the flags that before, the chamber
+// as stored, seals and next does not, where no chamber above seals them
+// either: the definitions below that before hides, next may uncover.
+func liftedSeals(before, next *realm.Chamber, above *storage.Ancestry) []string {
+	var keys []string
+	for key, f := range before.Rules {
+		if f == nil || !f.Sealed {
+			continue
+		}
+		if _, sealed := above.Seals[key]; sealed {
+			continue
+		}
+		if now := next.Rules[key]; now == nil || !now.Sealed {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// checkBelow refuses next, the chamber a write would leave at the path of
+// lin, the lineage there now (one without flags for a delete), when a
+// chamber below would serve a definition, of another type or with values
+// refused,
+//
+//   - of a flag in changed (from constraintChanges) that breaks next's
+//     constraints for it, or
+//   - of a flag in lifted (from liftedSeals) that breaks the constraints of
+//     any chamber above the definition: they may have been added while the
+//     seal hid it.
+//
+// Each chamber below is judged by the view it would serve with next stored:
+// definitions a seal hides are not served, so they are not checked, and
+// neither are chambers whose view cannot be built (they, or one they inherit
+// from, cannot be parsed), which fail every read until fixed.
 //
 // The chambers below are read before the write rather than with it, so a
 // definition written below concurrently may escape the check, as it may
 // escape a seal; it is checked against these constraints when it next
 // changes.
-func checkBelow(ctx context.Context, chambers *storage.Chambers, root string, next *realm.Chamber, keys []string) error {
+func checkBelow(ctx context.Context, chambers *storage.Chambers, lin *storage.Lineage, next *realm.Chamber, changed, lifted []string) error {
+	root := lin.Layers[0].Path
+	keys := slices.Concat(changed, lifted)
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
 	if len(keys) == 0 {
 		return nil
 	}
@@ -126,58 +159,55 @@ func checkBelow(ctx context.Context, chambers *storage.Chambers, root string, ne
 	}
 	span.SetAttributes(attribute.Int("realm.server.chambers", len(paths)-1))
 
-	schemas := make(map[string]*realm.Schema, len(keys))
-	for _, key := range keys {
-		s, err := next.Rules[key].ParseConstraints()
-		if err != nil {
-			// ParseChamber has checked them
-			return err
-		}
-		schemas[key] = s
-	}
-
 	// the chambers as they would be with next stored at root
+	for _, above := range lin.Layers[1:] {
+		layers[above.Path] = above
+	}
+	layers[root] = storage.Layer{Path: root, Chamber: next}
 	read := func(_ context.Context, p string) (storage.Layer, error) {
-		if p == root {
-			return storage.Layer{Path: root, Chamber: next}, nil
-		}
 		if l, ok := layers[p]; ok {
 			return l, nil
 		}
 		return storage.Layer{Path: p}, nil
 	}
+	schemas := schemaCache{}
 	offenders := map[string][]string{}
 	totals := map[string]int{}
 	for _, p := range paths[1:] {
 		own := layers[p].Chamber
-		if own == nil {
+		if own == nil || !slices.ContainsFunc(keys, func(key string) bool { return own.Rules[key] != nil }) {
 			continue
 		}
-		lin, err := chambers.LineageFrom(ctx, read, p)
+		below, err := chambers.LineageFrom(ctx, read, p)
 		if err != nil {
 			return err
 		}
-		above, err := lin.Ancestry()
+		ancestry, err := below.Ancestry()
 		if err != nil {
 			continue // its view cannot be built, so it serves nothing
 		}
 		for _, key := range keys {
 			def := own.Rules[key]
-			if _, sealed := above.Seals[key]; def == nil || sealed {
+			if _, sealed := ancestry.Seals[key]; def == nil || sealed {
 				continue
 			}
-			f := next.Rules[key]
-			var why string
-			if def.Type != f.Type {
-				why = fmt.Sprintf("a %s flag", def.Type)
-			} else if err := def.CheckValues(schemas[key]); err != nil {
-				why = err.Error()
-			} else {
-				continue
-			}
-			totals[key]++
-			if len(offenders[key]) < maxOffenders {
-				offenders[key] = append(offenders[key], fmt.Sprintf("%s (%s)", p, why))
+			uncovered := slices.Contains(lifted, key)
+			for _, c := range ancestry.Constraints[key] {
+				if c.Path != root && !uncovered {
+					continue // already served, it may break constraints older than it
+				}
+				why := schemas.breaks(def, c.Flag)
+				if why == "" {
+					continue
+				}
+				if uncovered {
+					why += ", against the constraints in " + c.Path
+				}
+				totals[key]++
+				if len(offenders[key]) < maxOffenders {
+					offenders[key] = append(offenders[key], fmt.Sprintf("%s (%s)", p, why))
+				}
+				break
 			}
 		}
 	}
@@ -191,10 +221,44 @@ func checkBelow(ctx context.Context, chambers *storage.Chambers, root string, ne
 		if more := totals[key] - len(offenders[key]); more > 0 {
 			list += fmt.Sprintf(", and %d more", more)
 		}
-		reasons = append(reasons, fmt.Sprintf("flag %q: chambers below define it outside its new constraints: %s", key, list))
+		problem := "chambers below define it outside its new constraints"
+		if slices.Contains(lifted, key) {
+			problem = "lifting its seal would serve definitions below that break its constraints"
+		}
+		reasons = append(reasons, fmt.Sprintf("flag %q: %s: %s", key, problem, list))
 	}
 	if len(reasons) > 0 {
 		return &constraintError{reasons: reasons}
 	}
 	return nil
+}
+
+// schemaCache holds the parsed constraints of each flag checkBelow has
+// checked definitions against, so that a flag is parsed once however many
+// chambers lie below it.
+type schemaCache map[*realm.Flag]parsedSchema
+
+type parsedSchema struct {
+	schema *realm.Schema
+	err    error
+}
+
+// breaks says why def breaks the constraints of constrained, a definition of
+// the same flag above it, or returns "" when it satisfies them.
+func (sc schemaCache) breaks(def, constrained *realm.Flag) string {
+	if def.Type != constrained.Type {
+		return fmt.Sprintf("a %s flag", def.Type)
+	}
+	s, ok := sc[constrained]
+	if !ok {
+		s.schema, s.err = constrained.ParseConstraints()
+		sc[constrained] = s
+	}
+	if s.err != nil {
+		return fmt.Sprintf("cannot be checked: %v", s.err)
+	}
+	if err := def.CheckValues(s.schema); err != nil {
+		return err.Error()
+	}
+	return ""
 }

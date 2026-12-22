@@ -172,6 +172,236 @@ func TestFlagMetadataRoundTrips(t *testing.T) {
 	}
 }
 
+// storeChambers puts each chamber in stg at its path, around the server, so
+// that it may hold what a write would be refused.
+func storeChambers(t *testing.T, stg storage.Storage, chambers map[string]string) {
+	t.Helper()
+	for p, body := range chambers {
+		if err := stg.Put(context.Background(), storage.StorageEntry{Key: p, Value: []byte(body)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestLiftingASealChecksBelow checks that a write that stops sealing a flag,
+// however it does, is refused when it would uncover a definition that breaks
+// the constraints of any chamber above it, and otherwise goes through.
+func TestLiftingASealChecksBelow(t *testing.T) {
+	const (
+		plain       = `{"rules":{"hold":{"type":"number","value":24}}}`
+		sealed      = `{"rules":{"hold":{"type":"number","value":24,"sealed":true}}}`
+		constrained = `{"rules":{"hold":{"type":"number","value":24,"constraints":{"maximum":72}}}}`
+		both        = `{"rules":{"hold":{"type":"number","value":24,"sealed":true,"constraints":{"maximum":72}}}}`
+		over        = `{"rules":{"hold":{"type":"number","value":90}}}`
+		within      = `{"rules":{"hold":{"type":"number","value":48}}}`
+		empty       = `{"rules":{}}`
+		broken      = `{"rules":{"hold":{"type":"number","value":"x"}}}`
+	)
+	refusal := func(offenders string) string {
+		return `flag "hold": lifting its seal would serve definitions below that break its constraints: ` + offenders
+	}
+	overIn := func(path string) string {
+		return refusal("/t/a/ (default value: 90 is greater than the maximum, 72, against the constraints in " + path + ")")
+	}
+	type write struct{ method, path, body string }
+	tests := []struct {
+		name string
+		// stored is what the chambers hold, by path, before the write.
+		stored map[string]string
+		write  write
+		// want is the refusal, a 400; empty when the write succeeds.
+		want string
+	}{
+		{"a PUT unsealing it", map[string]string{"/t/": both, "/t/a/": over},
+			write{http.MethodPost, "/t/", constrained}, overIn("/t/")},
+		{"a PATCH unsealing it", map[string]string{"/t/": both, "/t/a/": over},
+			write{http.MethodPatch, "/t/", constrained}, overIn("/t/")},
+		{"a PUT unsealing it below the constraints", map[string]string{"/": constrained, "/t/": sealed, "/t/a/": over},
+			write{http.MethodPost, "/t/", plain}, overIn("/")},
+		{"a PUT leaving it out", map[string]string{"/": constrained, "/t/": sealed, "/t/a/": over},
+			write{http.MethodPost, "/t/", empty}, overIn("/")},
+		{"a DELETE of the chamber", map[string]string{"/": constrained, "/t/": sealed, "/t/a/": over},
+			write{http.MethodDelete, "/t/", ""}, overIn("/")},
+		{"a definition of another type", map[string]string{"/": `{"rules":{"hold":{"type":"string","value":"x","constraints":{"maxLength":3}}}}`, "/t/": sealed, "/t/a/": over},
+			write{http.MethodDelete, "/t/", ""}, refusal("/t/a/ (a number flag, against the constraints in /)")},
+		{"constraints between the seal and the definition", map[string]string{"/t/": sealed, "/t/a/": constrained, "/t/a/b/": over},
+			write{http.MethodPost, "/t/", plain}, refusal("/t/a/b/ (default value: 90 is greater than the maximum, 72, against the constraints in /t/a/)")},
+		{"constraints changed as it is unsealed", map[string]string{"/t/": sealed, "/t/a/": over},
+			write{http.MethodPost, "/t/", constrained}, overIn("/t/")},
+		{"constraints that cannot be read", map[string]string{"/": `{"rules":{"hold":{"type":"number","value":24,"constraints":{"newer":1}}}}`, "/t/": sealed, "/t/a/": within},
+			write{http.MethodDelete, "/t/", ""}, refusal(`/t/a/ (cannot be checked: unknown keyword "newer": realm checks only type, enum, minimum, maximum, multipleOf, minLength, maxLength, properties, required, additionalProperties, and items, against the constraints in /)`)},
+
+		{"a definition within the constraints", map[string]string{"/t/": both, "/t/a/": within},
+			write{http.MethodPost, "/t/", constrained}, ""},
+		{"no constraints", map[string]string{"/t/": sealed, "/t/a/": over},
+			write{http.MethodPost, "/t/", plain}, ""},
+		{"loosening the constraints too", map[string]string{"/t/": both, "/t/a/": over},
+			write{http.MethodPost, "/t/", `{"rules":{"hold":{"type":"number","value":24,"constraints":{"maximum":100}}}}`}, ""},
+		{"a recursive DELETE", map[string]string{"/": constrained, "/t/": sealed, "/t/a/": over},
+			write{http.MethodDelete, "/t/?recursive=true", ""}, ""},
+		{"keeping it sealed", map[string]string{"/t/": both, "/t/a/": over},
+			write{http.MethodPost, "/t/", sealed}, ""},
+		{"a chamber above seals it too", map[string]string{"/": both, "/t/": sealed, "/t/a/": over},
+			write{http.MethodDelete, "/t/", ""}, ""},
+		{"a seal between hides the definition", map[string]string{"/t/": both, "/t/a/": sealed, "/t/a/b/": over},
+			write{http.MethodPost, "/t/", constrained}, ""},
+		{"a definition already served", map[string]string{"/": constrained, "/t/": plain, "/t/a/": over},
+			write{http.MethodDelete, "/t/", ""}, ""},
+		{"replacing a broken chamber", map[string]string{"/": constrained, "/t/": broken, "/t/a/": over},
+			write{http.MethodPost, "/t/", plain}, ""},
+		{"deleting a broken chamber", map[string]string{"/": constrained, "/t/": broken, "/t/a/": over},
+			write{http.MethodDelete, "/t/", ""}, ""},
+		{"deleting below a broken chamber", map[string]string{"/": broken, "/t/": both, "/t/a/": over},
+			write{http.MethodDelete, "/t/", ""}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stg := newBigCache(t)
+			storeChambers(t, stg, tt.stored)
+			srv := newInheritableTestServerOn(t, stg)
+			status, out := call(t, nil, tt.write.method, srv.URL+"/v1/chambers"+tt.write.path, tt.write.body, "")
+			if tt.want == "" {
+				if status >= 300 {
+					t.Fatalf("= %d %q, want success", status, out.Errors)
+				}
+				return
+			}
+			if status != http.StatusBadRequest || !slices.Equal(out.Errors, []string{tt.want}) {
+				t.Fatalf("= %d %q, want 400 %q", status, out.Errors, tt.want)
+			}
+			e, err := stg.Get(context.Background(), "/t/")
+			if err != nil || string(e.Value) != tt.stored["/t/"] {
+				t.Errorf("the refused write changed /t/: %v, %v", e, err)
+			}
+		})
+	}
+}
+
+// TestLiftingASealAfterRemovingWhatItHides checks the way past a refusal: a
+// hidden definition may be removed below the seal, and the seal then lifted.
+func TestLiftingASealAfterRemovingWhatItHides(t *testing.T) {
+	srv := newInheritableTestServer(t)
+	base := srv.URL + "/v1/chambers"
+	const open = `{"rules":{"hold":{"type":"number","value":24,"constraints":{"maximum":72}}}}`
+	for _, s := range []struct {
+		path, body string
+		want       int
+	}{
+		{"/t/a/", `{"rules":{"hold":{"type":"number","value":90}}}`, http.StatusCreated},
+		{"/t/", `{"rules":{"hold":{"type":"number","value":24,"sealed":true,"constraints":{"maximum":72}}}}`, http.StatusCreated},
+		{"/t/", open, http.StatusBadRequest},
+		{"/t/a/", `{"rules":{}}`, http.StatusCreated},
+		{"/t/", open, http.StatusCreated},
+	} {
+		if status, out := call(t, nil, http.MethodPost, base+s.path, s.body, ""); status != s.want {
+			t.Fatalf("POST %s %s = %d %v, want %d", s.path, s.body, status, out.Errors, s.want)
+		}
+	}
+}
+
+// changingStorage changes the chamber at key to value just before the
+// second read of it: after a write is checked, and before it is applied.
+type changingStorage struct {
+	storage.Storage
+	key, value string
+	reads      int
+}
+
+func (s *changingStorage) Get(ctx context.Context, key string) (*storage.StorageEntry, error) {
+	if key == s.key {
+		if s.reads++; s.reads == 2 {
+			if err := s.Put(ctx, storage.StorageEntry{Key: key, Value: []byte(s.value)}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return s.Storage.Get(ctx, key)
+}
+
+// TestLiftingASealAddedMeanwhile checks that a write that lifts a seal it did
+// not find when it was checked, because another write added it since, is
+// refused as a conflict: what it would uncover has not been checked.
+func TestLiftingASealAddedMeanwhile(t *testing.T) {
+	const plain = `{"rules":{"hold":{"type":"number","value":24}}}`
+	for _, tt := range []struct{ method, body string }{
+		{http.MethodPost, plain},
+		{http.MethodPatch, plain},
+		{http.MethodDelete, ""},
+	} {
+		t.Run(tt.method, func(t *testing.T) {
+			stg := &changingStorage{Storage: newBigCache(t), key: "/t/", value: `{"rules":{"hold":{"type":"number","value":24,"sealed":true}}}`}
+			if err := stg.Put(context.Background(), storage.StorageEntry{Key: "/t/", Value: []byte(plain)}); err != nil {
+				t.Fatal(err)
+			}
+			srv := newInheritableTestServerOn(t, stg)
+			if status, out := call(t, nil, tt.method, srv.URL+"/v1/chambers/t/", tt.body, ""); status != http.StatusConflict {
+				t.Fatalf("= %d %v, want 409", status, out.Errors)
+			}
+		})
+	}
+}
+
+// TestLiftingASealChecksPreconditionsFirst checks that a write made against
+// a chamber that has since changed is told so, rather than refused for a
+// seal its author never saw.
+func TestLiftingASealChecksPreconditionsFirst(t *testing.T) {
+	const constrained = `{"rules":{"hold":{"type":"number","value":24,"constraints":{"maximum":72}}}}`
+	for _, tt := range []struct{ method, body string }{
+		{http.MethodPost, `{"rules":{"hold":{"type":"number","value":24}}}`},
+		{http.MethodPost, constrained},
+		{http.MethodPatch, `{"rules":{"hold":{"type":"number","value":24}}}`},
+		{http.MethodDelete, ""},
+	} {
+		t.Run(tt.method+" "+tt.body, func(t *testing.T) {
+			stg := newBigCache(t)
+			storeChambers(t, stg, map[string]string{
+				"/":     constrained,
+				"/t/":   `{"rules":{"hold":{"type":"number","value":24,"sealed":true}}}`,
+				"/t/a/": `{"rules":{"hold":{"type":"number","value":90}}}`,
+			})
+			srv := newInheritableTestServerOn(t, stg)
+			if status, out := callWith(t, nil, tt.method, srv.URL+"/v1/chambers/t/", tt.body, "", http.Header{"If-Match": {`"stale"`}}); status != http.StatusPreconditionFailed {
+				t.Fatalf("= %d %v, want 412", status, out.Errors)
+			}
+		})
+	}
+}
+
+// TestLiftingASealBehindACache checks that a write is checked against the
+// chamber as stored, not a cached copy: a seal the cache has missed is found
+// and lifted, rather than taken for a conflict on every retry.
+func TestLiftingASealBehindACache(t *testing.T) {
+	ctx := context.Background()
+	source := newBigCache(t)
+	stg, err := storage.NewCacheableStorage(newBigCache(t), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newInheritableTestServerOn(t, stg)
+	url := srv.URL + "/v1/chambers/t/"
+	if status, out := call(t, nil, http.MethodPost, url, `{"rules":{"hold":{"type":"number","value":24}}}`, ""); status != http.StatusCreated {
+		t.Fatalf("POST = %d %v", status, out.Errors)
+	}
+	if status, out := call(t, nil, http.MethodGet, url, "", ""); status != http.StatusOK {
+		t.Fatalf("GET, filling the cache = %d %v", status, out.Errors)
+	}
+	if err := source.Put(ctx, storage.StorageEntry{Key: "/t/", Value: []byte(`{"rules":{"hold":{"type":"number","value":24,"sealed":true}}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if status, out := call(t, nil, http.MethodDelete, url, "", ""); status != http.StatusNoContent {
+		t.Fatalf("DELETE = %d %v, want 204", status, out.Errors)
+	}
+}
+
+// storedChamber decodes the chamber stored at p as a write does: a missing
+// chamber, or one that cannot be parsed, keeps no flags.
+func storedChamber(p string, stored *storage.StorageEntry) *realm.Chamber {
+	if stored == nil {
+		return orEmpty(nil)
+	}
+	return orEmpty(storage.ParseLayer(p, stored).Chamber)
+}
+
 // TestWriteGuardRechecksChanges checks that a write whose constraint changes
 // differ, within its transaction, from those checked against the chambers
 // below (because the chamber changed in between) is refused as a conflict,
