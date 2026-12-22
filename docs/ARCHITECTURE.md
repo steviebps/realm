@@ -466,9 +466,10 @@ Backends can implement optional interfaces (`pkg/storage/txn.go`,
   with 400.
 - **`Scanner`** — `Scan(ctx, prefix)` and `ScanKeys(ctx, prefix)` yield every
   entry (or key) at or below a path in byte order of key, without a listing
-  per level, streamed where the backend allows (`postgres`: one statement
-  over two index ranges, skipping `/_realm/` at `/`; `etcd`: pages at one
-  revision; `boltdb`: one read transaction, copied out so a slow reader
+  per level, a page at a time where the backend allows, and holding nothing
+  another read or write waits for while the caller has an entry (`postgres`:
+  pages by key, each bounded in entries and bytes, skipping `/_realm/` at
+  `/`; `etcd`: pages at one revision; `boltdb`: one read transaction, copied out so a slow reader
   cannot stall writers; `gcs`, `s3`: one listing of the prefix, then a `Get`
   of each entry, ten at a time (`getInOrder`); `bigcache`: one pass over the
   cache). `file` lists a level at a time: a directory walk would read as

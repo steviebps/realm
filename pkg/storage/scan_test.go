@@ -103,10 +103,13 @@ func listAndGet(t *testing.T, s Storage, prefix string) []*StorageEntry {
 // finds, in order, with the same values and versions, and ListTree and
 // ReadTree answer the same with and without it.
 func TestScanMatchesListAndGet(t *testing.T) {
-	// several pages of etcd's, even for small prefixes
+	// several pages of etcd's and of postgres's, even for small prefixes
 	oldScan, oldList := etcdScanPage, etcdListPage
 	etcdScanPage, etcdListPage = 2, 3
 	t.Cleanup(func() { etcdScanPage, etcdListPage = oldScan, oldList })
+	oldPage, oldKeys := postgresScanPage, postgresScanKeysPage
+	postgresScanPage, postgresScanKeysPage = 2, 3
+	t.Cleanup(func() { postgresScanPage, postgresScanKeysPage = oldPage, oldKeys })
 
 	for name, open := range scannerBackends() {
 		t.Run(name, func(t *testing.T) {

@@ -290,8 +290,6 @@ func walkTree(ctx context.Context, read LayerReader, inheritable bool, paths []s
 		// scanned returns the layer at p from the scan, when there is one
 		var scanned func(p string) (Layer, error)
 		if scan != nil {
-			// Read the ancestors before scanning: a scan may hold the
-			// connection another read would wait for until it ends.
 			if err := ValidatePath(root); err != nil {
 				fail(root, err)
 				return

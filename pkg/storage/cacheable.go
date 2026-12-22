@@ -119,8 +119,7 @@ type cacheScanner struct {
 }
 
 // Scan yields the entries Get reads at the keys the source's ScanKeys
-// yields, in order (see Scanner). It lists every key before reading any, as
-// a caller may not read the source while its scan iterates; then reads each
+// yields, in order (see Scanner). It lists every key, then reads each
 // from the cache, inline, and the rest through Get, scanFetchWindow at a
 // time, before yielding any: a cache hit costs less than handing it to
 // another goroutine.

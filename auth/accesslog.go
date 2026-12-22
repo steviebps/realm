@@ -213,6 +213,10 @@ type AccessLog struct {
 	failed atomic.Pointer[readFailure]
 }
 
+// logReadTimeout bounds the read of the log that requests share (see
+// refreshIfOlder).
+const logReadTimeout = 10 * time.Second
+
 // readFailure is a read of the log that failed, and when.
 type readFailure struct {
 	at  time.Time
@@ -411,7 +415,10 @@ func (l *AccessLog) storedGrants(ctx context.Context, signIn bool) []roleGrant {
 // it returns the view as it is while another is in progress.
 //
 // A read that fails while it waits fails it too, so that requests waiting
-// on failing storage do not each read it in turn.
+// on failing storage do not each read it in turn. The read ends after
+// logReadTimeout, not with ctx: it serves every request waiting for it, and
+// its failure keeps recent from reading again for keyRefreshInterval, so a
+// client that hangs up must not be able to fail it.
 func (l *AccessLog) refreshIfOlder(ctx context.Context, maxAge time.Duration, wait bool) (*accessView, error) {
 	asked := time.Now()
 	if v := l.view.Load(); time.Since(v.loadedAt) < maxAge {
@@ -429,7 +436,9 @@ func (l *AccessLog) refreshIfOlder(ctx context.Context, maxAge time.Duration, wa
 	if f := l.failed.Load(); f != nil && f.at.After(asked) {
 		return nil, f.err
 	}
-	if err := l.refreshLocked(ctx); err != nil {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), logReadTimeout)
+	defer cancel()
+	if err := l.refreshLocked(readCtx); err != nil {
 		l.failed.Store(&readFailure{at: time.Now(), err: err})
 		return nil, err
 	}

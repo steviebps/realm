@@ -774,3 +774,40 @@ func TestAccessLogWaitersShareAFailedRead(t *testing.T) {
 		t.Errorf("reads of the failing log = %d, want 1", n)
 	}
 }
+
+// refusesDoneContexts is storage that refuses a read whose context is done,
+// as a backend that reads over a network does.
+type refusesDoneContexts struct{ storage.Storage }
+
+func (s refusesDoneContexts) Get(ctx context.Context, key string) (*storage.StorageEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.Storage.Get(ctx, key)
+}
+
+// TestAccessLogReadOutlivesItsRequest: the read of the log that one request
+// starts serves every request, so it does not fail because that request's
+// client hung up. Otherwise anyone could keep signed-in users from their
+// stored grants, with an API key no server knows on requests they abandon.
+func TestAccessLogReadOutlivesItsRequest(t *testing.T) {
+	ctx := context.Background()
+	strg := newStorage(t)
+	a := startServer(t, strg, Config{})
+	if _, err := a.Grants().Add(ctx, editorOf()("dev@other.io"), grantAdmin); err != nil {
+		t.Fatal(err)
+	}
+	l := a.AccessLog()
+	l.strg = refusesDoneContexts{strg}
+	age(l, time.Minute)
+
+	hungUp, cancel := context.WithCancel(ctx)
+	cancel()
+	unknown := KeyPrefix + strings.Repeat("a", 16) + "_" + strings.Repeat("b", 64)
+	if _, err := a.Keys().Verify(hungUp, unknown); !errors.Is(err, ErrInvalidKey) {
+		t.Errorf("Verify of an unknown key, for a client that hung up = %v, want ErrInvalidKey", err)
+	}
+	if n := len(l.storedGrants(ctx, false)); n != 1 {
+		t.Errorf("stored grants that count for the next request = %d, want 1", n)
+	}
+}

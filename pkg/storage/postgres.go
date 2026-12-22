@@ -86,6 +86,18 @@ var (
 // database host that has gone away within about half a minute.
 var keepAlive = net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3}
 
+var (
+	// postgresScanPage is the most entries, with their values, that Scan
+	// reads per query.
+	postgresScanPage = 256
+	// postgresScanPageBytes ends a page of Scan with the entry whose value
+	// brings the page's values to this many bytes, so that a scan holds
+	// about this much, plus one entry, however large the entries are.
+	postgresScanPageBytes = 1 << 20
+	// postgresScanKeysPage is how many keys ScanKeys reads per query.
+	postgresScanKeysPage = 4096
+)
+
 // sessionDefaults are settings realm gives its sessions when nothing else has
 // set them (the server's configuration, the database or role, or the
 // connection string). They bound how long a session that died in the middle
@@ -376,29 +388,31 @@ func (p *PostgresStorage) List(ctx context.Context, prefix string) ([]string, er
 	return names, nil
 }
 
-// Scan yields the entry at prefix and every entry below it, in key order, from
-// one query (see Scanner). It streams the rows, holding one of the pool's
-// connections until the caller stops iterating, and reads one snapshot of the
-// database. At "/", the query skips the range under ReservedPrefix in the
-// index rather than reading and discarding realm's metadata.
+// Scan yields the entry at prefix and every entry below it, in key order (see
+// Scanner). It reads a page of entries per query (at most postgresScanPage,
+// and about postgresScanPageBytes), and holds only the page it is yielding:
+// none of the pool's connections. At "/", it skips the range under
+// ReservedPrefix in the index rather than reading and discarding realm's
+// metadata.
 func (p *PostgresStorage) Scan(ctx context.Context, prefix string) iter.Seq2[*StorageEntry, error] {
 	return p.scan(ctx, "Scan", prefix, true)
 }
 
-// ScanKeys yields the keys Scan would yield, from one query that reads only
-// the key index.
+// ScanKeys yields the keys Scan would yield, reading only the key index, a
+// page of postgresScanKeysPage per query.
 func (p *PostgresStorage) ScanKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
 	return scanKeysOf(p.scan(ctx, "ScanKeys", prefix, false))
 }
 
-// scanQuery reads two key ranges, [$1, $2) and [$3, $4), in key order, in
-// one statement: each range is an ordered index scan, and the planner merges
-// them without sorting, so the rows stream as they are read.
-const scanQuery = `SELECT %[1]s FROM (
-	(SELECT %[1]s FROM realm_entries WHERE key >= $1 AND key < $2 ORDER BY key)
-	UNION ALL
-	(SELECT %[1]s FROM realm_entries WHERE key >= $3 AND key < $4 ORDER BY key)
-) AS entries ORDER BY key`
+// scanQuery reads a page of entries in key order: of the first $3 from the
+// key $1 (with ">=") or after it (with ">") and before the key $2, those up
+// to the one that brings their sizes to $4 bytes. Its first argument is the
+// columns read, its second the comparison with $1, and its third an entry's
+// size. Each row ends with how many entries the page was cut from.
+const scanQuery = `SELECT %[1]s, found FROM (
+	SELECT %[1]s, count(*) OVER () AS found, sum(%[3]s) OVER (ORDER BY key) - %[3]s AS before
+	FROM (SELECT %[1]s FROM realm_entries WHERE key %[2]s $1 AND key < $2 ORDER BY key LIMIT $3) AS page
+) AS sized WHERE before < $4 ORDER BY key`
 
 // scan runs Scan (with values) or ScanKeys (without), in a span named name.
 func (p *PostgresStorage) scan(ctx context.Context, name, prefix string, values bool) iter.Seq2[*StorageEntry, error] {
@@ -417,45 +431,49 @@ func (p *PostgresStorage) scan(ctx context.Context, name, prefix string, values 
 			return
 		}
 		prefix = scanPrefix(prefix)
-		ranges := scanRanges(prefix)
-		if len(ranges) == 1 {
-			// the query always reads two ranges; the second is empty
-			end := ranges[0][1]
-			ranges = append(ranges, [2]string{end, end})
-		}
-		cols := "key"
+		// keys alone are small: their pages are cut by count only
+		cols, size, limit := "key", "0", postgresScanKeysPage
 		if values {
-			cols = "key, value, rev"
+			cols, size, limit = "key, value, rev", "octet_length(value)", postgresScanPage
 		}
-		rows, err := p.pool.Query(ctx, fmt.Sprintf(scanQuery, cols), ranges[0][0], ranges[0][1], ranges[1][0], ranges[1][1])
-		if err != nil {
-			fail(err)
-			return
-		}
-		defer rows.Close()
-
 		n := 0
 		defer func() { span.SetAttributes(attribute.Int("realm.postgres.entries", n)) }()
-		for rows.Next() {
-			e := &StorageEntry{}
-			dest := []any{&e.Key}
-			if values {
-				dest = append(dest, &e.Value, &e.Version)
+		for _, r := range scanRanges(prefix) {
+			from, op := r[0], ">="
+			for {
+				rows, err := p.pool.Query(ctx, fmt.Sprintf(scanQuery, cols, op, size), from, r[1], limit, postgresScanPageBytes)
+				if err != nil {
+					fail(err)
+					return
+				}
+				found := 0
+				// CollectRows gives the connection back before any entry is
+				// yielded (see Scanner).
+				page, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*StorageEntry, error) {
+					e := &StorageEntry{}
+					if values {
+						return e, row.Scan(&e.Key, &e.Value, &e.Version, &found)
+					}
+					return e, row.Scan(&e.Key, &found)
+				})
+				if err != nil {
+					fail(err)
+					return
+				}
+				for _, e := range page {
+					if scanSkips(prefix, e.Key) {
+						continue
+					}
+					n++
+					if !yield(e, nil) {
+						return
+					}
+				}
+				if len(page) == found && found < limit {
+					break
+				}
+				from, op = page[len(page)-1].Key, ">"
 			}
-			if err := rows.Scan(dest...); err != nil {
-				fail(err)
-				return
-			}
-			if scanSkips(prefix, e.Key) {
-				continue
-			}
-			n++
-			if !yield(e, nil) {
-				return
-			}
-		}
-		if err := rows.Err(); err != nil {
-			fail(err)
 		}
 	}
 }

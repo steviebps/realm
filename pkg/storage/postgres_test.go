@@ -4,16 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
+	"maps"
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/steviebps/realm/pkg/storage/pgtest"
 )
 
-func newPostgres(t *testing.T, url string) *PostgresStorage {
+// newPostgres opens the database at url, with the options of each of more,
+// and closes it when the test ends.
+func newPostgres(t *testing.T, url string, more ...map[string]string) *PostgresStorage {
 	t.Helper()
-	s, err := NewPostgresStorage(map[string]string{"url": url})
+	conf := map[string]string{"url": url}
+	for _, m := range more {
+		maps.Copy(conf, m)
+	}
+	s, err := NewPostgresStorage(conf)
 	if err != nil {
 		t.Fatalf("NewPostgresStorage: %v", err)
 	}
@@ -129,4 +138,70 @@ func TestPostgresWatchReportsPrunedGap(t *testing.T) {
 func isNotFound(err error) bool {
 	var nf *NotFoundError
 	return errors.As(err, &nf)
+}
+
+// TestPostgresScanHoldsNoConnection: a scan its caller has paused holds none
+// of the pool's connections. The server writes a subtree to its client as it
+// scans, so a client that stops reading would otherwise keep every other
+// request from the database.
+func TestPostgresScanHoldsNoConnection(t *testing.T) {
+	ctx := context.Background()
+	s := newPostgres(t, pgtest.URL(t), map[string]string{"max_conns": "1"})
+	keys := []string{"/a/", "/a/b/", "/a/c/"}
+	for _, k := range keys {
+		if err := s.Put(ctx, StorageEntry{Key: k, Value: json.RawMessage(`{}`)}); err != nil {
+			t.Fatalf("Put %s: %v", k, err)
+		}
+	}
+
+	next, stop := iter.Pull2(s.Scan(ctx, "/a/"))
+	defer stop()
+	for i, k := range keys {
+		if e, err, ok := next(); !ok || err != nil || e.Key != k {
+			t.Fatalf("Scan entry %d = %v, %v, %v, want %s", i, e, err, ok, k)
+		}
+		// only ends a test that would otherwise wait for the scan's connection
+		getCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		_, err := s.Get(getCtx, k)
+		cancel()
+		if err != nil {
+			t.Fatalf("Get %s while the scan is paused after it: %v", k, err)
+		}
+	}
+}
+
+// TestPostgresScanPages: a scan yields every entry once, in order, however
+// its pages are cut: by count, by size, or by both.
+func TestPostgresScanPages(t *testing.T) {
+	ctx := context.Background()
+	s := newPostgres(t, pgtest.URL(t))
+	var want []string
+	for i := range 7 {
+		k := "/a/" + strconv.Itoa(i) + "/"
+		want = append(want, k)
+		// 10 bytes each
+		if err := s.Put(ctx, StorageEntry{Key: k, Value: json.RawMessage(`{"n":1234}`)}); err != nil {
+			t.Fatalf("Put %s: %v", k, err)
+		}
+	}
+	for _, tc := range []struct {
+		name           string
+		entries, bytes int
+	}{
+		{"one page", 256, 1 << 20},
+		{"by count", 3, 1 << 20},
+		{"by count, the last page full", 7, 1 << 20},
+		{"by size", 256, 25},
+		{"an entry larger than a page", 256, 1},
+		{"by count and by size", 4, 25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldEntries, oldBytes := postgresScanPage, postgresScanPageBytes
+			postgresScanPage, postgresScanPageBytes = tc.entries, tc.bytes
+			t.Cleanup(func() { postgresScanPage, postgresScanPageBytes = oldEntries, oldBytes })
+			if got := keysOf(collectScan(t, s.Scan(ctx, "/a/"))); !slices.Equal(got, want) {
+				t.Errorf("Scan = %v, want %v", got, want)
+			}
+		})
+	}
 }
