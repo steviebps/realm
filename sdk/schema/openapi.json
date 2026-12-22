@@ -2361,7 +2361,7 @@
         "type": "object",
         "properties": {
           "reason": {
-            "description": "`signature`: an entry is unsigned, or not signed by a key realm knows, or its signature fails. `chain`: an entry is missing, cannot be read, is out of place, or does not follow the one before it. `rollback`: storage holds an older log than this server read; restart every server once it is as it should be.",
+            "description": "`signature`: an entry is unsigned, or not signed by a key realm knows, or its signature fails. `chain`: an entry is missing, cannot be read, is out of place, or does not follow the one before it, or the log does not end at the entry its head names. `rollback`: storage holds an older log than this server read; restart every server once it is as it should be.",
             "enum": [
               "signature",
               "chain",
@@ -2369,7 +2369,7 @@
             ]
           },
           "seq": {
-            "description": "The entry that failed its checks; for a rollback, the newest entry this server had read.",
+            "description": "The entry that failed its checks, or the one after the newest when only the log's head did; for a rollback, the newest entry this server had read.",
             "type": "integer",
             "minimum": 0
           },

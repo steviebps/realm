@@ -708,6 +708,15 @@ state and records what it discarded (`discarded`). Every replica moves past
 the failure once it reads that checkpoint. A log that passes its checks has
 nothing to repair, and neither does a rollback: both answer `409`.
 
+**When only the head is damaged,** so that it can't be read, or its hash is
+not that of the entry it numbers, a server that starts reports a `chain` failure at the entry after
+the newest. The head is not signed, and the entries are, so every entry that
+passes its checks still counts, those after the head's number included: the
+damage brings back no revoked key. A repair discards nothing, and writes a
+new head. A running server can't tell a changed head from a rollback: restart
+it, then repair. (A head that names an older entry by its own hash is a
+rollback, which a server that starts can't notice.)
+
 realm does not refuse to start; otherwise anyone who can write the storage
 could stop realm by changing one byte. Administrators in the config and
 admin keys never depend on the log, so there is always a way in.
