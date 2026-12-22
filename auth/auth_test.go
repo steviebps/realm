@@ -614,7 +614,8 @@ func TestKeyStore(t *testing.T) {
 	for _, bad := range []string{
 		"", "realm_key_", "realm_key_" + key.ID, "realm_key_" + key.ID + "_wrong", "other_" + key.ID + "_" + secret, "realm_key_nope_x",
 		"realm_" + key.ID + "_" + secret, // the format before realm_key_
-		token[:len(token)-1], token + "0", strings.ToUpper(token), "realm_key_" + strings.ToUpper(key.ID) + "_" + secret,
+		token[:len(token)-1], token + "0", strings.ToUpper(token),
+		"realm_key_" + key.ID + "_" + strings.Repeat("0", 64), // well-formed, with the wrong secret
 	} {
 		if _, err := keys.Verify(ctx, bad); !errors.Is(err, ErrInvalidKey) {
 			t.Errorf("Verify(%q) = %v, want ErrInvalidKey", bad, err)
