@@ -137,7 +137,8 @@ func onBehalfOf(cmd *cobra.Command) *string {
 }
 
 // runChamberRequest performs r against the server named by cmd's flags,
-// returning the server's errors and printing the response's data if r.print.
+// printing the response's data if r.print. It fails with the server's errors,
+// or with the status of a response that is not a success but holds none.
 func runChamberRequest(cmd *cobra.Command, r chamberRequest) error {
 	ctx, span := otel.Tracer("github.com/steviebps/realm").Start(cmd.Context(), "cmd client "+r.verb)
 	defer span.End()
@@ -183,13 +184,19 @@ func runChamberRequest(cmd *cobra.Command, r chamberRequest) error {
 	}
 
 	var httpRes api.HTTPErrorAndDataResponse
-	if err := utils.ReadInterfaceWith(res.Body, &httpRes); err != nil {
-		logger.ErrorCtx(ctx).Str("error", err.Error()).Msgf("could not read response for %s: %q", r.verb, r.path)
-		return err
-	}
+	readErr := utils.ReadInterfaceWith(res.Body, &httpRes)
 	if len(httpRes.Errors) > 0 {
 		logger.ErrorCtx(ctx).Msgf("could not %s %q: %s", r.verb, r.path, httpRes.Errors)
 		return errors.New(strings.Join(httpRes.Errors, "; "))
+	}
+	// A proxy in front of the server may refuse the request without realm's
+	// errors, or any body at all, which reads as an empty response.
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		return fail(fmt.Errorf("could not %s %q: the server answered %s", r.verb, r.path, res.Status))
+	}
+	if readErr != nil {
+		logger.ErrorCtx(ctx).Str("error", readErr.Error()).Msgf("could not read response for %s: %q", r.verb, r.path)
+		return readErr
 	}
 	if r.handle != nil {
 		return r.handle(httpRes.Data)
