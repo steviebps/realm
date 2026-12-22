@@ -17,9 +17,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/helper/logging"
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // TestSlowRequestBodyIsCutOff verifies that a client trickling its request
@@ -585,5 +589,33 @@ func TestClientErrorsAreNotLoggedAsErrors(t *testing.T) {
 	got, _ = levels("/v1/chambers/missing/")
 	if got["error"] != 2 {
 		t.Errorf("storage failure logged %v, want the failure and the access line as errors", got)
+	}
+}
+
+// TestSpansNeverHoldSignInCredentials checks that the span of a sign-in
+// callback, whose query holds the provider's authorization code, does not
+// export that query.
+func TestSpansNeverHoldSignInCredentials(t *testing.T) {
+	spans := tracetest.NewSpanRecorder()
+	prev := otel.GetTracerProvider()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prev)
+		// otel's default provider goes on forwarding to the first one set, so
+		// without a shutdown later tests' spans would still be recorded.
+		_ = tp.Shutdown(context.Background())
+	})
+
+	serve(t, newTestHandler(t), http.MethodGet, auth.CallbackPath+"test?code=secret-code&state=secret-state", nil)
+
+	ended := spans.Ended()
+	if len(ended) != 1 {
+		t.Fatalf("%d spans ended, want the callback's", len(ended))
+	}
+	for _, kv := range ended[0].Attributes() {
+		if v := kv.Value.String(); strings.Contains(v, "secret-") {
+			t.Errorf("the span holds %s=%q", kv.Key, v)
+		}
 	}
 }
