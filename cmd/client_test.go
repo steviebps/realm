@@ -17,15 +17,10 @@ import (
 )
 
 // runPut runs "realm client put app" against the server at addr, discarding
-// its output. Cobra keeps flag values between runs, so callers pass --file ""
-// to clear an earlier --file.
+// its output.
 func runPut(t *testing.T, addr string, args ...string) error {
 	t.Helper()
-	rootCmd.SetOut(io.Discard)
-	rootCmd.SetErr(io.Discard)
-	rootCmd.SetArgs(append([]string{"client", "put", "app", "--address", addr}, args...))
-	t.Cleanup(func() { rootCmd.SetArgs(nil) })
-	return rootCmd.Execute()
+	return runClient(t, addr, "", append([]string{"put", "app"}, args...)...)
 }
 
 func TestClientPutReportsServerErrors(t *testing.T) {
@@ -38,6 +33,48 @@ func TestClientPutReportsServerErrors(t *testing.T) {
 	err := runPut(t, srv.URL)
 	if err == nil || !strings.Contains(err.Error(), "not allowed to change") {
 		t.Fatalf("expected the server's error, got %v", err)
+	}
+}
+
+// TestClientFailsOnErrorStatus verifies that a client subcommand fails, naming
+// the status, when a proxy in front of the server refuses its request without
+// realm's errors: a write that never happened must not read as done.
+func TestClientFailsOnErrorStatus(t *testing.T) {
+	commands := [][]string{
+		{"get", "app"},
+		{"list", "app"},
+		{"put", "app"},
+		{"delete", "app"},
+		{"delete", "app", "--recursive"},
+		{"keys", "list"},
+		{"keys", "create", "--name", "ci"},
+		{"keys", "revoke", "abc"},
+	}
+	responses := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"no body", http.StatusServiceUnavailable, ""},
+		{"an HTML body", http.StatusBadGateway, "<html>Bad Gateway</html>"},
+		{"a JSON body without errors", http.StatusForbidden, "{}"},
+	}
+	for _, res := range responses {
+		t.Run(res.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(res.status)
+				_, _ = io.WriteString(w, res.body)
+			}))
+			defer srv.Close()
+			for _, args := range commands {
+				t.Run(strings.Join(args, " "), func(t *testing.T) {
+					err := runClient(t, srv.URL, "", args...)
+					if want := http.StatusText(res.status); err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("err = %v, want one saying %q", err, want)
+					}
+				})
+			}
+		})
 	}
 }
 
