@@ -234,9 +234,12 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   above first, then reads the chambers below (`checkBelow`: `ListTree`, then
   `ReadLayers`) and is refused, naming them, when any serves a definition
   they refuse; each is judged by the lineage it would have with the write
-  stored, so definitions a seal hides are skipped. Within the write's
-  `Update` the server checks that the constraints it changes are those it
-  scanned for, and answers 409 otherwise. See [design/constraints.md](design/constraints.md).
+  stored, so definitions a seal hides are skipped. A write that lifts a seal
+  (`liftedSeals`), a DELETE included, scans the same way, and is refused when
+  a definition it uncovers breaks the constraints of any chamber above it.
+  Within the write's `Update` the server checks that the constraints it
+  changes and the seals it lifts are those it scanned for, and answers 409
+  otherwise. See [design/constraints.md](design/constraints.md).
 - **Safe editing** — `GET ?inherit=false` and `GET ?inherit=layers` return an
   `ETag` of the chamber as stored at its path (the inherited view carries
   none); the layers view's comes from the same read as its layers, so the UI
@@ -589,8 +592,9 @@ exporters). It is off unless `--traces` / `$REALM_TRACES` selects `otlp` or
 `stdout` (`cmd/root.go`); the exporter is configured by the standard `OTEL_*`
 environment variables, which override the default `service.name` of `realm`. The server wraps its whole
 handler chain in one `otelhttp` span per request (named by route, so refused
-requests are traced too); probes and watch streams are not traced. Logging
-goes through `helper/logging` — a zerolog `TracedLogger` accessed as
+requests are traced too, and without the query of a sign-in callback, which
+holds the provider's authorization code); probes and watch streams are not
+traced. Logging goes through `helper/logging` — a zerolog `TracedLogger` accessed as
 `logging.Ctx(ctx)` that writes JSON lines to standard error, so logs are
 correlated with the active span. Handlers and commands wrap work in
 `tracer.Start(ctx, "…")`; storage spans mark failures with an error status
