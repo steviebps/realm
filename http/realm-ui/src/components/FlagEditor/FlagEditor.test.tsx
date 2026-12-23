@@ -33,11 +33,18 @@ const renderEditor = async (
   );
   await waitFor(() =>
     assert.ok(
-      document.activeElement === screen.getByPlaceholderText('What the flag is for'),
-      'the first field has focus'
+      screen.getByRole('dialog').contains(document.activeElement) && document.activeElement?.tagName === 'BUTTON',
+      'the first control has focus'
     )
   );
   return { ...view, onReview, onCancel };
+};
+
+/** Opens rule n (from 1), if it is closed, and returns it. */
+const openRule = async (user: UserEvent, n: number) => {
+  const [line] = rule(n).getAllByRole('button');
+  if (line.getAttribute('aria-expanded') === 'false') await user.click(line);
+  return rule(n);
 };
 
 /** A flag as the UI sends it, as JSON: without the fields the editor leaves undefined. */
@@ -61,9 +68,8 @@ const refused = async (user: UserEvent, onReview: ReturnType<typeof vi.fn<(flag:
     .map((li) => li.textContent);
 };
 
-/** The card of rule n (from 1). */
-const rule = (n: number) =>
-  within(screen.getByRole('heading', { name: `Rule ${n}` }).closest<HTMLElement>('[data-testid="flowbite-card"]')!);
+/** Rule n (from 1), whose fields can be used once it is open (see openRule). */
+const rule = (n: number) => within(screen.getByRole('region', { name: `Rule ${n}` }));
 
 const RULE_ID = /^r-[0-9a-z]{6}$/;
 
@@ -123,7 +129,8 @@ test('a number value can be emptied, which blocks review until it holds a number
 });
 
 test("each rule's value is named Serve", async () => {
-  await renderEditor({ type: 'string', value: 'a', targeting: [{ id: 'r-a', value: 'b' }] });
+  const { user } = await renderEditor({ type: 'string', value: 'a', targeting: [{ id: 'r-a', value: 'b' }] });
+  await openRule(user, 1);
   assert.equal(rule(1).getByRole<HTMLInputElement>('textbox', { name: 'Serve' }).value, 'b');
 });
 
@@ -205,6 +212,7 @@ test('a version condition takes one version', async () => {
       { id: 'r-a', clauses: [{ attribute: 'version', op: 'in', values: ['v1.0.0', 'v1.1.0'] }], value: true },
     ],
   });
+  await openRule(user, 1);
   await user.selectOptions(rule(1).getByLabelText('Operator'), 'is at least version');
   const version = rule(1).getByLabelText('Version');
   assert.equal((version as HTMLInputElement).value, 'v1.0.0');
@@ -238,10 +246,10 @@ test('rules move up and down, and the first and last go no further', async () =>
       { id: 'r-c', value: 3 },
     ],
   });
-  assert.equal(rule(1).getByRole<HTMLButtonElement>('button', { name: 'Move rule up' }).disabled, true);
-  assert.equal(rule(3).getByRole<HTMLButtonElement>('button', { name: 'Move rule down' }).disabled, true);
-  await user.click(rule(1).getByRole('button', { name: 'Move rule down' }));
-  await user.click(rule(3).getByRole('button', { name: 'Move rule up' }));
+  assert.equal((await openRule(user, 3)).getByRole<HTMLButtonElement>('button', { name: 'Move down' }).disabled, true);
+  assert.equal((await openRule(user, 1)).getByRole<HTMLButtonElement>('button', { name: 'Move up' }).disabled, true);
+  await user.click(rule(1).getByRole('button', { name: 'Move down' }));
+  await user.click((await openRule(user, 3)).getByRole('button', { name: 'Move up' }));
   assert.deepEqual(
     (await review(user, onReview)).targeting?.map((r) => r.id),
     ['r-b', 'r-c', 'r-a']
@@ -257,8 +265,10 @@ test('deleting every rule leaves the flag without targeting', async () => {
       { id: 'r-b', value: 2 },
     ],
   });
+  await openRule(user, 1);
   await user.click(rule(1).getByRole('button', { name: 'Delete rule' }));
-  assert.ok(!screen.queryByRole('heading', { name: 'Rule 2' }));
+  assert.ok(!screen.queryByRole('region', { name: 'Rule 2' }));
+  await openRule(user, 1);
   assert.equal(rule(1).getByDisplayValue<HTMLInputElement>('2').value, '2');
   await user.click(rule(1).getByRole('button', { name: 'Delete rule' }));
   assert.deepEqual(await review(user, onReview), { type: 'number', value: 0 });
@@ -266,6 +276,7 @@ test('deleting every rule leaves the flag without targeting', async () => {
 
 test('deleting a rule whose value does not parse no longer blocks review', async () => {
   const { user, onReview } = await renderEditor({ type: 'custom', value: {}, targeting: [{ id: 'r-a', value: {} }] });
+  await openRule(user, 1);
   const value = rule(1).getByDisplayValue('{}');
   await user.type(value, 'x');
   assert.equal((reviewButton() as HTMLButtonElement).disabled, true);
@@ -280,6 +291,7 @@ test('a gradual rollout serves a percentage, bucketed by an attribute, with a se
     value: false,
     targeting: [{ id: 'r-a', value: true }],
   });
+  await openRule(user, 1);
   await user.click(rule(1).getByRole('switch', { name: 'Gradual rollout' }));
   fireEvent.change(rule(1).getByLabelText('10% of matching keys'), { target: { value: '25' } });
   await user.type(rule(1).getByLabelText('Bucket by'), 'tenantId');
@@ -296,6 +308,7 @@ test('turning a rollout off leaves the rule without one', async () => {
     value: false,
     targeting: [{ id: 'r-a', value: true, rollout: { percentage: 50, seed: 'spring' } }],
   });
+  await openRule(user, 1);
   await user.click(rule(1).getByRole('switch', { name: 'Gradual rollout' }));
   assert.ok(!rule(1).queryByLabelText('Seed'));
   assert.deepEqual((await review(user, onReview)).targeting, [{ id: 'r-a', value: true }]);
@@ -307,6 +320,7 @@ test('a scheduled rule applies from its start until its end, read in the local t
     value: false,
     targeting: [{ id: 'r-a', value: true }],
   });
+  await openRule(user, 1);
   await user.click(rule(1).getByRole('switch', { name: 'Only during a window of time' }));
   fireEvent.change(rule(1).getByLabelText('Starts'), { target: { value: '2027-03-01T09:00' } });
   fireEvent.change(rule(1).getByLabelText('Ends'), { target: { value: '2027-03-02T17:30' } });
@@ -321,6 +335,7 @@ test('a schedule that ends before it starts, or has neither bound, blocks review
     value: false,
     targeting: [{ id: 'r-a', value: true }],
   });
+  await openRule(user, 1);
   await user.click(rule(1).getByRole('switch', { name: 'Only during a window of time' }));
   fireEvent.change(rule(1).getByLabelText('Starts'), { target: { value: '2027-03-02T09:00' } });
   fireEvent.change(rule(1).getByLabelText('Ends'), { target: { value: '2027-03-01T09:00' } });
@@ -425,6 +440,7 @@ test('a string flag limited to some values offers only those, and keeps a value 
     'Rule 1: "x" is not one of the allowed values: "standard", "express".',
   ]);
   await user.selectOptions(select, 'express');
+  await openRule(user, 1);
   await user.selectOptions(rule(1).getByDisplayValue('x'), 'standard');
   assert.deepEqual(await review(user, onReview), {
     type: 'string',
@@ -503,9 +519,10 @@ test("a condition's values can be picked by their catalog label", async () => {
     },
     { catalog: { tenantId: { t1: 'Downtown', t2: 'Uptown' } } }
   );
+  await openRule(user, 1);
   await user.type(rule(1).getByPlaceholderText('Search tenantId…'), 'downtown{Enter}');
-  assert.ok(rule(1).getByText('Downtown'));
-  assert.ok(rule(1).getByText(/If tenantId is one of Downtown/));
+  assert.ok(rule(1).getByRole('button', { name: 'Remove Downtown' }));
+  assert.ok(rule(1).getByRole('button', { name: /Serve true where tenantId is Downtown/ }));
   assert.deepEqual((await review(user, onReview)).targeting![0].clauses, [
     { attribute: 'tenantId', op: 'in', values: ['t1'] },
   ]);
@@ -518,4 +535,51 @@ test('an emptied number field is explained as empty, not by the constraints of t
   fireEvent.change(input, { target: { value: '' } });
   assert.ok(screen.getByText('Enter a number.'));
   assert.ok(!screen.queryByText(/^Not allowed:/));
+});
+
+test('one rule is open at a time, and a new one opens itself', async () => {
+  const { user } = await renderEditor({
+    type: 'number',
+    value: 0,
+    targeting: [
+      { id: 'r-a', value: 1 },
+      { id: 'r-b', value: 2 },
+    ],
+  });
+  const open = () =>
+    screen
+      .getAllByRole('region', { name: /^Rule \d$/ })
+      .map((r) => within(r).getAllByRole('button')[0].getAttribute('aria-expanded'));
+  assert.deepEqual(open(), ['false', 'false']);
+  await openRule(user, 1);
+  assert.deepEqual(open(), ['true', 'false']);
+  await openRule(user, 2);
+  assert.deepEqual(open(), ['false', 'true']);
+  await user.click(screen.getByRole('button', { name: 'Add rule' }));
+  assert.deepEqual(open(), ['false', 'false', 'true']);
+});
+
+test('a closed rule keeps a value half typed, and says why review is blocked', async () => {
+  const { user } = await renderEditor({ type: 'custom', value: {}, targeting: [{ id: 'r-a', value: {} }] });
+  await openRule(user, 1);
+  await user.type(rule(1).getByLabelText('Serve'), 'x');
+  await user.click(rule(1).getAllByRole('button')[0]);
+  assert.ok(rule(1).getByText('Its value can’t be read yet.'));
+  assert.equal((reviewButton() as HTMLButtonElement).disabled, true);
+  assert.equal((await openRule(user, 1)).getByLabelText<HTMLTextAreaElement>('Serve').value, '{}x');
+});
+
+test('the flag is redrawn as it is edited', async () => {
+  const { user } = await renderEditor({
+    type: 'boolean',
+    value: false,
+    targeting: [{ id: 'r-a', value: true, rollout: { percentage: 10 } }],
+  });
+  const drawn = () =>
+    within(screen.getByRole('list', { name: /^What checkout.newFlow serves/ }))
+      .getAllByRole('listitem')
+      .map((li) => li.textContent);
+  assert.deepEqual(drawn(), ['true for 10% of keys', 'false for everyone else']);
+  fireEvent.change((await openRule(user, 1)).getByLabelText('10% of matching keys'), { target: { value: '60' } });
+  assert.deepEqual(drawn(), ['true for 60% of keys', 'false for everyone else']);
 });

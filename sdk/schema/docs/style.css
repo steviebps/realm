@@ -1,16 +1,16 @@
 :root {
   color-scheme: light dark;
   --bg: #ffffff;
-  --fg: #1c2426;
-  --muted: #5b6b6e;
-  --line: #dde5e6;
-  --panel: #f4f8f8;
-  --accent: #155763;
-  --code: #eef4f4;
-  --get: #1f6feb;
-  --post: #1a7f37;
-  --put: #8250df;
-  --patch: #9a6700;
+  --fg: #16213a;
+  --muted: #56637a;
+  --line: #cfd6e0;
+  --panel: #edf0f4;
+  --accent: #1b55c4;
+  --code: #edf0f4;
+  --get: #1b55c4;
+  --post: #17702f;
+  --put: #7444cf;
+  --patch: #875900;
   --delete: #cf222e;
   --other: #57606a;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -20,14 +20,14 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #111718;
-    --fg: #dde6e7;
-    --muted: #93a4a7;
-    --line: #2a3537;
-    --panel: #172022;
-    --accent: #6cc4d2;
-    --code: #1c2729;
-    --get: #58a6ff;
+    --bg: #1a2540;
+    --fg: #eef2f9;
+    --muted: #a5b1c8;
+    --line: #344262;
+    --panel: #131c32;
+    --accent: #5b93ff;
+    --code: #131c32;
+    --get: #5b93ff;
     --post: #3fb950;
     --put: #bc8cff;
     --patch: #d29922;
@@ -60,7 +60,7 @@ h2 { font-size: 1.5rem; margin: 3rem 0 0.6rem; padding-bottom: 0.3rem; border-bo
 .tag > h2 { text-transform: capitalize; }
 h3 { font-size: 1.2rem; margin: 2.2rem 0 0.4rem; }
 h3 a { color: inherit; }
-h4 { font-size: 0.95rem; margin: 1.3rem 0 0.4rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+h4 { font-size: 0.95rem; margin: 1.3rem 0 0.4rem; }
 .lede { font-size: 1.1rem; }
 .badges span { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 0 0.6rem; margin-right: 0.4rem; font-size: 0.8rem; color: var(--muted); }
 
@@ -93,7 +93,7 @@ h4 { font-size: 0.95rem; margin: 1.3rem 0 0.4rem; text-transform: uppercase; let
 .kind code, .kind a code { color: var(--fg); }
 .in, .required { display: block; font-size: 0.75rem; color: var(--muted); }
 .required { color: var(--delete); }
-h4 .required { display: inline; margin-left: 0.4rem; text-transform: none; letter-spacing: 0; }
+h4 .required { display: inline; margin-left: 0.4rem; }
 .label { font-size: 0.85rem; color: var(--muted); margin: 0.6rem 0 0.2rem; }
 .note { font-size: 0.85rem; color: var(--muted); margin: 0.2rem 0 0.6rem; }
 .nested { border-left: 2px solid var(--line); padding-left: 0.8rem; margin: 0.4rem 0; }

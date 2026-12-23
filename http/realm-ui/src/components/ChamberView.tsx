@@ -1,11 +1,13 @@
-import { useCallback, useMemo, useState } from 'react';
-import { Alert, Button, Label, Select, Spinner, TextInput } from 'flowbite-react';
-import { HiClock, HiExclamation, HiPause, HiPencil, HiPlay, HiPlus, HiTrash } from 'react-icons/hi';
+import { useCallback, useDeferredValue, useMemo, useState } from 'react';
+import { Alert, Button, Dropdown, DropdownItem, Select, Spinner, TextInput } from 'flowbite-react';
+import { HiDotsHorizontal } from 'react-icons/hi';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ConflictError, ForbiddenError, getCatalog, getChamber, getRevision, saveChamber } from '../api';
-import { Flag, Lifecycle, FlagType } from '../models/response';
+import { Flag, Lifecycle } from '../models/response';
 import { parentBounds } from '../utils/constraints';
 import { diffChambers } from '../utils/describe';
+import { AddFlag } from './AddFlag';
+import { Name, PathLink } from './ChamberName';
 import { ConfirmChange } from './ConfirmChange';
 import { FlagEditor } from './FlagEditor/FlagEditor';
 import {
@@ -18,10 +20,13 @@ import {
   type Proposal,
 } from '../utils/chamberSession';
 import { defaultValueFor, rulesOf } from '../utils/flags';
-import { aboutOf, ancestorsOf, get, provenance } from '../utils/provenance';
-import { messageOf } from '../utils/strings';
+import { ancestorsOf } from '../utils/path';
+import { aboutOf, get, provenance, type Provenance, type Served } from '../utils/provenance';
+import { messageOf, plural } from '../utils/strings';
+import { FlagLegend } from './FlagDrawing';
+import { GroupHeading } from './GroupHeading';
 import { HistoryDrawer } from './HistoryDrawer';
-import { FlagRow, FlagTable, Mono, PathLink } from './FlagTable';
+import { FlagRow, FlagTable } from './FlagTable';
 import { InheritedSection } from './InheritedSection';
 import { useSession } from '../session';
 import { canEditAt } from '../utils/access';
@@ -49,9 +54,9 @@ const seedsIn = (flags: Flag[]) => flags.flatMap((f) => rulesOf(f).map((r) => r.
 const NoAccess = ({ path }: { path: string }) => {
   const readable = useSession().user?.paths ?? [];
   return (
-    <div className="flex flex-col gap-2 rounded-xl border border-dashed border-gray-300 px-4 py-6 text-sm text-gray-600 dark:border-gray-600 dark:text-gray-400">
+    <div className="flex flex-col gap-2 text-slate">
       <p>
-        You don&rsquo;t have access to <Mono>{path}</Mono>.
+        You don&rsquo;t have access to <Name>{path}</Name>.
       </p>
       {readable.length > 0 && (
         <>
@@ -69,6 +74,20 @@ const NoAccess = ({ path }: { path: string }) => {
   );
 };
 
+/** What the chamber serves, counted; or, when that is unknown, what it defines. */
+const summaryOf = (own: Record<string, Flag>, prov: Provenance | null) => {
+  const defined = Object.keys(own).length;
+  if (!prov?.inherited) return `Defines ${plural(defined, 'flag')}.`;
+  const here = Object.keys(prov.own).length;
+  const inherited = Object.keys(prov.inherited).length;
+  const total = here + inherited;
+  if (total === 0) return 'Serves no flags yet.';
+  if (inherited === 0) return `Serves ${plural(total, 'flag')}, all defined here.`;
+  if (here === 0) return `Serves ${plural(total, 'flag')}, all inherited.`;
+  return `Serves ${plural(total, 'flag')}: ${here} defined here and ${inherited} inherited.`;
+};
+
+/** The flags of the chamber at path, its own and those it inherits, and every way to change its own. */
 export const ChamberView = ({ path }: { path: string }) => {
   const queryClient = useQueryClient();
   const me = useSession();
@@ -82,8 +101,10 @@ export const ChamberView = ({ path }: { path: string }) => {
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [restoreError, setRestoreError] = useState<string | undefined>();
-  const [newName, setNewName] = useState('');
-  const [newType, setNewType] = useState<FlagType>('boolean');
+  const [adding, setAdding] = useState(false);
+  const [search, setSearch] = useState('');
+  // the rows may lag behind what is typed, so that typing stays quick over many flags
+  const sought = useDeferredValue(search);
   const [lifecycleFilter, setLifecycleFilter] = useState<Lifecycle | 'unset' | ''>('');
   // lineage is only set once its shape is checked, so layers[0] exists. Memoized so that typing in the
   // form doesn't hand every flag row new provenance objects.
@@ -96,11 +117,11 @@ export const ChamberView = ({ path }: { path: string }) => {
 
   if (isLoading) return <Spinner aria-label="Loading chamber" size="lg" />;
   if (error instanceof ForbiddenError) return <NoAccess path={path} />;
-  if (error instanceof Error) return <p className="text-red-700 dark:text-red-400">{error.message}</p>;
+  if (error instanceof Error) return <p className="text-red">{error.message}</p>;
   if (!data?.own) {
     return (
-      <p className="rounded-xl border border-dashed border-gray-300 px-4 py-6 text-sm text-gray-600 dark:border-gray-600 dark:text-gray-400">
-        There is no chamber at this path yet.{canEdit && ' Use “New child chamber” to create one beneath it.'}
+      <p className="text-slate">
+        There is no chamber at this path yet.{canEdit && ' Use “New chamber” to create one beneath it.'}
       </p>
     );
   }
@@ -108,14 +129,23 @@ export const ChamberView = ({ path }: { path: string }) => {
   const own = data.own;
   const allNames = Object.keys(own.rules).sort();
   const here = lineage?.layers[0].path ?? path;
+  const hasParents = ancestorsOf(here).length > 0;
   // a flag without a lifecycle of its own has that of the definition it overrides, as its row shows
-  const lifecycleOf = (name: string) => aboutOf(own.rules[name], get(prov?.own, name), 'lifecycle')?.value;
-  const hasLifecycles = allNames.some((name) => lifecycleOf(name) !== undefined);
-  const ownNames = allNames.filter((name) => {
+  const lifecycleOf = (flag: Flag, served?: Served) => aboutOf(flag, served, 'lifecycle')?.value;
+  const hasLifecycles =
+    allNames.some((name) => lifecycleOf(own.rules[name], get(prov?.own, name)) !== undefined) ||
+    Object.values(prov?.inherited ?? {}).some((served) => lifecycleOf(served.flag, served) !== undefined);
+  const query = sought.trim().toLowerCase();
+  const filtering = query !== '' || (hasLifecycles && lifecycleFilter !== '');
+  const matches = (name: string, flag: Flag, served?: Served) => {
+    const text = [name, aboutOf(flag, served, 'description')?.value, aboutOf(flag, served, 'owner')?.value];
+    if (query && !text.some((t) => t?.toLowerCase().includes(query))) return false;
     if (!hasLifecycles || lifecycleFilter === '') return true;
-    const lifecycle = lifecycleOf(name);
-    return lifecycleFilter === 'unset' ? lifecycle === undefined : lifecycle === lifecycleFilter;
-  });
+    return (lifecycleOf(flag, served) ?? 'unset') === lifecycleFilter;
+  };
+  const ownNames = allNames.filter((name) => matches(name, own.rules[name], get(prov?.own, name)));
+  const noMatch =
+    ownNames.length === 0 && !Object.values(prov?.inherited ?? {}).some((s) => matches(s.name, s.flag, s));
   const inheritedFlags = Object.values(prov?.inherited ?? {}).map((s) => s.flag);
   const attributes = Array.from(
     new Set(
@@ -127,12 +157,6 @@ export const ChamberView = ({ path }: { path: string }) => {
     )
   ).sort();
   const seeds = Array.from(new Set(seedsIn([...Object.values(own.rules), ...inheritedFlags]).filter(Boolean))).sort();
-  const adding = checkAdd(own, prov, newName);
-  const typed = adding.name;
-  const typedInherited = adding.inherited;
-  const typedSealedBy = adding.sealedBy;
-  const cannotAdd = !adding.allowed;
-
   const propose = (title: string, apply: Proposal['apply']) => setProposal(proposeChange(data, title, apply));
 
   const confirm = async () => {
@@ -173,53 +197,94 @@ export const ChamberView = ({ path }: { path: string }) => {
   };
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-7">
+      <p className="text-slate">{summaryOf(own.rules, prov)}</p>
       {lineage?.error !== undefined && (
-        <Alert color="failure" icon={HiExclamation}>
+        <Alert color="failure">
           <span className="font-semibold">Clients can&rsquo;t load this chamber.</span> The server can&rsquo;t build the
           flags it serves: {lineage.error}. Running SDKs keep their last good copy. SDKs that start now, and evaluation
           requests for this path, fail until this is fixed.
         </Alert>
       )}
-      <section aria-labelledby="flags-heading" className="flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-3">
-          <h2 id="flags-heading" className="text-lg font-semibold">
-            Flags{' '}
-            <span className="font-normal text-gray-600 dark:text-gray-400">
-              {ownNames.length === allNames.length ? allNames.length : `${ownNames.length} of ${allNames.length}`}
-            </span>
-          </h2>
-          <div className="ml-auto flex items-center gap-2">
-            {hasLifecycles && (
-              <Select
-                sizing="sm"
-                aria-label="Show flags by lifecycle"
-                value={lifecycleFilter}
-                onChange={(e) => setLifecycleFilter(e.target.value as typeof lifecycleFilter)}
-              >
-                <option value="">All lifecycles</option>
-                <option value="temporary">Temporary</option>
-                <option value="permanent">Permanent</option>
-                <option value="unset">Lifecycle not set</option>
-              </Select>
-            )}
-            <Button
-              size="xs"
-              color="light"
-              onClick={() => {
-                setRestoreError(undefined);
-                setHistoryOpen(true);
-              }}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <TextInput
+            type="search"
+            sizing="sm"
+            className="w-full sm:w-68"
+            aria-label="Find a flag"
+            placeholder="Find a flag"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {hasLifecycles && (
+            <Select
+              sizing="sm"
+              aria-label="Show flags by lifecycle"
+              value={lifecycleFilter}
+              onChange={(e) => setLifecycleFilter(e.target.value as typeof lifecycleFilter)}
             >
-              <HiClock className="mr-1" /> History
+              <option value="">All lifecycles</option>
+              <option value="temporary">Temporary</option>
+              <option value="permanent">Permanent</option>
+              <option value="unset">Lifecycle not set</option>
+            </Select>
+          )}
+          <Button
+            size="sm"
+            color="light"
+            className="sm:ml-auto"
+            onClick={() => {
+              setRestoreError(undefined);
+              setHistoryOpen(true);
+            }}
+          >
+            History
+          </Button>
+          {canEdit && !adding && (
+            <Button size="sm" onClick={() => setAdding(true)}>
+              Add flag
             </Button>
-          </div>
+          )}
         </div>
+        {adding && (
+          <AddFlag
+            check={(typed) => checkAdd(own, prov, typed)}
+            onCancel={() => setAdding(false)}
+            onContinue={(name, type) => {
+              setAdding(false);
+              setEditing({ name, flag: { type, value: defaultValueFor(type) }, isNew: true });
+            }}
+          />
+        )}
+      </div>
 
-        <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
-          {allNames.length > 0 && ownNames.length === 0 ? (
-            <p className="px-4 py-6 text-sm text-gray-500 dark:text-gray-400">No flags here have that lifecycle.</p>
-          ) : ownNames.length > 0 ? (
+      {filtering && noMatch && (
+        <p className="text-slate">
+          No flags here match.{' '}
+          <button
+            type="button"
+            className="link text-ink"
+            onClick={() => {
+              setSearch('');
+              setLifecycleFilter('');
+            }}
+          >
+            Show every flag
+          </button>
+        </p>
+      )}
+
+      {!(filtering && ownNames.length === 0) && (
+        <section aria-labelledby="flags-heading">
+          <GroupHeading id="flags-heading" shown={ownNames.length} total={allNames.length}>
+            Defined here
+          </GroupHeading>
+          {allNames.length === 0 ? (
+            <p className="py-4 text-slate">
+              No flags in this chamber yet.{canEdit && ' Add one, or override one it inherits.'}
+            </p>
+          ) : (
             <FlagTable labelledBy="flags-heading">
               {ownNames.map((name) => {
                 const flag = own.rules[name];
@@ -233,7 +298,6 @@ export const ChamberView = ({ path }: { path: string }) => {
                     served={get(prov?.own, name)}
                     here={here}
                     catalog={catalog}
-                    muted={hiddenBy !== undefined}
                     hiddenBy={hiddenBy}
                     actions={
                       canEdit && (
@@ -245,40 +309,41 @@ export const ChamberView = ({ path }: { path: string }) => {
                               aria-label={`Edit ${name}`}
                               onClick={() => setEditing({ name, flag, isNew: false })}
                             >
-                              <HiPencil className="mr-1" /> Edit
+                              Edit
                             </Button>
                           )}
-                          {pausable && (
-                            <Button
-                              size="xs"
-                              color="light"
-                              aria-label={`${paused ? 'Resume' : 'Pause'} targeting for ${name}`}
-                              title={
-                                paused
-                                  ? 'Turn targeting back on: apply its rules again.'
-                                  : 'Turn targeting off: every context gets the default, and the rules are kept.'
-                              }
-                              onClick={() =>
-                                propose(
-                                  `${paused ? 'Resume' : 'Pause'} targeting for ${name}`,
-                                  changes.pause(name, !paused)
-                                )
-                              }
-                            >
-                              {paused ? <HiPlay className="mr-1" /> : <HiPause className="mr-1" />}
-                              {paused ? 'Resume' : 'Pause'}
-                            </Button>
-                          )}
-                          <Button
+                          <Dropdown
                             size="xs"
                             color="light"
-                            aria-label={`Delete ${name}`}
-                            title={`Delete ${name}`}
-                            className="text-gray-500 hover:text-red-700 dark:text-gray-400 dark:hover:text-red-400"
-                            onClick={() => propose(`Delete ${name}`, changes.remove(name))}
+                            arrowIcon={false}
+                            placement="bottom-end"
+                            aria-label={`More actions for ${name}`}
+                            label={<HiDotsHorizontal aria-hidden="true" />}
                           >
-                            <HiTrash />
-                          </Button>
+                            {pausable && (
+                              <DropdownItem
+                                title={
+                                  paused
+                                    ? 'Turn targeting back on: apply its rules again.'
+                                    : 'Turn targeting off: every context gets the default, and the rules are kept.'
+                                }
+                                onClick={() =>
+                                  propose(
+                                    `${paused ? 'Resume' : 'Pause'} targeting for ${name}`,
+                                    changes.pause(name, !paused)
+                                  )
+                                }
+                              >
+                                {paused ? 'Resume' : 'Pause'} targeting
+                              </DropdownItem>
+                            )}
+                            <DropdownItem
+                              className="text-red"
+                              onClick={() => propose(`Delete ${name}`, changes.remove(name))}
+                            >
+                              Delete
+                            </DropdownItem>
+                          </Dropdown>
                         </>
                       )
                     }
@@ -286,81 +351,32 @@ export const ChamberView = ({ path }: { path: string }) => {
                 );
               })}
             </FlagTable>
-          ) : (
-            <p className="px-4 py-6 text-sm text-gray-500 dark:text-gray-400">
-              No flags in this chamber yet.{canEdit && ' Add one below, or open an inherited flag to override it.'}
-            </p>
           )}
+        </section>
+      )}
 
-          {canEdit && (
-            <form
-              className="grid grid-cols-1 items-end gap-3 border-t border-gray-200 bg-gray-50 p-4 sm:grid-cols-[2fr_1fr_auto] dark:border-gray-700 dark:bg-gray-800/60"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const name = newName.trim();
-                if (cannotAdd) return;
-                setEditing({ name, flag: { type: newType, value: defaultValueFor(newType) }, isNew: true });
-                setNewName('');
-              }}
-            >
-              <div>
-                <Label htmlFor="new-flag">New flag</Label>
-                <TextInput
-                  id="new-flag"
-                  sizing="sm"
-                  className="[&_input]:font-mono"
-                  placeholder="checkout.newFlow"
-                  value={newName}
-                  color={adding.exists || typedSealedBy !== undefined ? 'failure' : undefined}
-                  aria-describedby={typedInherited || typedSealedBy !== undefined ? 'new-flag-hint' : undefined}
-                  onChange={(e) => setNewName(e.target.value)}
-                />
-                {typedSealedBy !== undefined ? (
-                  <p id="new-flag-hint" className="mt-1 text-xs text-red-700 dark:text-red-400">
-                    <span className="font-mono">{typed}</span> is sealed by{' '}
-                    <span className="font-mono">{typedSealedBy}</span>, so chambers below it can&rsquo;t define it.
-                  </p>
-                ) : (
-                  typedInherited && (
-                    <p id="new-flag-hint" className="mt-1 text-xs text-gray-600 dark:text-gray-400">
-                      <span className="font-mono">{typed}</span> is inherited from{' '}
-                      <span className="font-mono">{typedInherited.source}</span> ({typedInherited.flag.type}). Adding it
-                      here overrides that definition.
-                    </p>
-                  )
-                )}
-              </div>
-              <div>
-                <Label htmlFor="new-flag-type">Type</Label>
-                <Select
-                  id="new-flag-type"
-                  sizing="sm"
-                  value={newType}
-                  onChange={(e) => setNewType(e.target.value as FlagType)}
-                >
-                  <option value="boolean">boolean</option>
-                  <option value="string">string</option>
-                  <option value="number">number</option>
-                  <option value="custom">custom (JSON)</option>
-                </Select>
-              </div>
-              <Button type="submit" size="sm" disabled={cannotAdd}>
-                <HiPlus className="mr-1" /> Add flag
-              </Button>
-            </form>
-          )}
-        </div>
-      </section>
-
-      {ancestorsOf(here).length > 0 && (
+      {hasParents && (
         <InheritedSection
           here={here}
           prov={prov}
           loadError={data.lineageError}
           onRetry={refetch}
           catalog={catalog}
+          matches={filtering ? (name, served) => matches(name, served.flag, served) : undefined}
           onOverride={canEdit ? override : undefined}
         />
+      )}
+
+      {!noMatch && (
+        <footer className="flex flex-col gap-2 pt-2">
+          <FlagLegend />
+          {prov?.inheritable && hasParents && (
+            <p className="max-w-[75ch] text-sm text-slate">
+              A chamber serves the flags its parents define too. The nearest definition wins, unless a parent farther up
+              seals the flag.
+            </p>
+          )}
+        </footer>
       )}
 
       {editing && !proposal && (

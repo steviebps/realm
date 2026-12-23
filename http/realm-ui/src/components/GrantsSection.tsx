@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Alert, Button, Label, Select, Spinner, TextInput } from 'flowbite-react';
-import { HiTrash } from 'react-icons/hi';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { GroupHeading } from './GroupHeading';
 import { accessKeys, invalidateAccess } from '../accessQueries';
 import { addGrant, listGrants, removeGrant } from '../api';
 import type { ListedGrant, NewGrant } from '../models/response';
@@ -15,10 +15,8 @@ export const GrantsSection = () => {
 
   return (
     <section aria-labelledby="grants-heading" className="flex flex-col gap-3">
-      <h2 id="grants-heading" className="text-xl font-medium">
-        Grants
-      </h2>
-      <p className="max-w-3xl text-sm text-gray-600 dark:text-gray-400">
+      <GroupHeading id="grants-heading">Grants</GroupHeading>
+      <p className="max-w-3xl text-sm text-slate">
         Who may sign in, and with what role: a user gets, on each chamber, the highest role any grant gives them. The
         config&apos;s grants change only with the config. Administrators add and remove the others here, as editors or
         viewers: the admin role comes only from the config. A change reaches users at their next request, and a group
@@ -30,39 +28,38 @@ export const GrantsSection = () => {
       )}
       {remove.error instanceof Error && <Alert color="failure">{remove.error.message}</Alert>}
       {grants.isLoading && <Spinner aria-label="Loading the grants" />}
-      {grants.data?.length === 0 && <p className="text-gray-500 dark:text-gray-400">No grants yet.</p>}
+      {grants.data?.length === 0 && <p className="text-slate">No grants yet.</p>}
       {!!grants.data?.length && (
-        <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
+        <div className="overflow-x-auto rounded border border-line">
           <table aria-label="Grants" className="w-full text-left text-sm">
-            <thead className="bg-gray-50 text-xs text-gray-600 uppercase dark:bg-gray-800 dark:text-gray-400">
+            <thead className="bg-fog text-slate">
               <tr>
-                <th className="px-3 py-2">Role</th>
-                <th className="px-3 py-2">Who, and where</th>
-                <th className="px-3 py-2">From</th>
-                <th className="px-3 py-2">
+                <th className="px-3 py-2 font-semibold">Role</th>
+                <th className="px-3 py-2 font-semibold">Who, and where</th>
+                <th className="px-3 py-2 font-semibold">From</th>
+                <th className="px-3 py-2 font-semibold">
                   <span className="sr-only">Actions</span>
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+            <tbody className="divide-y divide-line">
               {grants.data.map((grant, i) => (
                 <tr key={grant.id ?? `config-${i}`}>
                   <td className="px-3 py-2 align-top">{grant.role}</td>
                   <td className="px-3 py-2 align-top break-words">{describeGrant(grant)}</td>
-                  <td className="px-3 py-2 align-top text-gray-600 dark:text-gray-400">{sourceOf(grant)}</td>
+                  <td className="px-3 py-2 align-top text-slate">{sourceOf(grant)}</td>
                   <td className="px-3 py-2 text-right align-top">
                     {grant.source === 'stored' && grant.id && (
                       <Button
                         size="xs"
-                        color="red"
-                        outline
+                        color="failure"
                         disabled={remove.isPending}
                         onClick={() => {
                           const described = `the ${grant.role} grant to ${describeGrant(grant)}`;
                           if (window.confirm(`Remove ${described}?`)) remove.mutate(grant.id!);
                         }}
                       >
-                        <HiTrash className="mr-1" /> Remove
+                        Remove
                       </Button>
                     )}
                   </td>
@@ -122,7 +119,7 @@ const AddGrantForm = () => {
   return (
     <form
       aria-label="Add a grant"
-      className="flex max-w-3xl flex-col gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700"
+      className="flex max-w-3xl flex-col gap-3 rounded border border-line p-3"
       onSubmit={(e) => {
         e.preventDefault();
         add.mutate(grant);
@@ -148,7 +145,7 @@ const AddGrantForm = () => {
           </div>
         ))}
       </div>
-      <p className="text-xs text-gray-500 dark:text-gray-400">
+      <p className="text-sm text-slate">
         Separate several values with commas. A group is <code>&lt;provider&gt;:&lt;group&gt;</code>, a GitHub team{' '}
         <code>&lt;provider&gt;:&lt;org&gt;/&lt;team&gt;</code>.
       </p>

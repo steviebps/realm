@@ -2,8 +2,8 @@
 // The Node types are for the tests only; the app itself runs in the browser.
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import type { Chamber } from '../models/response.ts';
-import { diffChambers } from './describe.ts';
+import type { Chamber, FlagValue } from '../models/response.ts';
+import { diffChambers, sayValue } from './describe.ts';
 
 const chamber = (rules: Chamber['rules']): Chamber => ({ rules });
 
@@ -98,4 +98,12 @@ test('diffChambers lists the flags written as null that saving removes, and what
     { kind: 'remove', text: 'Written as null' },
     { kind: 'info', text: "Saving removes it, so this chamber serves a parent chamber's definition, if one has it" },
   ]);
+});
+
+test('a value reads as what it is', () => {
+  assert.deepEqual(
+    [true, 12, 'hybrid', 'two words', '', 'true', '12', ' x', { a: 1 }].map((v) => sayValue(v as FlagValue)),
+    ['true', '12', 'hybrid', 'two words', 'empty text', '"true"', '"12"', '" x"', '{"a":1}']
+  );
+  assert.equal(sayValue('x'.repeat(200)), `${'x'.repeat(120)}…`);
 });

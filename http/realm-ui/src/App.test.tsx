@@ -5,7 +5,7 @@ import { FakeRealm, failure, signedIn } from './test/server.ts';
 import { renderApp } from './test/render.tsx';
 
 // The app shell against a fake realm: who is signed in, the chamber path,
-// child chambers, and creating one.
+// the chambers around it, and creating one.
 
 const flag = { type: 'boolean', value: false } as const;
 
@@ -47,8 +47,8 @@ test('the app shows the signed-in user and their role in this chamber', async ()
   // only admins manage keys
   assert.ok(!screen.queryByRole('button', { name: /API keys/ }));
 
-  const nav = within(await screen.findByRole('navigation', { name: 'Child chambers' }));
-  await user.click(nav.getByRole('link', { name: 'prod' }));
+  const nav = within(await screen.findByRole('navigation', { name: 'Chambers' }));
+  await user.click(await nav.findByRole('link', { name: 'prod' }));
   await waitFor(() => assert.equal(screen.getByTitle(/^Your role in this chamber/).textContent, 'editor'));
 });
 
@@ -99,13 +99,13 @@ test('the path heading links each parent chamber', async () => {
   assert.ok(await screen.findByText('No flags in this chamber yet.', { exact: false }));
 });
 
-test('the side navigation opens a child chamber whose name must be encoded', async () => {
+test('the chamber tree opens a chamber whose name must be encoded', async () => {
   const server = new FakeRealm().seed({ '/': { rules: {} }, '/a b?c/': { rules: { beta: flag } } }).install();
   const { user } = renderApp('/');
-  const nav = within(await screen.findByRole('navigation', { name: 'Child chambers' }));
-  await user.click(nav.getByRole('link', { name: 'a b?c' }));
+  const nav = within(await screen.findByRole('navigation', { name: 'Chambers' }));
+  await user.click(await nav.findByRole('link', { name: 'a b?c' }));
   assert.ok(await screen.findByText('beta'));
-  assert.equal(window.location.pathname, '/ui/a%20b%3Fc/');
+  assert.equal(window.location.pathname, '/ui/a%20b%3Fc');
   assert.equal(server.sent('GET', '/v1/chambers/a b?c/').length > 0, true);
   assert.equal(within(screen.getByRole('navigation', { name: 'Chamber path' })).getByText('a b?c').tagName, 'SPAN');
 });
@@ -114,7 +114,8 @@ test('creating a child chamber saves it and opens it', async () => {
   const server = new FakeRealm().seed({ '/': { rules: {} }, '/prod/': { rules: {} } }).install();
   const { user } = renderApp('/prod/');
   await user.type(await screen.findByLabelText('Editing as'), 'sam');
-  await user.type(screen.getByLabelText('New child chamber'), 'eu');
+  await user.click(screen.getByRole('button', { name: 'New chamber' }));
+  await user.type(screen.getByLabelText('New chamber in /prod/'), 'eu');
   await user.click(screen.getByRole('button', { name: 'Create' }));
 
   await waitFor(() => assert.equal(window.location.pathname, '/ui/prod/eu'));
@@ -126,10 +127,34 @@ test('creating a child chamber saves it and opens it', async () => {
   assert.ok(await screen.findByText('No flags in this chamber yet.', { exact: false }));
 });
 
+test('cancelling a new chamber creates none', async () => {
+  const server = new FakeRealm().seed({ '/': { rules: {} } }).install();
+  const { user } = renderApp('/');
+  await user.click(await screen.findByRole('button', { name: 'New chamber' }));
+  await user.type(screen.getByLabelText('New chamber in /'), 'prod');
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  await user.click(screen.getByRole('button', { name: 'New chamber' }));
+  assert.equal(screen.getByLabelText<HTMLInputElement>('New chamber in /').value, '');
+  assert.equal(server.sent('POST', '/v1/chambers/prod/').length, 0);
+});
+
+test('on a small screen, a button opens the chambers, and opening one closes them', async () => {
+  new FakeRealm().seed({ '/': { rules: {} }, '/prod/': { rules: {} } }).install();
+  const { user } = renderApp('/');
+  const toggle = await screen.findByRole('button', { name: 'Chambers' });
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  await user.click(toggle);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  await user.click(await screen.findByRole('link', { name: 'prod' }));
+  await waitFor(() => assert.equal(window.location.pathname, '/ui/prod'));
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+});
+
 test('creating a chamber that exists says so', async () => {
   new FakeRealm().seed({ '/': { rules: {} }, '/prod/': { rules: {} } }).install();
   const { user } = renderApp('/');
-  await user.type(await screen.findByLabelText('New child chamber'), 'prod');
+  await user.click(await screen.findByRole('button', { name: 'New chamber' }));
+  await user.type(screen.getByLabelText('New chamber in /'), 'prod');
   await user.click(screen.getByRole('button', { name: 'Create' }));
   assert.ok(await screen.findByText('This chamber was changed by someone else since you opened it.'));
   assert.equal(window.location.pathname, '/ui/');
@@ -139,7 +164,8 @@ test('an editor of a path beneath may create chambers only there', async () => {
   const server = new FakeRealm().seed({ '/': { rules: {} }, '/prod/': { rules: {} } }).install();
   server.me = signedIn({ role: 'viewer', paths: [{ path: '/prod/eu/', role: 'editor' }] });
   const { user } = renderApp('/prod/');
-  const input = await screen.findByLabelText('New child chamber');
+  await user.click(await screen.findByRole('button', { name: 'New chamber' }));
+  const input = screen.getByLabelText('New chamber in /prod/');
   assert.equal(input.getAttribute('placeholder'), 'eu');
   assert.match(
     screen.getByText(/You can create chambers only at or beneath/).textContent ?? '',
@@ -158,7 +184,7 @@ test('a viewer is offered no chamber to create', async () => {
   server.me = signedIn({ role: 'viewer' });
   renderApp('/');
   await screen.findByText('beta');
-  assert.ok(!screen.queryByLabelText('New child chamber'));
+  assert.ok(!screen.queryByRole('button', { name: 'New chamber' }));
 });
 
 test('the app says when it cannot list the child chambers', async () => {

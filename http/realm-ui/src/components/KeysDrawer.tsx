@@ -12,7 +12,6 @@ import {
   Spinner,
   TextInput,
 } from 'flowbite-react';
-import { HiKey, HiTrash } from 'react-icons/hi';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { accessKeys, invalidateAccess } from '../accessQueries';
 import { createKey, listKeys, revokeKey } from '../api';
@@ -70,9 +69,9 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
       aria-label="API keys"
       inert={!open}
     >
-      <DrawerHeader title="API keys" titleIcon={HiKey} />
+      <DrawerHeader title="API keys" />
       <DrawerItems className="flex flex-col gap-5">
-        <p className="text-sm text-gray-500 dark:text-gray-400">
+        <p className="text-sm text-slate">
           Browsers use an <strong>evaluate</strong> key, which only reveals the values a user receives, so it is safe to
           ship in front-end code. Backend services read flags with a <strong>read</strong> key; automation that changes
           flags needs a <strong>write</strong> key. A key only works for chambers at or beneath its path, and what they
@@ -94,7 +93,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
         )}
 
         <form
-          className="flex flex-col gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700"
+          className="flex flex-col gap-3 rounded border border-line p-3"
           onSubmit={(e) => {
             e.preventDefault();
             create.mutate({
@@ -148,7 +147,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
               />
               <div>
                 <Label htmlFor="key-delegate">May name the user it acts for</Label>
-                <p id="key-delegate-help" className="text-xs text-gray-500 dark:text-gray-400">
+                <p id="key-delegate-help" className="text-sm text-slate">
                   For a backend that changes flags for its own users: its writes may send{' '}
                   <code>X-Realm-On-Behalf-Of</code>, and history shows that user beside the key. realm records the name
                   as the key&apos;s claim and doesn&apos;t verify it.
@@ -163,28 +162,24 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
         </form>
 
         {isLoading && <Spinner aria-label="Loading keys" />}
-        {error instanceof Error && <p className="text-red-600">{error.message}</p>}
+        {error instanceof Error && <p className="text-red">{error.message}</p>}
         {revoke.error instanceof Error && <Alert color="failure">{revoke.error.message}</Alert>}
-        {keys?.length === 0 && <p className="text-gray-500">No API keys yet.</p>}
+        {keys?.length === 0 && <p className="text-slate">No API keys yet.</p>}
         <ul className="flex flex-col gap-2">
           {keys?.map((key) => (
-            <li
-              key={key.id}
-              className="flex items-center justify-between gap-2 rounded-lg border border-gray-200 p-2 dark:border-gray-700"
-            >
+            <li key={key.id} className="flex items-start justify-between gap-2 rounded border border-line p-3">
               <div className="min-w-0 text-sm">
-                <div className="flex items-center gap-2 font-medium">
-                  <span className="truncate">{key.name}</span>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
+                  <span className="[overflow-wrap:anywhere]">{key.name}</span>
                   <KeyBadges apiKey={key} />
                 </div>
-                <div className="text-gray-500">
-                  {key.id} · created {new Date(key.createdAt).toLocaleDateString()} by {key.createdBy}
+                <div className="text-slate">
+                  {key.id}, created {new Date(key.createdAt).toLocaleDateString()} by {key.createdBy}
                 </div>
               </div>
               <Button
                 size="xs"
-                color="red"
-                outline
+                color="failure"
                 disabled={revoke.isPending}
                 onClick={() => {
                   if (window.confirm(`Revoke “${key.name}”? Anything using it will lose access.`)) {
@@ -192,7 +187,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
                   }
                 }}
               >
-                <HiTrash className="mr-1" /> Revoke
+                Revoke
               </Button>
             </li>
           ))}

@@ -2,7 +2,7 @@ import type { Catalog, Chamber, Clause, Flag, FlagValue, Operator, Schedule, Tar
 import { jsonEqual, summarizeConstraints } from './constraints.ts';
 import { rulesOf, targetingPaused } from './flags.ts';
 import { get, type NullFlag } from './provenance.ts';
-import { formatTime } from './schedule.ts';
+import { formatTime, scheduleEnded } from './schedule.ts';
 
 export const OPERATOR_LABELS: Record<Operator, string> = {
   in: 'is one of',
@@ -15,18 +15,19 @@ export const OPERATOR_LABELS: Record<Operator, string> = {
 /** Returns the catalog label for a value, falling back to the raw value. */
 export const labelFor = (catalog: Catalog, attribute: string, value: string) => catalog[attribute]?.[value] ?? value;
 
-export const formatValue = (value: FlagValue): string => JSON.stringify(value);
+const formatValue = (value: FlagValue): string => JSON.stringify(value);
 
-export const describeClause = (clause: Clause, catalog: Catalog) => {
+/** A clause in full; an operator this version does not know is named as written. */
+const describeClause = (clause: Clause, catalog: Catalog) => {
   const values = clause.values.map((v) => labelFor(catalog, clause.attribute, v));
-  return `${clause.attribute} ${OPERATOR_LABELS[clause.op]} ${values.join(', ')}`;
+  return `${clause.attribute} ${OPERATOR_LABELS[clause.op] ?? clause.op} ${values.join(', ')}`;
 };
 
 export const describeSchedule = ({ start, end }: Schedule) =>
   [start && `from ${formatTime(start)}`, end && `until ${formatTime(end)}`].filter(Boolean).join(' ');
 
 /** A one-line, plain-language summary of a targeting rule. */
-export const describeRule = (rule: TargetingRule, catalog: Catalog) => {
+const describeRule = (rule: TargetingRule, catalog: Catalog) => {
   const when = rule.clauses?.length ? rule.clauses.map((c) => describeClause(c, catalog)).join(' AND ') : 'everyone';
   let serve = `serve ${formatValue(rule.value)}`;
   if (rule.rollout) {
@@ -37,6 +38,65 @@ export const describeRule = (rule: TargetingRule, catalog: Catalog) => {
     serve += `, ${describeSchedule(rule.schedule)}`;
   }
   return `If ${when} → ${serve}`;
+};
+
+/** Values longer than this are cut short by sayValue; describeRule and the rest show them whole. */
+const MAX_VALUE = 120;
+
+/** Conditions naming more values than this say how many more there are, in sayWho. */
+const MAX_NAMED = 5;
+
+const either = new Intl.ListFormat('en', { type: 'disjunction' });
+
+/** Operators as a sentence says them, where OPERATOR_LABELS names them in full. */
+const VERBS: Record<Operator, string> = {
+  in: 'is',
+  notIn: 'is not',
+  startsWith: 'starts with',
+  semverGte: 'is at least',
+  semverLte: 'is at most',
+};
+
+/**
+ * A value as a sentence says it: text without quotes, unless it would then read as nothing, as another type's value, or
+ * as text without the spaces around it.
+ */
+export const sayValue = (value: FlagValue): string => {
+  let text = JSON.stringify(value);
+  if (value === '') return 'empty text';
+  if (typeof value === 'string' && value.trim() === value && !isJSON(value)) text = value;
+  return text.length > MAX_VALUE ? `${text.slice(0, MAX_VALUE)}…` : text;
+};
+
+const isJSON = (text: string) => {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const sayClause = ({ attribute, op, values }: Clause, catalog: Catalog) => {
+  const labels = values.map((v) => labelFor(catalog, attribute, v));
+  const named =
+    labels.length > MAX_NAMED ? [...labels.slice(0, MAX_NAMED - 1), `${labels.length - MAX_NAMED + 1} more`] : labels;
+  // an operator this version does not know is named as written
+  return `${attribute || '…'} ${VERBS[op] ?? op} ${either.format(named) || '…'}`;
+};
+
+/**
+ * Who rule reaches at now, and when, short enough to read at a glance: "for 25% of tenantIds where version is at least
+ * 4.2.0". describeRule says the whole rule exactly.
+ */
+export const sayWho = (rule: TargetingRule, catalog: Catalog, now: number) => {
+  const clauses = rule.clauses ?? [];
+  const parts: string[] = [];
+  if (rule.rollout) parts.push(`for ${rule.rollout.percentage}% of ${rule.rollout.bucketBy || 'key'}s`);
+  if (clauses.length) parts.push(`where ${clauses.map((c) => sayClause(c, catalog)).join(' and ')}`);
+  const who = parts.join(' ') || 'for everyone';
+  if (!rule.schedule) return who;
+  return `${who}, ${describeSchedule(rule.schedule)}${scheduleEnded(rule.schedule, now) ? ' (ended)' : ''}`;
 };
 
 export type FlagChange = {

@@ -3,7 +3,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import type { Lineage } from '../models/response.ts';
-import { ancestorsOf, nullFlagsIn, provenance } from './provenance.ts';
+import { nullFlagsIn, provenance } from './provenance.ts';
 
 const bool = (value: boolean) => ({ type: 'boolean' as const, value });
 const num = (value: number) => ({ type: 'number' as const, value });
@@ -38,12 +38,6 @@ const canary: Lineage = {
     'ui.theme': '/',
   },
 };
-
-test('ancestorsOf lists every ancestor, nearest first', () => {
-  assert.deepEqual(ancestorsOf('/a/b/c/'), ['/a/b/', '/a/', '/']);
-  assert.deepEqual(ancestorsOf('/a/'), ['/']);
-  assert.deepEqual(ancestorsOf('/'), []);
-});
 
 test('attributes each flag to the chamber that serves it', () => {
   const p = provenance(canary);

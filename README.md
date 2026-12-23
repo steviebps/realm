@@ -9,11 +9,11 @@
 <br>
 
 [![CI](https://github.com/steviebps/realm/actions/workflows/ci.yml/badge.svg)](https://github.com/steviebps/realm/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/steviebps/realm?color=1c6876)](https://github.com/steviebps/realm/releases)
+[![Release](https://img.shields.io/github/v/release/steviebps/realm?color=1b55c4)](https://github.com/steviebps/realm/releases)
 [![Go Reference](https://pkg.go.dev/badge/github.com/steviebps/realm/pkg.svg)](https://pkg.go.dev/github.com/steviebps/realm/pkg)
-[![npm](https://img.shields.io/npm/v/@steviebps/realm-sdk?color=1c6876&label=npm)](https://www.npmjs.com/package/@steviebps/realm-sdk)
-[![Go version](https://img.shields.io/github/go-mod/go-version/steviebps/realm?color=1c6876)](go.mod)
-[![License](https://img.shields.io/github/license/steviebps/realm?color=1c6876)](LICENSE.txt)
+[![npm](https://img.shields.io/npm/v/@steviebps/realm-sdk?color=1b55c4&label=npm)](https://www.npmjs.com/package/@steviebps/realm-sdk)
+[![Go version](https://img.shields.io/github/go-mod/go-version/steviebps/realm?color=1b55c4)](go.mod)
+[![License](https://img.shields.io/github/license/steviebps/realm?color=1b55c4)](LICENSE.txt)
 
 **[Quick start](#quick-start)** · **[How it works](#how-it-works)** · **[Go SDK](#use-the-go-sdk)** · **[TypeScript SDK](#use-the-typescript-sdk)** · **[Architecture](docs/ARCHITECTURE.md)**
 
@@ -32,7 +32,7 @@ waits on the network.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ui-chamber-dark.webp">
-  <img alt="The realm web UI showing the /prod chamber: seven flags with their types, lifecycles, sealed badges, and defaults, and one flag expanded to show its two targeting rules" src="docs/assets/ui-chamber-light.webp">
+  <img alt="The realm web UI showing the /prod chamber, with the tree of chambers beside it. Each flag is drawn as a flag with a stripe for each of its rules, as wide as its rollout, next to a sentence that says who gets which value" src="docs/assets/ui-chamber-light.webp">
 </picture>
 
 ## Features
@@ -585,7 +585,7 @@ You can change flags in three ways:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ui-editor-dark.webp">
-  <img alt="The flag editor in the realm web UI: a targeting rule that serves true to 20% of the locations that run version 2.0.0 or later, with a rollout slider, the bucketing attribute, and an optional time window" src="docs/assets/ui-editor-light.webp">
+  <img alt="The flag editor in the realm web UI, open beside the list: the flag drawn as it is edited, and under it a rule that serves true to 25% of the tenants on version 4.2.0 or later in production" src="docs/assets/ui-editor-light.webp">
 </picture>
 
 ### CLI
