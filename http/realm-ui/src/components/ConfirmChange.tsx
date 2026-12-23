@@ -1,5 +1,6 @@
 import { Alert, Badge, Button, Modal, ModalBody, ModalFooter, ModalHeader, Spinner } from 'flowbite-react';
 import { FlagChange } from '../utils/describe';
+import { Name } from './ChamberName';
 
 type Props = {
   title: string;
@@ -13,8 +14,6 @@ type Props = {
   onCancel: () => void;
   onConfirm: () => void;
 };
-
-const kindColor = { added: 'success', removed: 'failure', changed: 'warning' } as const;
 
 /** Shows exactly what a save will change and asks for confirmation. */
 export const ConfirmChange = ({ title, changes, saving, error, rebased, overwrites, onCancel, onConfirm }: Props) => (
@@ -34,7 +33,7 @@ export const ConfirmChange = ({ title, changes, saving, error, rebased, overwrit
                 {overwrites.map((name, i) => (
                   <span key={name}>
                     {i > 0 && ', '}
-                    <span className="font-mono">{name}</span>
+                    <Name>{name}</Name>
                   </span>
                 ))}
                 .
@@ -43,23 +42,23 @@ export const ConfirmChange = ({ title, changes, saving, error, rebased, overwrit
           </Alert>
         )}
         {error && <Alert color="failure">{error}</Alert>}
-        {changes.length === 0 && <p className="text-gray-500">No changes.</p>}
+        {changes.length === 0 && <p className="text-slate">No changes.</p>}
         {changes.map((change) => (
           <section key={change.flag}>
             <h4 className="mb-1 flex items-center gap-2 font-semibold">
-              <span className="font-mono text-sm">{change.flag}</span>{' '}
-              <Badge color={kindColor[change.kind]}>{change.kind}</Badge>
+              <span className="[overflow-wrap:anywhere]">{change.flag}</span>{' '}
+              <Badge color={change.kind === 'removed' ? 'failure' : 'gray'}>{change.kind}</Badge>
             </h4>
-            <ul className="overflow-hidden rounded-lg border border-gray-200 font-mono text-[0.8125rem] dark:border-gray-700">
+            <ul className="overflow-hidden rounded border border-line text-sm [overflow-wrap:anywhere]">
               {change.lines.map((line, i) => (
                 <li
                   key={i}
                   className={
                     line.kind === 'add'
-                      ? 'bg-green-50 px-3 py-1 text-green-900 dark:bg-green-900/30 dark:text-green-200'
+                      ? 'bg-blue/10 px-3 py-1'
                       : line.kind === 'remove'
-                        ? 'bg-red-50 px-3 py-1 text-red-900 line-through decoration-red-400/60 dark:bg-red-900/30 dark:text-red-200'
-                        : 'px-3 py-1 text-gray-600 dark:text-gray-300'
+                        ? 'bg-red/8 px-3 py-1 text-red line-through decoration-red/50'
+                        : 'px-3 py-1 text-slate'
                   }
                 >
                   {line.kind === 'add' ? '+ ' : line.kind === 'remove' ? '− ' : '  '}
@@ -71,7 +70,7 @@ export const ConfirmChange = ({ title, changes, saving, error, rebased, overwrit
         ))}
       </div>
     </ModalBody>
-    <ModalFooter className="justify-end">
+    <ModalFooter>
       <Button color="light" onClick={onCancel} disabled={saving}>
         Cancel
       </Button>

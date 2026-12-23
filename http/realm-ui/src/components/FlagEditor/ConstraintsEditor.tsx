@@ -153,8 +153,8 @@ export const ConstraintsEditor = ({ type, constraints, onChange, onValidityChang
         </div>
       )}
       {Object.keys(others).length > 0 && (
-        <p className="text-sm text-gray-600 dark:text-gray-400">
-          Also: <code className="font-mono text-xs">{JSON.stringify(others)}</code>
+        <p className="text-sm text-slate">
+          Also: <code className="font-mono text-sm">{JSON.stringify(others)}</code>
         </p>
       )}
     </div>

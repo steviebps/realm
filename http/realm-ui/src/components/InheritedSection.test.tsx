@@ -16,6 +16,7 @@ type Options = {
   onOverride?: (name: string, flag: Flag) => void;
   loadError?: Error | null;
   onRetry?: () => Promise<unknown>;
+  matches?: (name: string) => boolean;
 };
 
 const renderSection = (lineage: Lineage | null, here: string, options: Options = {}) =>
@@ -26,19 +27,22 @@ const renderSection = (lineage: Lineage | null, here: string, options: Options =
       loadError={options.loadError ?? null}
       onRetry={options.onRetry ?? (() => Promise.resolve())}
       catalog={{}}
+      matches={options.matches}
       onOverride={options.onOverride}
     />
   );
 
-/** The parent chambers listed, nearest first, each as the text of its card or line. */
-const parents = () =>
-  within(screen.getByRole('list', { name: 'Parent chambers, nearest first' }))
-    .getAllByRole('listitem')
-    .filter((li) => li.parentElement?.getAttribute('aria-label') === 'Parent chambers, nearest first');
+/** The heading of each group of flags or parents, top to bottom. */
+const headings = () => screen.queryAllByRole('heading', { level: 2 }).map((h) => h.textContent);
 
-/** The card of the parent at path. */
-const cardOf = (path: string) =>
-  within(screen.getByRole('table', { name: `Flags inherited from ${path}` }).closest('li')!);
+/** The group of the flags the parent at path serves. */
+const groupOf = (path: string) => within(screen.getByRole('region', { name: `From ${path}` }));
+
+/** The parents that serve nothing here, nearest first, each with why. */
+const others = (name = 'Parents that serve nothing here') =>
+  within(screen.getByRole('region', { name }))
+    .getAllByRole('listitem')
+    .map((li) => li.textContent);
 
 /** Opens the details of the inherited flag name. */
 const openDetails = async (user: ReturnType<typeof renderSection>['user'], name: string) => {
@@ -57,28 +61,20 @@ const lineage: Lineage = {
   sources: { beta: '/prod/eu/', gamma: '/prod/', delta: '/' },
 };
 
-test('each parent that serves flags here gets a card of them, nearest first, read only', () => {
+test('each parent that serves flags here heads a group of them, nearest first', () => {
   renderSection(lineage, '/prod/eu/');
-  const heading = screen.getByRole('heading', { level: 2 });
-  assert.equal(heading.textContent, 'Inherited 2Read only');
-  assert.match(screen.getByText(/^Served here because/).textContent ?? '', /the first that defines a flag wins/);
-
-  assert.deepEqual(
-    parents().map((li) => within(li).getByRole('heading', { level: 3 }).textContent),
-    ['From /prod/ · , parent', 'From / · , 2 levels up']
-  );
-  const prod = cardOf('/prod/');
-  assert.ok(prod.getByText('1 served here'));
+  assert.deepEqual(headings(), ['From /prod/ 1', 'From / 1']);
+  const prod = groupOf('/prod/');
   assert.ok(prod.getByText('gamma'));
   assert.equal(prod.getByRole('link', { name: '/prod/' }).getAttribute('href'), '/prod');
   assert.match(prod.getByText(/^Also defines, overridden nearer:/).textContent ?? '', /beta \(by this chamber\)$/);
 
-  const root = cardOf('/');
+  const root = groupOf('/');
   assert.ok(root.getByText('delta'));
   assert.match(root.getByText(/^Also defines, overridden nearer:/).textContent ?? '', /gamma \(by \/prod\/\)$/);
 });
 
-test('a parent with nothing to serve here says why, on one line', () => {
+test('a parent with nothing to serve here says why, in the order they are checked', () => {
   renderSection(
     {
       inheritable: true,
@@ -93,17 +89,12 @@ test('a parent with nothing to serve here says why, on one line', () => {
     },
     '/a/b/c/d/'
   );
-  assert.deepEqual(
-    parents()
-      .slice(0, 3)
-      .map((li) => li.textContent),
-    [
-      '/a/b/c/ · , parent — , No chamber at this path, so nothing is inherited from it.',
-      '/a/b/ · , 2 levels up — , Has no flags, so nothing is inherited from it.',
-      '/a/ · , 3 levels up — , Nothing is inherited from it. Every flag it defines is overridden nearer: beta (by this chamber).',
-    ]
-  );
-  assert.ok(cardOf('/').getByText('gamma'));
+  assert.deepEqual(others(), [
+    '/a/b/c/ No chamber at this path.',
+    '/a/b/ Has no flags.',
+    '/a/ Overridden nearer: beta (by this chamber).',
+  ]);
+  assert.ok(groupOf('/').getByText('gamma'));
 });
 
 test('a parent whose flags a farther seal hides says so', () => {
@@ -121,11 +112,9 @@ test('a parent whose flags a farther seal hides says so', () => {
     },
     '/prod/eu/'
   );
-  const [prod] = parents();
-  assert.equal(
-    prod.textContent,
-    '/prod/ · , parent — , Nothing is inherited from it. Overridden nearer: gamma (by this chamber). Hidden by a seal: beta (sealed by /).'
-  );
+  assert.deepEqual(others(), [
+    '/prod/ Overridden nearer: gamma (by this chamber). Hidden by a seal: beta (sealed by /).',
+  ]);
 });
 
 test('a parent that serves flags lists the ones a farther seal hides', () => {
@@ -144,7 +133,7 @@ test('a parent that serves flags lists the ones a farther seal hides', () => {
     '/prod/eu/'
   );
   assert.equal(
-    cardOf('/prod/').getByText(/^Also defines, hidden by a seal:/).textContent,
+    groupOf('/prod/').getByText(/^Also defines, hidden by a seal:/).textContent,
     'Also defines, hidden by a seal: beta (sealed by /)'
   );
 });
@@ -163,15 +152,12 @@ test('a parent that cannot be read says why, and the flags it defines are not at
     },
     '/prod/eu/'
   );
-  // the inherited view cannot be built, so nothing is counted or served
-  assert.equal(screen.getByRole('heading', { level: 2 }).textContent, 'Inherited ');
-  assert.deepEqual(
-    parents().map((li) => li.textContent),
-    [
-      '/prod/ · , parent — , Can\'t be read: flag "beta": unknown field "overrides"',
-      '/ · , 2 levels up — , Defines 2 flags.',
-    ]
-  );
+  // the inherited view cannot be built, so nothing is served or said to be hidden
+  assert.deepEqual(headings(), ['Parent chambers ']);
+  assert.deepEqual(others('Parent chambers'), [
+    '/prod/ Can’t be read: flag "beta": unknown field "overrides"',
+    '/ Defines 2 flags.',
+  ]);
 });
 
 test('an ancestor the server does not consult is not inherited', () => {
@@ -186,12 +172,7 @@ test('an ancestor the server does not consult is not inherited', () => {
     },
     '/prod/'
   );
-  assert.deepEqual(
-    parents().map((li) => li.textContent),
-    ['/ · , not inherited — , Flags defined in / are not served here.']
-  );
-  assert.equal(screen.getByText('Nothing is inherited here.').tagName, 'P');
-  assert.ok(!screen.queryByText('Read only'));
+  assert.deepEqual(others(), ['/ This server doesn’t apply its flags here.']);
 });
 
 test('a server that does not apply inheritance says so, and lists no parent', () => {
@@ -204,28 +185,48 @@ test('a server that does not apply inheritance says so, and lists no parent', ()
     '/prod/'
   );
   assert.ok(screen.getByText(/^This server doesn’t apply inheritance, so this chamber serves only its own flags\./));
-  assert.ok(!screen.queryByRole('list', { name: 'Parent chambers, nearest first' }));
+  assert.deepEqual(headings(), []);
 });
 
-test('an editor can override an inherited flag from its details', async () => {
+test('an editor can override an inherited flag, and its details say what that does', async () => {
   const onOverride = vi.fn();
   const { user } = renderSection(lineage, '/prod/eu/', { onOverride });
   const details = await openDetails(user, 'gamma');
-  assert.equal(details.getByRole('link', { name: 'Open /prod/' }).getAttribute('href'), '/prod');
+  const how = details.getByText(/^To change it everywhere/);
   assert.equal(
-    details.getByText(/^Copies this definition into/).textContent,
-    'Copies this definition into /prod/eu/ for editing. After you save, changes to gamma in /prod/ no longer reach this chamber.'
+    how.textContent,
+    'To change it everywhere it is served, edit it in /prod/. Overriding it copies this definition into /prod/eu/ for editing. After you save, changes to it in /prod/ no longer reach this chamber.'
   );
-  await user.click(details.getByRole('button', { name: 'Override in this chamber…' }));
+  assert.equal(within(how).getByRole('link', { name: '/prod/' }).getAttribute('href'), '/prod');
+  await user.click(screen.getByRole('button', { name: 'Override gamma' }));
   assert.deepEqual(onOverride.mock.calls, [['gamma', on]]);
 });
 
 test('a user who cannot edit is offered no override', async () => {
   const { user } = renderSection(lineage, '/prod/eu/');
   const details = await openDetails(user, 'gamma');
-  assert.ok(details.getByRole('link', { name: 'Open /prod/' }));
-  assert.ok(!details.queryByRole('button', { name: 'Override in this chamber…' }));
-  assert.ok(!details.queryByText(/^Copies this definition into/));
+  assert.equal(
+    details.getByText(/^To change it everywhere/).textContent,
+    'To change it everywhere it is served, edit it in /prod/.'
+  );
+  assert.ok(!screen.queryByRole('button', { name: /^Override/ }));
+});
+
+test('while looking for flags, only the groups with matches are shown, and how many match', () => {
+  const { layers, ...rest } = lineage;
+  const [own, prod, root] = layers;
+  renderSection(
+    {
+      ...rest,
+      layers: [own, { ...prod, rules: { ...prod.rules, epsilon: off } }, root],
+      sources: { ...rest.sources, epsilon: '/prod/' },
+    },
+    '/prod/eu/',
+    { matches: (name) => name === 'gamma' }
+  );
+  assert.deepEqual(headings(), ['From /prod/ 1 of 2']);
+  assert.ok(!screen.queryByText('epsilon'));
+  assert.ok(!screen.queryByText(/^Also defines/));
 });
 
 test('a sealed inherited flag cannot be overridden, and says where to change it', async () => {
@@ -244,7 +245,7 @@ test('a sealed inherited flag cannot be overridden, and says where to change it'
     { onOverride: vi.fn() }
   );
   const details = await openDetails(user, 'beta');
-  assert.ok(!details.queryByRole('button', { name: 'Override in this chamber…' }));
+  assert.ok(!screen.queryByRole('button', { name: 'Override beta' }));
   assert.equal(
     details.getByText(/seals/, { selector: 'p' }).textContent,
     '/prod/ seals beta, so this chamber can’t override it. To change it, edit it in /prod/.'
@@ -256,7 +257,7 @@ test('when the parents cannot be loaded, the section says why and retries on req
   const onRetry = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
   const { user } = renderSection(null, '/prod/eu/', { loadError: new Error('storage unavailable'), onRetry });
   assert.ok(screen.getByText('Couldn’t load the parent chambers: storage unavailable'));
-  assert.ok(!screen.queryByRole('list', { name: 'Parent chambers, nearest first' }));
+  assert.deepEqual(headings(), []);
 
   const retry = screen.getByRole<HTMLButtonElement>('button', { name: 'Retry' });
   await user.click(retry);

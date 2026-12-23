@@ -1,33 +1,22 @@
 import { useEffect, useState } from 'react';
-import { Alert, Badge, Button, Label, Spinner, TextInput, ThemeProvider } from 'flowbite-react';
-import { HiBookOpen, HiKey, HiLogout, HiShieldCheck } from 'react-icons/hi';
-import { type QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BrowserRouter as Router, Routes, Route, Link, useLocation, useNavigate } from 'react-router-dom';
+import { Alert, Button, Label, Spinner, TextInput } from 'flowbite-react';
+import { type QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
+import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react-router-dom';
 import { ThemeInit } from '../.flowbite-react/init';
-import { trimPrefix, trimSuffix } from './utils/strings';
-import { SideNav } from './components/side-nav';
+import { ChamberTree } from './components/ChamberTree';
 import { ChamberView } from './components/ChamberView';
-import {
-  ForbiddenError,
-  UNAUTHORIZED_EVENT,
-  UnauthorizedError,
-  createChamber,
-  getActor,
-  getMe,
-  listChambers,
-  setActor,
-  signOut,
-} from './api';
-import { decodePath, encodePath, ensureTrailingSlash } from './utils/path';
+import { UNAUTHORIZED_EVENT, getActor, getMe, setActor, signOut } from './api';
+import { ancestorsOf, chamberRoute, decodePath, ensureTrailingSlash, nameOf } from './utils/path';
 import { SessionContext, useSession } from './session';
 import { SignIn } from './components/SignIn';
 import { KeysDrawer } from './components/KeysDrawer';
 import { AccessPage } from './components/AccessPage';
+import { NewChamber } from './components/NewChamber';
 import { RealmMark } from './components/RealmMark';
-import { PathLink } from './components/FlagTable';
-import { realmTheme } from './theme';
+import { RealmTheme } from './components/RealmTheme';
+import { trimSuffix } from './utils/strings';
 import { newQueryClient } from './queryClient';
-import { canEditAt, describeRoles, editorPathsBeneath, roleAt } from './utils/access';
+import { describeRoles, roleAt } from './utils/access';
 import { ACCESS_PAGE } from './utils/accessLog';
 
 const appQueryClient = newQueryClient();
@@ -35,7 +24,7 @@ const appQueryClient = newQueryClient();
 /** The whole UI. A test gives it a query client of its own (see newQueryClient). */
 export const App = ({ queryClient = appQueryClient }: { queryClient?: QueryClient }) => {
   return (
-    <ThemeProvider theme={realmTheme}>
+    <RealmTheme>
       <ThemeInit />
       <QueryClientProvider client={queryClient}>
         <Router basename="/ui">
@@ -44,18 +33,17 @@ export const App = ({ queryClient = appQueryClient }: { queryClient?: QueryClien
               <Route
                 path={ACCESS_PAGE}
                 element={
-                  // the page says why the log failed its checks itself
-                  <Shell path="/" banner={false}>
+                  <Shell path="/">
                     <AccessPage />
                   </Shell>
                 }
               />
-              <Route path="*" element={<Content />} />
+              <Route path="*" element={<ChamberPage />} />
             </Routes>
           </AuthGate>
         </Router>
       </QueryClientProvider>
-    </ThemeProvider>
+    </RealmTheme>
   );
 };
 
@@ -84,48 +72,71 @@ const AuthGate = ({ children }: { children: React.ReactNode }) => {
   return <SessionContext.Provider value={me}>{children}</SessionContext.Provider>;
 };
 
-/** The signed-in user, with sign-out and (for admins) API key management. */
-const UserMenu = ({ path }: { path: string }) => {
-  const queryClient = useQueryClient();
+/** The links and controls of the whole server, and who is using it: below the chambers, on every page. */
+const ServerMenu = ({ path }: { path: string }) => {
   const me = useSession();
+  const { pathname } = useLocation();
   const [keysOpen, setKeysOpen] = useState(false);
-  if (!me.user) return null;
-  const { isAdmin } = me;
-  const role = roleAt(me, path);
+  const administers = me.user !== null && me.isAdmin;
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span
-        className="text-sm text-gray-700 dark:text-gray-300"
-        title={me.user.provider && `Signed in with ${me.user.provider}`}
-      >
-        {me.user.name || me.user.id}
-      </span>
-      <Badge
-        color={isAdmin ? 'info' : 'gray'}
-        title={me.user.paths?.length ? `Your role in this chamber. Your roles: ${describeRoles(me.user)}.` : undefined}
-      >
-        {role === 'none' ? 'no access' : role}
-      </Badge>
-      {isAdmin && (
+    <div className="flex flex-col gap-0.5">
+      {administers && (
         <>
-          <Button size="xs" color="light" onClick={() => setKeysOpen(true)}>
-            <HiKey className="mr-1" /> API keys
-          </Button>
+          <Link
+            to={ACCESS_PAGE}
+            aria-current={trimSuffix(pathname, '/') === ACCESS_PAGE ? 'page' : undefined}
+            className="nav-item text-slate"
+          >
+            Access
+          </Link>
+          <button type="button" className="nav-item text-slate" onClick={() => setKeysOpen(true)}>
+            API keys
+          </button>
           <KeysDrawer key={path} path={path} open={keysOpen} onClose={() => setKeysOpen(false)} />
-          <Button as={Link} to={ACCESS_PAGE} size="xs" color="light">
-            <HiShieldCheck className="mr-1" /> Access
-          </Button>
         </>
       )}
-      <Button
-        size="xs"
-        color="light"
+      {/* the server's API reference, outside the app's routes (under
+          Vite's dev server too, which proxies /v1 to the server) */}
+      <a href="/v1/docs" className="nav-item text-slate">
+        API docs
+      </a>
+      <div className="mx-2 mt-3 border-t border-line pt-3">
+        {me.authEnabled ? <SignedInUser path={path} /> : <ActorField />}
+      </div>
+    </div>
+  );
+};
+
+/** Who is signed in, their role in the chamber at path, and sign-out. */
+const SignedInUser = ({ path }: { path: string }) => {
+  const queryClient = useQueryClient();
+  const me = useSession();
+  if (!me.user) return null;
+  const role = roleAt(me, path);
+  return (
+    <div className="flex items-end justify-between gap-3">
+      <div className="min-w-0">
+        <div className="truncate font-semibold" title={me.user.provider && `Signed in with ${me.user.provider}`}>
+          {me.user.name || me.user.id}
+        </div>
+        <div
+          className="w-fit text-sm text-slate first-letter:uppercase"
+          title={
+            me.user.paths?.length ? `Your role in this chamber. Your roles: ${describeRoles(me.user)}.` : undefined
+          }
+        >
+          {role === 'none' ? 'no access' : role}
+        </div>
+      </div>
+      <button
+        type="button"
+        className="link shrink-0 text-sm"
         onClick={() => {
           void signOut().then(() => queryClient.invalidateQueries({ queryKey: ['me'] }));
         }}
       >
-        <HiLogout className="mr-1" /> Sign out
-      </Button>
+        Sign out
+      </button>
     </div>
   );
 };
@@ -134,10 +145,8 @@ const UserMenu = ({ path }: { path: string }) => {
 const ActorField = () => {
   const [actor, setActorState] = useState(getActor);
   return (
-    <div className="flex items-center gap-2">
-      <Label htmlFor="actor" className="whitespace-nowrap">
-        Editing as
-      </Label>
+    <div>
+      <Label htmlFor="actor">Editing as</Label>
       <TextInput
         id="actor"
         sizing="sm"
@@ -153,41 +162,52 @@ const ActorField = () => {
 };
 
 type ShellProps = {
-  /** The chamber whose role and keys the user menu shows. */
+  /** The chamber the tree is opened to, whose role and keys the menu shows. */
   path: string;
-  /** Whether to tell administrators that the access log failed its checks. */
-  banner?: boolean;
+  /** Whether the page is that chamber's. */
+  chamberPage?: boolean;
   children: React.ReactNode;
 };
 
-/** Every page's frame: the header, with who is signed in (their role and menu at path), and the banner below it. */
-const Shell = ({ path, banner = true, children }: ShellProps) => {
-  const me = useSession();
+/** Every page's frame: the chambers and the server's menu down the side, and the page, with the banner above a chamber's. */
+const Shell = ({ path, chamberPage = false, children }: ShellProps) => {
+  const { pathname } = useLocation();
+  // The page whose menu is open on a small screen, where it is closed at first: opening another page closes it.
+  const [menuAt, setMenuAt] = useState<string | null>(null);
+  const menuOpen = menuAt === pathname;
   return (
-    <div className="min-h-screen">
-      <header className="border-b border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
-        <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <Link
-            to="/"
-            className="flex items-center gap-2 rounded-md text-lg font-semibold tracking-tight [font-stretch:92%] focus-visible:outline-2 focus-visible:outline-primary-500"
-          >
-            <RealmMark className="h-6 w-6 text-primary-700 dark:text-primary-400" />
+    <div className="md:grid md:min-h-dvh md:grid-cols-[248px_minmax(0,1fr)]">
+      <header className="flex flex-col gap-5 bg-fog px-4 py-3 md:sticky md:top-0 md:z-10 md:h-dvh md:px-3 md:py-5">
+        <div className="flex items-center justify-between">
+          <Link to="/" className="flex items-center gap-2 rounded text-xl font-bold md:px-2">
+            <RealmMark className="h-6 w-6" />
             realm
           </Link>
-          <div className="flex flex-wrap items-center gap-3">
-            {/* the server's API reference, outside the app's routes (under
-                Vite's dev server too, which proxies /v1 to the server) */}
-            <Button size="xs" color="light" href="/v1/docs">
-              <HiBookOpen className="mr-1" /> API docs
-            </Button>
-            {me.authEnabled ? <UserMenu path={path} /> : <ActorField />}
+          <Button
+            size="sm"
+            color="light"
+            className="md:hidden"
+            aria-expanded={menuOpen}
+            aria-controls="menu"
+            onClick={() => setMenuAt(menuOpen ? null : pathname)}
+          >
+            Chambers
+          </Button>
+        </div>
+        <div id="menu" className={`${menuOpen ? 'flex' : 'hidden'} min-h-0 flex-1 flex-col gap-5 md:flex`}>
+          <div className="min-h-0 flex-1 md:overflow-y-auto">
+            <ChamberTree path={path} current={chamberPage}>
+              {chamberPage && <NewChamber key={path} path={path} />}
+            </ChamberTree>
           </div>
+          <ServerMenu path={path} />
         </div>
       </header>
-      <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-6 px-4 py-6">
-        {banner && <AccessLogBanner />}
+      <main className="flex w-full max-w-[1240px] min-w-0 flex-col gap-6 px-4 pt-6 pb-14 md:px-10 md:pt-8">
+        {/* the Access page says why the log failed its checks itself */}
+        {chamberPage && <AccessLogBanner />}
         {children}
-      </div>
+      </main>
     </div>
   );
 };
@@ -199,113 +219,22 @@ const AccessLogBanner = () => {
   return (
     <Alert color="failure">
       <strong>The access log failed its checks:</strong> {problem.message}.{' '}
-      <Link to={ACCESS_PAGE} className="font-medium underline">
+      <Link to={ACCESS_PAGE} className="link font-medium">
         Open the Access page
       </Link>
     </Alert>
   );
 };
 
-const Content = () => {
-  const queryClient = useQueryClient();
-  const me = useSession();
-  const [chamberName, setChamberName] = useState('');
-  const location = useLocation();
-  const navigate = useNavigate();
-  // The URL holds each chamber name encoded (see SideNav); path is the
-  // chamber path itself.
-  const pathname = decodePath(location.pathname);
-  const path = ensureTrailingSlash(pathname);
-  const childPath = (name: string) => path + ensureTrailingSlash(trimPrefix(name.trim(), '/'));
-
-  // A user who may not change this chamber may still be an editor beneath it,
-  // and create chambers there.
-  const canEdit = canEditAt(me, path);
-  const editableBeneath = canEdit ? [] : editorPathsBeneath(me, path);
-  const cannotCreate = chamberName.trim() !== '' && !canEditAt(me, childPath(chamberName));
-
-  const { data: children = [], error: listError } = useQuery({
-    queryKey: ['list', path],
-    queryFn: () => listChambers(path),
-  });
-  // A caller who may not read this chamber sees why in the chamber's own view, and one whose session ended is sent
-  // to sign in; any other failure would otherwise read as a chamber with no children.
-  const listFailed =
-    listError instanceof Error && !(listError instanceof ForbiddenError) && !(listError instanceof UnauthorizedError);
-
-  const create = useMutation({
-    mutationFn: (name: string) => createChamber(childPath(name)),
-    onSuccess: (_, name) => {
-      setChamberName('');
-      void queryClient.invalidateQueries({ queryKey: ['list', path] });
-      void navigate(encodePath(trimSuffix(childPath(name), '/')));
-    },
-  });
-
-  const directories = children.filter((c) => c !== '.');
-  const trimmed = trimSuffix(trimPrefix(pathname, '/'), '/');
-  const up = trimmed !== '' ? trimmed.split('/') : [];
-
+/** The page of the chamber the URL names. */
+const ChamberPage = () => {
+  // The URL holds each chamber name encoded (see chamberRoute); path is the chamber path itself.
+  const path = ensureTrailingSlash(decodePath(useLocation().pathname));
   return (
-    <Shell path={path}>
-      <ChamberPath segments={up} />
-      <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
-        <aside className="flex flex-col gap-6 md:col-span-3">
-          {listFailed && (
-            <Alert color="failure">
-              Could not list the chambers below {path}: {listError.message}
-            </Alert>
-          )}
-          {directories.length > 0 && <SideNav directories={directories} />}
-          {(canEdit || editableBeneath.length > 0) && (
-            <form
-              className="flex flex-col gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                create.mutate(chamberName);
-              }}
-            >
-              <Label htmlFor="chamber" className="text-gray-600 dark:text-gray-400">
-                New child chamber
-              </Label>
-              <div className="flex gap-2">
-                <TextInput
-                  id="chamber"
-                  sizing="sm"
-                  required
-                  className="min-w-0 flex-1 [&_input]:font-mono"
-                  placeholder={canEdit ? 'prod' : editableBeneath[0].path.slice(path.length, -1)}
-                  value={chamberName}
-                  color={cannotCreate ? 'failure' : undefined}
-                  aria-describedby={canEdit ? undefined : 'chamber-hint'}
-                  onChange={(e) => setChamberName(e.target.value)}
-                />
-                <Button type="submit" size="sm" color="light" disabled={create.isPending || cannotCreate}>
-                  Create
-                </Button>
-              </div>
-              {!canEdit && (
-                <p
-                  id="chamber-hint"
-                  className={`text-xs ${cannotCreate ? 'text-red-700 dark:text-red-400' : 'text-gray-600 dark:text-gray-400'}`}
-                >
-                  You can create chambers only at or beneath{' '}
-                  {editableBeneath.map((entry, i) => (
-                    <span key={entry.path}>
-                      {i > 0 && ', '}
-                      <PathLink path={entry.path} />
-                    </span>
-                  ))}
-                  .
-                </p>
-              )}
-              {create.error instanceof Error && <Alert color="failure">{create.error.message}</Alert>}
-            </form>
-          )}
-        </aside>
-        <main className="md:col-span-9">
-          <ChamberView key={path} path={path} />
-        </main>
+    <Shell path={path} chamberPage>
+      <div className="flex flex-col gap-1.5">
+        <ChamberPath path={path} />
+        <ChamberView key={path} path={path} />
       </div>
     </Shell>
   );
@@ -315,42 +244,33 @@ const Content = () => {
  * The page heading: the chamber's path, with each ancestor linked so the
  * inheritance chain reads left to right.
  */
-const ChamberPath = ({ segments }: { segments: string[] }) => {
-  const slash = <span className="px-0.5 text-gray-400 dark:text-gray-500">/</span>;
+const ChamberPath = ({ path }: { path: string }) => {
+  const [, ...named] = [...ancestorsOf(path).reverse(), path];
+  const parent = 'rounded font-normal text-slate hover:text-ink hover:underline';
   return (
     <nav aria-label="Chamber path">
-      <h1 className="flex flex-wrap items-baseline font-mono text-2xl font-medium tracking-tight sm:text-3xl">
-        {segments.length === 0 ? (
-          <span>/</span>
+      <h1 className="page-title flex flex-wrap items-baseline">
+        {named.length === 0 ? (
+          <span aria-current="page">/</span>
         ) : (
-          <Link to="/" aria-label="All chambers" className="text-gray-400 hover:text-primary-700 dark:text-gray-500">
+          <Link to="/" aria-label="All chambers" className={`${parent} pr-1`}>
             /
           </Link>
         )}
-        {segments.map((segment, index) => {
-          const last = index === segments.length - 1;
-          return (
-            <span key={index} className="flex items-baseline">
-              {index > 0 && slash}
-              {last ? (
-                <span aria-current="page">{segment}</span>
-              ) : (
-                <Link
-                  to={
-                    '/' +
-                    segments
-                      .slice(0, index + 1)
-                      .map(encodeURIComponent)
-                      .join('/')
-                  }
-                  className="text-gray-500 hover:text-primary-700 dark:text-gray-400 dark:hover:text-primary-300"
-                >
-                  {segment}
-                </Link>
-              )}
-            </span>
-          );
-        })}
+        {named.map((at, i) => (
+          <span key={at} className="flex min-w-0 items-baseline">
+            {i > 0 && <span className="px-1.5 font-light text-slate">/</span>}
+            {at === path ? (
+              <span aria-current="page" className="[overflow-wrap:anywhere]">
+                {nameOf(at)}
+              </span>
+            ) : (
+              <Link to={chamberRoute(at)} className={parent}>
+                {nameOf(at)}
+              </Link>
+            )}
+          </span>
+        ))}
       </h1>
     </nav>
   );

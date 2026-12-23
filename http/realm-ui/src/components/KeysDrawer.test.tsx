@@ -56,7 +56,7 @@ test('the drawer lists each key with its access, path, and what else it may do',
   assert.ok(web.getByText('/'));
   assert.ok(!web.queryByText('labels catalog'));
   assert.ok(!web.queryByText('delegate'));
-  assert.match(web.getByText(/^k1 · created/).textContent ?? '', /by sam@example\.com$/);
+  assert.match(web.getByText(/^k1, created/).textContent ?? '', /by sam@example\.com$/);
 
   const importer = within(listedKey('importer'));
   assert.ok(importer.getByText('write'));

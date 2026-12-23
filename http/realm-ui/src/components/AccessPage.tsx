@@ -7,6 +7,7 @@ import type { AccessLogEntry, AccessLogProblem, AccessSettings } from '../models
 import { useSession } from '../session';
 import { describeEntry, describeGrant, describeProvider } from '../utils/accessLog';
 import { GrantsSection } from './GrantsSection';
+import { GroupHeading } from './GroupHeading';
 import { KeyBadges } from './KeyBadges';
 import { Notice } from './Notice';
 
@@ -20,16 +21,14 @@ export const AccessPage = () => {
       : null;
   return (
     <div className="flex flex-col gap-4">
-      <h1 className="text-2xl font-medium tracking-tight sm:text-3xl">Access</h1>
+      <h1 className="page-title">Access</h1>
       {notice ? (
-        <p className="text-gray-600 dark:text-gray-400">{notice}</p>
+        <p className="text-slate">{notice}</p>
       ) : (
         <>
           <GrantsSection />
           <section aria-labelledby="access-log-heading" className="flex flex-col gap-4">
-            <h2 id="access-log-heading" className="text-xl font-medium">
-              Access log
-            </h2>
+            <GroupHeading id="access-log-heading">Access log</GroupHeading>
             <AccessLog />
           </section>
         </>
@@ -56,7 +55,7 @@ const AccessLog = () => {
 
   return (
     <>
-      <p className="max-w-3xl text-sm text-gray-600 dark:text-gray-400">
+      <p className="max-w-3xl text-sm text-slate">
         Every change to who can use realm, newest first: API keys created and revoked, grants added and removed, and the
         access settings of each config loaded. API keys and stored grants are whatever this log says. A server ignores
         an entry that fails its signature or its place in the log, and every entry after it.
@@ -69,7 +68,7 @@ const AccessLog = () => {
           them, which signs a checkpoint with this server&apos;s key; then remove the fallback secret. <ConfirmButton />
         </Notice>
       )}
-      <p className="text-xs text-gray-500 dark:text-gray-400">
+      <p className="text-sm text-slate">
         {first.newest.seq > 0 && (
           <>
             Newest entry this server applied: #{first.newest.seq}, hash{' '}
@@ -79,20 +78,20 @@ const AccessLog = () => {
         This server signs with key <code>{first.signingKey}</code>.
       </p>
       {entries.length === 0 ? (
-        <p className="text-gray-500 dark:text-gray-400">No access changes yet.</p>
+        <p className="text-slate">No access changes yet.</p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
+        <div className="overflow-x-auto rounded border border-line">
           <table aria-label="Access log" className="w-full text-left text-sm">
-            <thead className="bg-gray-50 text-xs text-gray-600 uppercase dark:bg-gray-800 dark:text-gray-400">
+            <thead className="bg-fog text-slate">
               <tr>
-                <th className="px-3 py-2">Entry</th>
-                <th className="px-3 py-2">When</th>
-                <th className="px-3 py-2">Who</th>
-                <th className="px-3 py-2">What</th>
-                <th className="px-3 py-2">Signature</th>
+                <th className="px-3 py-2 font-semibold">Entry</th>
+                <th className="px-3 py-2 font-semibold">When</th>
+                <th className="px-3 py-2 font-semibold">Who</th>
+                <th className="px-3 py-2 font-semibold">What</th>
+                <th className="px-3 py-2 font-semibold">Signature</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+            <tbody className="divide-y divide-line">
               {entries.map((entry) => (
                 <EntryRow key={entry.seq} entry={entry} />
               ))}
@@ -149,7 +148,7 @@ const CheckpointButton = ({
 }: {
   /** The button's label, and the dialog's. */
   action: string;
-  color: 'failure' | 'warning';
+  color: 'failure' | 'default';
   className?: string;
   title: string;
   write: () => Promise<AccessLogEntry>;
@@ -222,7 +221,7 @@ const RepairButton = ({ problem }: { problem: AccessLogProblem }) => (
 const ConfirmButton = () => (
   <CheckpointButton
     action="Confirm"
-    color="warning"
+    color="default"
     className="mt-2"
     title="Confirm the entries a fallback key signed?"
     write={confirmAccessLog}
@@ -238,9 +237,9 @@ const ConfirmButton = () => (
 
 /** One entry of the log: its number, time, actor, what it did, and its signature. */
 const EntryRow = ({ entry }: { entry: AccessLogEntry }) => (
-  <tr className={entry.ignored ? 'bg-red-50 dark:bg-red-950/30' : undefined}>
-    <td className="px-3 py-2 align-top font-mono">#{entry.seq}</td>
-    <td className="px-3 py-2 align-top whitespace-nowrap text-gray-600 dark:text-gray-400">
+  <tr className={entry.ignored ? 'bg-red/8' : undefined}>
+    <td className="px-3 py-2 align-top">#{entry.seq}</td>
+    <td className="px-3 py-2 align-top whitespace-nowrap text-slate">
       {entry.time && <time dateTime={entry.time}>{new Date(entry.time).toLocaleString()}</time>}
     </td>
     <td className="px-3 py-2 align-top break-words">{entry.actor}</td>
@@ -255,8 +254,8 @@ const EntryRow = ({ entry }: { entry: AccessLogEntry }) => (
           )}
         </div>
         {entry.key && (entry.kind === 'keyCreated' || entry.kind === 'keyRevoked') && (
-          <div className="flex flex-wrap items-center gap-1 text-xs">
-            <span className="font-mono text-gray-500 dark:text-gray-400">{entry.key.id}</span>
+          <div className="flex flex-wrap items-center gap-1 text-sm">
+            <span className="text-slate">{entry.key.id}</span>
             {entry.kind === 'keyCreated' && <KeyBadges apiKey={entry.key} />}
           </div>
         )}
@@ -275,7 +274,7 @@ const EntryRow = ({ entry }: { entry: AccessLogEntry }) => (
  */
 const Signature = ({ entry }: { entry: AccessLogEntry }) => {
   if (entry.kind === 'missing' || entry.kind === 'unreadable') {
-    return <span className="text-gray-400">—</span>;
+    return <span className="text-slate">—</span>;
   }
   if (entry.unconfirmed) {
     return (
@@ -296,7 +295,7 @@ const Signature = ({ entry }: { entry: AccessLogEntry }) => {
     );
   }
   return (
-    <Badge color="success" title={`Signed with key ${entry.signedBy}`} className="w-fit">
+    <Badge color="gray" title={`Signed with key ${entry.signedBy}`} className="w-fit">
       signed
     </Badge>
   );
@@ -318,14 +317,14 @@ const SettingsDetails = ({ settings }: { settings: AccessSettings }) => {
     ['Fallback signing keys', settings.fallbackSigningKeys ?? []],
   ];
   return (
-    <details className="text-xs">
-      <summary className="cursor-pointer text-gray-600 dark:text-gray-400">Access settings</summary>
+    <details className="text-sm">
+      <summary className="cursor-pointer text-slate">Access settings</summary>
       <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
         {rows
           .filter(([, values]) => values.length > 0)
           .map(([label, values]) => (
             <div key={label} className="contents">
-              <dt className="font-medium text-gray-700 dark:text-gray-300">{label}</dt>
+              <dt className="font-medium text-slate">{label}</dt>
               <dd>
                 <ul>
                   {values.map((value) => (

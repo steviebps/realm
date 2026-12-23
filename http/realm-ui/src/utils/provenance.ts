@@ -1,4 +1,5 @@
 import type { Flag, LayerStatus, Lineage, WireChamber } from '../models/response';
+import { ancestorsOf } from './path.ts';
 
 /** One chamber's definition of a flag. */
 export type Definition = { path: string; flag: Flag };
@@ -106,20 +107,6 @@ export const nullFlagsIn = (own: WireChamber | null | undefined, lineage: Lineag
       }
       return { name };
     });
-
-/**
- * Returns the ancestors of a chamber path, nearest first: "/a/b/c/" →
- * ["/a/b/", "/a/", "/"]; "/" → []. Pure string work: it says nothing about
- * which of them are inherited.
- */
-export const ancestorsOf = (path: string): string[] => {
-  const segments = path.split('/').filter(Boolean);
-  const ancestors: string[] = [];
-  for (let n = segments.length - 1; n >= 0; n--) {
-    ancestors.push(n === 0 ? '/' : `/${segments.slice(0, n).join('/')}/`);
-  }
-  return ancestors;
-};
 
 /**
  * Groups the server's lineage for display. It decides nothing: the server's

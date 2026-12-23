@@ -1,5 +1,4 @@
 import { Button, Drawer, DrawerHeader, DrawerItems, Spinner } from 'flowbite-react';
-import { HiClock } from 'react-icons/hi';
 import { useQuery } from '@tanstack/react-query';
 import { getHistory } from '../api';
 
@@ -38,30 +37,27 @@ export const HistoryDrawer = ({ path, open, onClose, onRestore, error: restoreEr
       aria-label="Change history"
       inert={!open}
     >
-      <DrawerHeader title="Change history" titleIcon={HiClock} />
+      <DrawerHeader title="Change history" />
       <DrawerItems>
         {isLoading && <Spinner />}
-        {error instanceof Error && <p className="text-red-600">{error.message}</p>}
+        {error instanceof Error && <p className="text-red">{error.message}</p>}
         {restoreError && (
-          <p role="alert" className="mb-2 text-sm text-red-600">
+          <p role="alert" className="mb-2 text-sm text-red">
             {restoreError}
           </p>
         )}
-        {data?.length === 0 && <p className="text-gray-500">No changes recorded yet.</p>}
+        {data?.length === 0 && <p className="text-slate">No changes recorded yet.</p>}
         <ol className="flex flex-col gap-2">
           {data?.map((rev, i) => (
-            <li
-              key={rev.revision}
-              className="flex items-center justify-between gap-2 rounded-lg border border-gray-200 p-2 dark:border-gray-700"
-            >
+            <li key={rev.revision} className="flex items-center justify-between gap-2 rounded border border-line p-2">
               <div className="text-sm">
                 <div className="font-medium break-words">
                   #{rev.revision} {operationLabel[rev.operation] ?? rev.operation} by {rev.actor}
                   {rev.onBehalfOf && ` for ${rev.onBehalfOf}`}
-                  {i === 0 && <span className="ml-1 text-gray-500">(current)</span>}
+                  {i === 0 && <span className="ml-1 text-slate">(current)</span>}
                 </div>
-                {rev.onBehalfOf && <div className="text-xs text-gray-500 italic">{unverifiedNote}</div>}
-                <time className="text-gray-500" dateTime={rev.time}>
+                {rev.onBehalfOf && <div className="text-sm text-slate italic">{unverifiedNote}</div>}
+                <time className="text-slate" dateTime={rev.time}>
                   {new Date(rev.time).toLocaleString()}
                 </time>
               </div>

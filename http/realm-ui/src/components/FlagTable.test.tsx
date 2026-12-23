@@ -4,15 +4,14 @@ import { screen, within } from '@testing-library/react';
 import type { Catalog, Flag, Lineage, Rules } from '../models/response.ts';
 import { renderWithApp } from '../test/render.tsx';
 import { get, provenance } from '../utils/provenance.ts';
-import { ChamberRef, FlagRow, FlagTable, PathLink } from './FlagTable.tsx';
+import { ChamberRef, PathLink } from './ChamberName.tsx';
+import { FlagRow, FlagTable } from './FlagTable.tsx';
 
-// The flag table: each flag's value, targeting, where it comes from, and its details, as a chamber's own rows show
-// them (built from a lineage, as ChamberView builds them).
+// The flag table: what each flag is, what it serves, where it comes from, and its details, as a chamber's own rows
+// show them (built from a lineage, as ChamberView builds them).
 
 const off: Flag = { type: 'boolean', value: false };
 const on: Flag = { type: 'boolean', value: true };
-const FUTURE = '2099-01-01T00:00:00Z';
-const PAST = '2020-01-01T00:00:00Z';
 
 /** A lineage of here (nearest first) where each chamber defines the given flags. */
 const lineageOf = (...layers: [string, Rules | undefined][]): Lineage => {
@@ -55,11 +54,11 @@ const renderOwn = (lineage: Lineage, catalog: Catalog = {}) => {
 const detailsButton = (name: string) =>
   screen.getByRole('button', { name: (accessible) => accessible.replace(/\s/g, '') === `${name}details` });
 
-/** The row of the flag name, and its cells: the flag, its default, its targeting, and its actions. */
+/** The row of the flag name, and its cells: the flag, what it serves, and its actions. */
 const rowOf = (name: string) => {
   const row = detailsButton(name).closest<HTMLElement>('[role="row"]')!;
-  const [flag, value, targeting, actions] = within(row).getAllByRole('cell');
-  return { row: within(row), flag, value, targeting, actions };
+  const [flag, serves, actions] = within(row).getAllByRole('cell');
+  return { row: within(row), flag, serves, actions };
 };
 
 /** Opens the details of the flag name, returning them. */
@@ -76,71 +75,32 @@ test('the table has a column per part of a flag', () => {
     within(table)
       .getAllByRole('columnheader')
       .map((h) => h.textContent),
-    ['Flag', 'Default', 'Targeting', 'Actions']
+    ['Flag', 'Serves', 'Actions']
   );
 });
 
-test('each flag shows its type and its default as it serves it', () => {
+test('each flag says what it serves, in the order it is decided', () => {
   renderOwn(
     lineageOf([
       '/',
       {
-        a: on,
-        b: off,
-        c: { type: 'string', value: 'blue' },
-        d: { type: 'number', value: 42 },
-        e: { type: 'custom', value: { tiers: [1, 2] } },
+        a: { ...off, targeting: [{ value: true, rollout: { percentage: 10 } }] },
+        b: { type: 'string', value: 'blue' },
       },
     ])
   );
-  const shown = ['a', 'b', 'c', 'd', 'e'].map((name) => {
-    const { flag, value } = rowOf(name);
-    return [flag.textContent?.slice(`${name} details`.length), value.textContent];
-  });
-  assert.deepEqual(shown, [
-    ['boolean', 'true'],
-    ['boolean', 'false'],
-    ['string', '"blue"'],
-    ['number', '42'],
-    ['custom', '{"tiers":[1,2]}'],
-  ]);
-  assert.equal(within(rowOf('c').value).getByText('"blue"').getAttribute('title'), '"blue"');
-});
-
-test('the targeting column sums up rules, rollouts, and schedules still to come', () => {
-  const rule = { value: true, clauses: [{ attribute: 'tenantId', op: 'in' as const, values: ['t1'] }] };
-  const rollout = { ...rule, rollout: { percentage: 10 } };
-  renderOwn(
-    lineageOf([
-      '/',
-      {
-        none: off,
-        rules: { ...off, targeting: [rule, rollout] },
-        rollouts: { ...off, targeting: [rollout] },
-        scheduled: { ...off, targeting: [{ ...rule, schedule: { start: FUTURE } }, rule] },
-        allScheduled: { ...off, targeting: [{ ...rule, schedule: { end: FUTURE } }] },
-        ended: { ...off, targeting: [{ ...rule, schedule: { end: PAST } }] },
-      },
-    ])
-  );
-  const summary = (name: string) => rowOf(name).targeting.textContent;
-  assert.equal(summary('none'), 'None');
-  assert.equal(summary('rules'), '2 rules1 with gradual rollout');
-  assert.equal(summary('rollouts'), '1 rulegradual rollout');
-  assert.equal(summary('scheduled'), '2 rules1 scheduled');
-  assert.equal(summary('allScheduled'), '1 rulescheduled');
-  assert.equal(summary('ended'), '1 rule');
+  const says = (name: string) =>
+    within(rowOf(name).serves)
+      .getAllByRole('listitem')
+      .map((li) => li.textContent);
+  assert.deepEqual(says('a'), ['true for 10% of keys', 'false for everyone else']);
+  assert.deepEqual(says('b'), ['blue for everyone']);
 });
 
 test('a flag whose targeting is off says it serves its default and keeps its rules', async () => {
   const rule = { value: true };
   const { user } = renderOwn(lineageOf(['/', { beta: { ...off, pausedTargeting: [rule, rule] } }]));
-  const { row, targeting } = rowOf('beta');
-  assert.equal(targeting.textContent, 'Off: serves the default2 rules kept');
-  assert.equal(
-    row.getByText('Targeting off').closest('[title]')?.getAttribute('title'),
-    'Its rules are kept but not applied: every context gets the default.'
-  );
+  assert.ok(within(rowOf('beta').serves).getByText(/for everyone, while targeting is off/));
   const details = await open(user, 'beta');
   assert.ok(details.getByText('Targeting off: every context gets false.'));
   assert.ok(details.getByText('Paused rule 1: If everyone → serve true'));
@@ -191,13 +151,15 @@ test('a flag says what it is, who owns it, how long it should live, and what val
   const { user } = renderOwn(lineageOf(['/', { pageSize: flag }]));
   const { row } = rowOf('pageSize');
   assert.ok(row.getByText('Items per page'));
+  assert.ok(row.getByText(/^Owned by search team/));
   assert.equal(
-    row.getByText('temporary').closest('[title]')?.getAttribute('title'),
+    row.getByText('temporary').getAttribute('title'),
     'Temporary: meant to be removed once it has served its purpose'
   );
 
   const details = await open(user, 'pageSize');
   const term = (name: string) => details.getByText(name, { selector: 'dt' }).nextElementSibling?.textContent;
+  assert.equal(term('Type'), 'number');
   assert.equal(term('Description'), 'Items per page');
   assert.equal(term('Owner'), 'search team');
   assert.equal(term('Lifecycle'), 'Temporary: meant to be removed once it has served its purpose');
@@ -206,11 +168,9 @@ test('a flag says what it is, who owns it, how long it should live, and what val
 
 test('an override shows what it serves instead of the parent’s definition, and the chain of definitions', async () => {
   const { user } = renderOwn(lineageOf(['/prod/', { beta: on }], ['/', { beta: off }]));
-  const { row, value } = rowOf('beta');
-  const badge = row.getByText('Overrides').closest('[title]')!;
-  assert.equal(badge.textContent, 'Overrides /');
-  assert.equal(badge.getAttribute('title'), "Replaces /'s definition entirely: its default and all of its rules.");
-  assert.equal(value.textContent, 'trueinstead of false');
+  const note = rowOf('beta').row.getByText(/^Overrides/);
+  assert.equal(note.textContent, 'Overrides /, which serves false');
+  assert.equal(note.getAttribute('title'), "Replaces /'s definition entirely: its default and all of its rules.");
 
   const details = await open(user, 'beta');
   assert.ok(details.getByText('Defined in these chambers, nearest first:'));
@@ -227,14 +187,9 @@ test('an override shows what it serves instead of the parent’s definition, and
 
 test('an override the same as the parent’s definition says so', () => {
   renderOwn(lineageOf(['/prod/', { beta: off }], ['/', { beta: off }]));
-  const { value } = rowOf('beta');
-  assert.equal(value.textContent, 'falsesame as /’s definition');
-  assert.equal(
-    within(value)
-      .getByText(/same as/)
-      .getAttribute('title'),
-    'Changes to it in / no longer reach this chamber.'
-  );
+  const note = rowOf('beta').row.getByText(/^Overrides/);
+  assert.equal(note.textContent, 'Overrides / with the same definition');
+  assert.equal(note.getAttribute('title'), 'Changes to it in / no longer reach this chamber.');
 });
 
 test('an override says when the parent’s definition has another type or other rules', async () => {
@@ -262,9 +217,10 @@ test('an override says when the parent’s definition has another type or other 
       ]
     )
   );
-  assert.equal(rowOf('color').value.textContent, '"false"instead of false (boolean)');
-  assert.equal(rowOf('beta').value.textContent, 'falseinstead of false · 1 rule (rules differ)');
-  assert.equal(rowOf('gamma').value.textContent, 'falseinstead of false · 2 paused rules');
+  const note = (name: string) => rowOf(name).row.getByText(/^Overrides/).textContent;
+  assert.equal(note('color'), 'Overrides /, which serves false (boolean)');
+  assert.equal(note('beta'), 'Overrides /, which serves false with 1 rule (rules differ)');
+  assert.equal(note('gamma'), 'Overrides /, which serves false with 2 paused rules');
 
   const details = await open(user, 'color');
   assert.ok(details.getByText('Type differs: boolean.'));
@@ -283,11 +239,7 @@ test('an override that describes nothing shows what the definition it overrides 
 
 test('a sealed flag says chambers below can’t override it', async () => {
   const { user } = renderOwn(lineageOf(['/prod/', { beta: { ...on, sealed: true } }], ['/', undefined]));
-  const { row } = rowOf('beta');
-  assert.equal(
-    row.getByText('Sealed').closest('[title]')?.getAttribute('title'),
-    "Chambers below /prod/ can't override it."
-  );
+  assert.ok(rowOf('beta').row.getByText('Sealed, so chambers below can’t override it'));
   const details = await open(user, 'beta');
   assert.match(
     details.getByText(/^Sealed:/).textContent ?? '',
@@ -303,14 +255,12 @@ test('a definition a parent’s seal hides says it is not served, and how it can
     hidden: { beta: ['/prod/'] },
   };
   const { user } = renderOwn(lineage);
-  const { row, value } = rowOf('beta');
-  const badge = row.getByText('Hidden: sealed by').closest('[title]')!;
-  assert.equal(badge.textContent, 'Hidden: sealed by /');
-  assert.equal(badge.getAttribute('title'), '/ seals this flag, so its definition is served here instead of this one.');
+  const { row } = rowOf('beta');
+  assert.equal(row.getByText(/^Not served/).textContent, 'Not served, because / seals it');
   // the hidden definition's own seal is not in force
-  assert.ok(!row.queryByText('Sealed'));
+  assert.ok(!row.queryByText(/^Sealed/));
   // it is not served, so it overrides nothing
-  assert.equal(value.textContent, 'true');
+  assert.ok(!row.queryByText(/^Overrides/));
 
   const details = await open(user, 'beta');
   assert.equal(
@@ -324,7 +274,7 @@ test('a sealed flag served below lists the definitions its seal hides', async ()
   const lineage: Lineage = {
     ...lineageOf(
       ['/prod/eu/', { beta: on }],
-      ['/prod/', { beta: { type: 'string', value: 'x' } }],
+      ['/prod/', { beta: { type: 'string', value: 'x', targeting: [{ value: 'y' }] } }],
       ['/', { beta: { ...off, sealed: true } }]
     ),
     sources: { beta: '/' },
@@ -334,17 +284,22 @@ test('a sealed flag served below lists the definitions its seal hides', async ()
   const served = provenance(lineage).inherited!.beta;
   const { user } = renderWithApp(
     <FlagTable label="Inherited">
-      <FlagRow name="beta" flag={served.flag} served={served} here="/prod/eu/" catalog={{}} muted />
+      <FlagRow name="beta" flag={served.flag} served={served} here="/prod/eu/" catalog={{}} />
     </FlagTable>
   );
+  assert.equal(rowOf('beta').row.getByText(/^Sealed/).textContent, 'Sealed by /, so it can’t be overridden here');
   const details = await open(user, 'beta');
   assert.ok(details.getByText(/^Its seal hides the definitions these chambers saved before it/));
   const hidden = details.getByText(/^Its seal hides/).nextElementSibling!;
   assert.deepEqual(
     within(hidden as HTMLElement)
       .getAllByRole('listitem')
-      .map((li) => li.textContent),
-    ['This chamberNo targeting: every context gets true.', '/prod/No targeting: every context gets "x". (string)']
+      // each line of a definition is an element of its own
+      .map((li) => Array.from(li.lastElementChild!.children, (line) => line.textContent)),
+    [
+      ['No targeting: every context gets true.'],
+      ['Default: "x"', 'Rule 1: If everyone → serve "y"', 'Type differs: string.'],
+    ]
   );
   assert.equal(
     within(hidden as HTMLElement)

@@ -1,6 +1,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { screen, waitFor, within } from '@testing-library/react';
+import type { UserEvent } from '@testing-library/user-event';
 import type { Flag, Lineage } from '../models/response.ts';
 import { FakeRealm, failure, reply, signedIn } from '../test/server.ts';
 import { renderWithApp } from '../test/render.tsx';
@@ -20,7 +21,7 @@ const targeted: Flag = {
 /** Renders the chamber at /prod/ against server, once its flags have loaded. */
 const renderProd = async (server: FakeRealm, me = server.me) => {
   const view = renderWithApp(<ChamberView path="/prod/" />, { me, url: '/prod/' });
-  await screen.findByRole('heading', { name: /^Flags/ });
+  await screen.findByRole('heading', { name: /^Defined here/ });
   return view;
 };
 
@@ -32,6 +33,12 @@ const review = async (title: string) => {
 
 /** The editor's switch for a boolean flag's default. */
 const defaultSwitch = () => screen.findByRole('switch', { name: 'Default (when no rule applies)' });
+
+/** Chooses action from the menu of the flag name. */
+const choose = async (user: UserEvent, name: string, action: string) => {
+  await user.click(screen.getByRole('button', { name: `More actions for ${name}` }));
+  await user.click(within(await screen.findByRole('menuitem', { name: action })).getByRole('button'));
+};
 
 /** The chamber's history, once its drawer is open. */
 const historyDrawer = async () => within(await screen.findByRole('dialog', { name: 'Change history' }));
@@ -52,7 +59,7 @@ const saved = (server: FakeRealm, path = '/v1/chambers/prod/') => {
 test('the page lists the chamber’s own flags', async () => {
   const server = new FakeRealm().seed({ '/': { rules: {} }, '/prod/': { rules: { beta: off, gamma: off } } }).install();
   await renderProd(server);
-  assert.ok(screen.getByRole('heading', { name: 'Flags 2' }));
+  assert.ok(screen.getByRole('heading', { name: 'Defined here 2' }));
   assert.ok(screen.getByText('beta'));
   assert.ok(screen.getByText('gamma'));
 });
@@ -61,7 +68,7 @@ test('the page says when there is no chamber at the path', async () => {
   new FakeRealm().seed({ '/': { rules: {} } }).install();
   renderWithApp(<ChamberView path="/prod/" />);
   assert.ok(
-    await screen.findByText('There is no chamber at this path yet. Use “New child chamber” to create one beneath it.')
+    await screen.findByText('There is no chamber at this path yet. Use “New chamber” to create one beneath it.')
   );
 });
 
@@ -79,13 +86,11 @@ test('a viewer sees flags but no way to change them', async () => {
     .install();
   const { user } = await renderProd(server, signedIn({ role: 'viewer' }));
   assert.ok(screen.getByText('beta'));
-  for (const name of ['Edit beta', 'Delete beta', 'Pause targeting for beta']) {
+  for (const name of ['Edit beta', 'More actions for beta', 'Add flag', 'Override shared']) {
     assert.ok(!screen.queryByRole('button', { name }), name);
   }
-  assert.ok(!screen.queryByLabelText('New flag'));
   await user.click(await details('shared'));
-  assert.ok(screen.getByRole('link', { name: 'Open /' }));
-  assert.ok(!screen.queryByRole('button', { name: /Override in this chamber/ }));
+  assert.match(screen.getByText(/^To change it everywhere/).textContent ?? '', /edit it in \/\.$/);
 });
 
 test('adding a flag reviews it and saves it against the chamber loaded', async () => {
@@ -93,9 +98,10 @@ test('adding a flag reviews it and saves it against the chamber loaded', async (
   const etag = server.etagOf('/prod/');
   const { user } = await renderProd(server);
 
-  await user.type(screen.getByLabelText('New flag'), 'greeting');
-  await user.selectOptions(screen.getByLabelText('Type'), 'string');
   await user.click(screen.getByRole('button', { name: 'Add flag' }));
+  await user.type(screen.getByLabelText('Name'), 'greeting');
+  await user.selectOptions(screen.getByLabelText('Type'), 'string');
+  await user.click(screen.getByRole('button', { name: 'Continue' }));
   await user.type(await screen.findByLabelText('Default (when no rule applies)'), 'hello');
   await user.click(screen.getByRole('button', { name: 'Review changes' }));
 
@@ -107,7 +113,7 @@ test('adding a flag reviews it and saves it against the chamber loaded', async (
   const write = saved(server);
   assert.equal(write.headers['if-match'], etag);
   assert.deepEqual(write.body, { rules: { beta: off, greeting: { type: 'string', value: 'hello' } } });
-  assert.ok(await screen.findByRole('heading', { name: 'Flags 2' }));
+  assert.ok(await screen.findByRole('heading', { name: 'Defined here 2' }));
   assert.ok(screen.getByText('greeting'));
 });
 
@@ -119,12 +125,14 @@ test('a flag cannot be added twice, nor where a parent seals it', async () => {
     })
     .install();
   const { user } = await renderProd(server);
-  const name = screen.getByLabelText('New flag');
-  const add = screen.getByRole<HTMLButtonElement>('button', { name: 'Add flag' });
+  await user.click(screen.getByRole('button', { name: 'Add flag' }));
+  const name = screen.getByLabelText('Name');
+  const add = screen.getByRole<HTMLButtonElement>('button', { name: 'Continue' });
   assert.equal(add.disabled, true, 'no name');
 
   await user.type(name, 'beta');
   assert.equal(add.disabled, true, 'beta exists');
+  assert.equal(screen.getByText(/is already defined/).textContent, 'beta is already defined here.');
 
   await user.clear(name);
   await user.type(name, 'shared');
@@ -158,7 +166,7 @@ test('editing a flag saves the new definition', async () => {
 test('deleting a flag saves the chamber without it', async () => {
   const server = new FakeRealm().seed({ '/': { rules: {} }, '/prod/': { rules: { beta: off } } }).install();
   const { user } = await renderProd(server);
-  await user.click(screen.getByRole('button', { name: 'Delete beta' }));
+  await choose(user, 'beta', 'Delete');
   const change = await review('Delete beta');
   assert.ok(change.getByText('removed'));
   await user.click(change.getByRole('button', { name: 'Confirm and save' }));
@@ -169,9 +177,11 @@ test('deleting a flag saves the chamber without it', async () => {
 test('pausing targeting keeps the rules but stops applying them', async () => {
   const server = new FakeRealm().seed({ '/': { rules: {} }, '/prod/': { rules: { beta: targeted } } }).install();
   const { user } = await renderProd(server);
-  await user.click(screen.getByRole('button', { name: 'Pause targeting for beta' }));
+  await choose(user, 'beta', 'Pause targeting');
   await user.click((await review('Pause targeting for beta')).getByRole('button', { name: 'Confirm and save' }));
-  assert.ok(await screen.findByRole('button', { name: 'Resume targeting for beta' }));
+  assert.ok(await screen.findByText(/for everyone, while targeting is off/));
+  await user.click(screen.getByRole('button', { name: 'More actions for beta' }));
+  assert.ok(await screen.findByRole('menuitem', { name: 'Resume targeting' }));
   const { targeting, ...rest } = targeted;
   assert.deepEqual(saved(server).body, { rules: { beta: { ...rest, pausedTargeting: targeting } } });
 });
@@ -194,7 +204,7 @@ test('a save the server refuses shows why, and saves nothing', async () => {
     .on((call) => (call.method === 'POST' ? failure(400, 'beta: the value breaks the constraints') : undefined))
     .install();
   const { user } = await renderProd(server);
-  await user.click(screen.getByRole('button', { name: 'Delete beta' }));
+  await choose(user, 'beta', 'Delete');
   const change = await review('Delete beta');
   await user.click(change.getByRole('button', { name: 'Confirm and save' }));
   assert.ok(await change.findByText('beta: the value breaks the constraints'));
@@ -209,7 +219,7 @@ test('a change made after someone else’s is re-applied to theirs for another r
   server.seed({ '/prod/': { rules: { beta: off, theirs: off } } });
   const theirs = server.etagOf('/prod/');
 
-  await user.click(screen.getByRole('button', { name: 'Delete beta' }));
+  await choose(user, 'beta', 'Delete');
   const change = await review('Delete beta');
   await user.click(change.getByRole('button', { name: 'Confirm and save' }));
   assert.ok(await change.findByText(/Someone else changed this chamber while you were editing/));
@@ -230,7 +240,7 @@ test('re-applying a change names the flags it would overwrite', async () => {
   // someone else turns beta on; deleting it would discard that
   server.seed({ '/prod/': { rules: { beta: { type: 'boolean', value: true } } } });
 
-  await user.click(screen.getByRole('button', { name: 'Delete beta' }));
+  await choose(user, 'beta', 'Delete');
   const change = await review('Delete beta');
   await user.click(change.getByRole('button', { name: 'Confirm and save' }));
   const warning = await change.findByText(/Someone else changed this chamber/);
@@ -245,9 +255,9 @@ test('saving removes the flags the stored chamber writes as null, and says what 
     .seed({ '/': { rules: { beta: off } }, '/prod/': { rules: { beta: null, gamma: off } } })
     .install();
   const { user } = await renderProd(server);
-  assert.ok(screen.getByRole('heading', { name: 'Flags 1' }));
+  assert.ok(screen.getByRole('heading', { name: 'Defined here 1' }));
 
-  await user.click(screen.getByRole('button', { name: 'Delete gamma' }));
+  await choose(user, 'gamma', 'Delete');
   const change = await review('Delete gamma');
   assert.ok(change.getByText(/Written as null: serves nothing here, hiding \/'s definition/));
   await user.click(change.getByRole('button', { name: 'Confirm and save' }));
@@ -258,18 +268,20 @@ test('a flag a parent sealed after it was defined here cannot be edited, only de
   const server = new FakeRealm()
     .seed({ '/': { rules: { locked: { ...off, sealed: true } } }, '/prod/': { rules: { locked: targeted } } })
     .install();
-  await renderProd(server);
+  const { user } = await renderProd(server);
   assert.ok(!screen.queryByRole('button', { name: 'Edit locked' }));
-  assert.ok(!screen.queryByRole('button', { name: 'Pause targeting for locked' }));
-  assert.ok(screen.getByRole('button', { name: 'Delete locked' }));
+  await user.click(screen.getByRole('button', { name: 'More actions for locked' }));
+  assert.deepEqual(
+    (await screen.findAllByRole('menuitem')).map((item) => item.textContent),
+    ['Delete']
+  );
 });
 
 test('overriding an inherited flag starts from the parent’s definition', async () => {
   const shared: Flag = { type: 'string', value: 'blue', description: 'the theme' };
   const server = new FakeRealm().seed({ '/': { rules: { shared } }, '/prod/': { rules: {} } }).install();
   const { user } = await renderProd(server);
-  await user.click(await details('shared'));
-  await user.click(screen.getByRole('button', { name: /Override in this chamber/ }));
+  await user.click(screen.getByRole('button', { name: 'Override shared' }));
   assert.equal((await screen.findByLabelText<HTMLInputElement>('Default (when no rule applies)')).value, 'blue');
   await user.click(screen.getByRole('button', { name: 'Review changes' }));
   await user.click((await review('Add shared')).getByRole('button', { name: 'Confirm and save' }));
@@ -289,11 +301,69 @@ test('the lifecycle filter shows the flags of one lifecycle', async () => {
   const { user } = await renderProd(server);
   const filter = screen.getByLabelText('Show flags by lifecycle');
   await user.selectOptions(filter, 'temporary');
-  assert.ok(screen.getByRole('heading', { name: 'Flags 1 of 3' }));
+  assert.ok(screen.getByRole('heading', { name: 'Defined here 1 of 3' }));
   assert.ok(!screen.queryByText('b'));
   await user.selectOptions(filter, 'unset');
   assert.ok(screen.getByText('c'));
   assert.ok(!screen.queryByText('a'));
+});
+
+test('the lifecycle filter covers inherited flags, and is offered when only they have one', async () => {
+  const server = new FakeRealm()
+    .seed({ '/': { rules: { a: { ...off, lifecycle: 'temporary' }, b: off } }, '/prod/': { rules: { c: off } } })
+    .install();
+  const { user } = await renderProd(server);
+  await user.selectOptions(screen.getByLabelText('Show flags by lifecycle'), 'temporary');
+  assert.ok(screen.getByText('a'));
+  assert.ok(!screen.queryByText('b'));
+  assert.ok(!screen.queryByText('c'));
+});
+
+test('searching finds flags, own and inherited, by key, description, or owner', async () => {
+  const server = new FakeRealm()
+    .seed({
+      '/': { rules: { 'search.ranking': off, banner: { ...off, owner: 'Research' } } },
+      '/prod/': { rules: { beta: { ...off, description: 'New search page' }, gamma: off } },
+    })
+    .install();
+  const { user } = await renderProd(server);
+  const shown = () => ['banner', 'beta', 'gamma', 'search.ranking'].filter((name) => screen.queryByText(name));
+  const search = screen.getByRole('searchbox', { name: 'Find a flag' });
+  await user.type(search, 'SEARCH');
+  assert.deepEqual(shown(), ['banner', 'beta', 'search.ranking']);
+  assert.ok(screen.getByRole('heading', { name: 'Defined here 1 of 2' }));
+
+  await user.clear(search);
+  await user.type(search, 'gam');
+  assert.deepEqual(shown(), ['gamma']);
+  assert.ok(!screen.queryByRole('heading', { name: /^From/ }));
+
+  await user.type(search, 'x');
+  assert.deepEqual(shown(), []);
+  await user.click(screen.getByRole('button', { name: 'Show every flag' }));
+  assert.equal(shown().length, 4);
+});
+
+test('the page counts the flags the chamber serves, and where they come from', async () => {
+  const counted = async (...chambers: Parameters<FakeRealm['seed']>) => {
+    const view = await renderProd(new FakeRealm().seed(...chambers).install());
+    const text = screen.getByText(/^Serves (\d|no)/).textContent;
+    view.unmount();
+    return text;
+  };
+  const none = { rules: {} };
+  assert.equal(
+    await counted({ '/': { rules: { a: off, b: off } }, '/prod/': { rules: { b: off } } }),
+    'Serves 2 flags: 1 defined here and 1 inherited.'
+  );
+  assert.equal(await counted({ '/': none, '/prod/': { rules: { b: off } } }), 'Serves 1 flag, all defined here.');
+  assert.equal(await counted({ '/': { rules: { a: off } }, '/prod/': none }), 'Serves 1 flag, all inherited.');
+  assert.equal(await counted({ '/': none, '/prod/': none }), 'Serves no flags yet.');
+  // sealed above, so the definition here is not served
+  assert.equal(
+    await counted({ '/': { rules: { a: { ...off, sealed: true } } }, '/prod/': { rules: { a: off } } }),
+    'Serves 1 flag, all inherited.'
+  );
 });
 
 test('the page warns when clients cannot load the chamber', async () => {

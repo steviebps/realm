@@ -1,69 +1,126 @@
 @import 'tailwindcss';
 @import 'flowbite-react/plugin/tailwindcss';
-@import '@fontsource-variable/instrument-sans/wdth.css';
-@import '@fontsource-variable/martian-mono/wdth.css';
+@import '@fontsource-variable/atkinson-hyperlegible-next/wght.css';
+@import '@fontsource-variable/atkinson-hyperlegible-mono/wght.css';
 @source "../.flowbite-react/class-list.json";
 
 /* Dark styles follow the operating system's color scheme. */
 @custom-variant dark (@media (prefers-color-scheme: dark));
 
 /*
- * Realm's palette. Flowbite reads its colors from these variables, so
- * overriding them re-themes every component: a cool, slightly green-tinted
- * neutral and a petrol-blue primary.
+ * Realm's palette, named for what each color is on a flag. Color is kept for
+ * what it says: blue, yellow, and pale are first the values flags serve (see
+ * FlagDrawing); blue also marks what is focused, turned on, or added, yellow a
+ * warning, and red a failure or something being removed.
  */
 :root {
-  --gray-50: #f6f8f8;
-  --gray-100: #edf1f1;
-  --gray-200: #dde3e3;
-  --gray-300: #c3cccc;
-  --gray-400: #8f9c9c;
-  --gray-500: #657373;
-  --gray-600: #4b5858;
-  --gray-700: #364141;
-  --gray-800: #212a2a;
-  --gray-900: #141a1a;
+  --cloth: #ffffff;
+  --fog: #edf0f4;
+  --line: #cfd6e0;
+  /* The border of anything to fill in or press: 3:1 on cloth and on fog. */
+  --rim: #7d8aa0;
+  --slate: #56637a;
+  --ink: #16213a;
+  --on-ink: #ffffff;
+  --edge: #16213a;
+  --pale: #c5cfdc;
+  --blue: #1b55c4;
+  --yellow: #f4b81c;
+  --red: #b80f2a;
 
-  --primary-50: #eef7f8;
-  --primary-100: #d5ecef;
-  --primary-200: #aed8de;
-  --primary-300: #7dbdc6;
-  --primary-400: #4a9ca9;
-  --primary-500: #2b7f8d;
-  --primary-600: #1c6876;
-  --primary-700: #155763;
-  --primary-800: #11454f;
-  --primary-900: #0e3840;
+  /* Flowbite's own shades, for the parts of its components theme.ts leaves alone. */
+  --gray-50: #f6f8fa;
+  --gray-100: #edf0f4;
+  --gray-200: #dde2ea;
+  --gray-300: #cfd6e0;
+  --gray-400: #7d8aa0;
+  --gray-500: #56637a;
+  --gray-600: #47536a;
+  --gray-700: #344262;
+  --gray-800: #1a2540;
+  --gray-900: #131c32;
+
+  --primary-50: #eef3fd;
+  --primary-100: #dae6fb;
+  --primary-200: #b7cef7;
+  --primary-300: #8bb0fb;
+  --primary-400: #5b93ff;
+  --primary-500: #2f6ce0;
+  --primary-600: #1b55c4;
+  --primary-700: #1b55c4;
+  --primary-800: #16469f;
+  --primary-900: #12336f;
 
   color-scheme: light dark;
   /* Native controls such as the rollout slider's thumb. */
-  accent-color: var(--primary-600);
+  accent-color: var(--blue);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --cloth: #1a2540;
+    --fog: #131c32;
+    --line: #344262;
+    --rim: #7081a6;
+    --slate: #a5b1c8;
+    --ink: #eef2f9;
+    --on-ink: #131c32;
+    --edge: #a5b1c8;
+    --pale: #4d5d7e;
+    --blue: #5b93ff;
+    --yellow: #ffc93c;
+    --red: #ff8493;
+  }
 }
 
 @theme {
-  --font-sans: 'Instrument Sans Variable', ui-sans-serif, system-ui, sans-serif;
-  --font-mono: 'Martian Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --font-sans: 'Atkinson Hyperlegible Next Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Atkinson Hyperlegible Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+}
+
+@theme inline {
+  --color-cloth: var(--cloth);
+  --color-fog: var(--fog);
+  --color-line: var(--line);
+  --color-rim: var(--rim);
+  --color-slate: var(--slate);
+  --color-ink: var(--ink);
+  --color-on-ink: var(--on-ink);
+  --color-edge: var(--edge);
+  --color-pale: var(--pale);
+  --color-blue: var(--blue);
+  --color-yellow: var(--yellow);
+  --color-red: var(--red);
 }
 
 @layer base {
   body {
-    @apply bg-gray-100 text-gray-900 antialiased dark:bg-gray-900 dark:text-gray-100;
+    @apply bg-cloth text-ink text-[15px] leading-normal antialiased;
   }
+}
 
-  h1 {
-    @apply text-2xl;
-  }
+/* The part of a stripe that reaches only the contexts a rule's conditions match. */
+@utility hatched {
+  mask-image: repeating-linear-gradient(135deg, #000 0 5px, transparent 5px 8px);
+}
 
-  h2 {
-    @apply text-xl;
-  }
+/* A page's own heading. */
+@utility page-title {
+  @apply text-[28px] leading-tight font-semibold tracking-[-0.015em] md:text-[34px];
+}
 
-  /* Martian Mono is wide; a narrower cut keeps flag keys and values compact. */
-  code,
-  kbd,
-  samp,
-  pre,
-  .font-mono {
-    font-stretch: 87.5%;
-  }
+/* A link, or a button that reads as one, inside or beside text. */
+@utility link {
+  @apply cursor-pointer rounded underline decoration-rim underline-offset-3 hover:decoration-ink;
+}
+
+/* A line of the side menu to press; the current page's is filled. */
+@utility nav-item {
+  @apply cursor-pointer rounded px-2 py-1 text-left hover:bg-ink/8 aria-[current=page]:bg-ink aria-[current=page]:font-semibold aria-[current=page]:text-on-ink;
+}
+
+/* Outside any layer, so that no component's own focus style replaces it. */
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }

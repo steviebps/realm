@@ -1,83 +1,37 @@
 import { Fragment, useId, useState } from 'react';
-import { Badge } from 'flowbite-react';
-import { HiChevronRight, HiLockClosed, HiPause } from 'react-icons/hi';
-import { Link } from 'react-router-dom';
-import { Catalog, Flag, FlagValue, FlagType } from '../models/response';
+import { Catalog, Flag } from '../models/response';
 import { summarizeConstraints } from '../utils/constraints';
-import { describeDefinition, formatValue, same } from '../utils/describe';
+import { describeDefinition, same, sayValue } from '../utils/describe';
 import { rulesOf, targetingPaused } from '../utils/flags';
 import { aboutOf, Served } from '../utils/provenance';
-import { scheduleEnded } from '../utils/schedule';
-import { encodePath } from '../utils/path';
-import { plural, trimSuffix } from '../utils/strings';
+import { plural } from '../utils/strings';
+import { ChamberRef, Name, PathLink } from './ChamberName';
+import { Chevron } from './Chevron';
+import { FlagDrawing } from './FlagDrawing';
 
-/** Rows share the table's column tracks so every column lines up. */
-const ROW = 'sm:col-span-4 sm:grid sm:grid-cols-subgrid sm:items-center';
+/** Rows share the table's column tracks, so every flag drawing starts at the same place. */
+const ROW = 'grid grid-cols-subgrid col-span-full';
 
-/** The focus ring links use across the UI. */
-const FOCUS_RING = 'rounded focus-visible:outline-2 focus-visible:outline-primary-500';
-
-/** A visual separator that screen readers read as a pause instead of a symbol. */
-export const Sep = ({ symbol = '·' }: { symbol?: string }) => (
-  <>
-    <span aria-hidden="true"> {symbol} </span>
-    <span className="sr-only">, </span>
-  </>
-);
-
-/** A chamber path or flag key in monospace, wrapping anywhere so long ones never overflow. */
-export const Mono = ({ children }: { children: React.ReactNode }) => (
-  <span className="font-mono [overflow-wrap:anywhere]">{children}</span>
-);
-
-/** A chamber named in a sentence: "this chamber" when it is the one being viewed, else its path. */
-export const ChamberRef = ({ path, here }: { path: string; here: string }) =>
-  path === here ? 'this chamber' : <Mono>{path}</Mono>;
-
-/** A link to the chamber at path, shown as the path in monospace. */
-export const PathLink = ({ path, children }: { path: string; children?: React.ReactNode }) => (
-  <Link
-    to={encodePath(trimSuffix(path, '/')) || '/'}
-    className={`text-primary-700 hover:underline dark:text-primary-300 ${FOCUS_RING}`}
-  >
-    {children}
-    <Mono>{path}</Mono>
-  </Link>
-);
-
-/** A list of flags with a column header; rows are FlagRows. */
+/** A list of flags; rows are FlagRows. Its column headers are for screen readers: each part of a row reads by itself. */
 export const FlagTable = ({
   label,
   labelledBy,
-  headerHidden,
   children,
 }: {
   label?: string;
   labelledBy?: string;
-  /** Keeps the column header for screen readers only. */
-  headerHidden?: boolean;
   children: React.ReactNode;
 }) => (
   <div
     role="table"
     aria-label={label}
     aria-labelledby={labelledBy}
-    className="sm:grid sm:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_minmax(0,3fr)_auto] sm:gap-x-4"
+    className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 lg:grid-cols-[minmax(0,300px)_minmax(0,1fr)_auto] lg:gap-x-7"
   >
-    <div
-      role="row"
-      className={
-        headerHidden
-          ? 'sr-only'
-          : `hidden border-b border-gray-200 px-4 py-2 text-xs font-medium text-gray-500 dark:border-gray-700 dark:text-gray-400 ${ROW}`
-      }
-    >
+    <div role="row" className="sr-only">
       <span role="columnheader">Flag</span>
-      <span role="columnheader">Default</span>
-      <span role="columnheader">Targeting</span>
-      <span role="columnheader" className="sr-only">
-        Actions
-      </span>
+      <span role="columnheader">Serves</span>
+      <span role="columnheader">Actions</span>
     </div>
     <div role="rowgroup" className={ROW}>
       {children}
@@ -85,44 +39,14 @@ export const FlagTable = ({
   </div>
 );
 
-/** A served value: booleans as an on/off indicator, everything else as code. */
-export const FlagValueView = ({ type, value, small }: { type: FlagType; value: FlagValue; small?: boolean }) => {
-  if (type === 'boolean') {
-    const on = value === true;
-    const size = small ? 'h-2 w-2' : 'h-2.5 w-2.5';
-    return (
-      <span className={`inline-flex items-center gap-1.5 font-mono ${small ? 'text-xs' : 'text-sm'}`}>
-        <span
-          aria-hidden="true"
-          className={
-            on
-              ? `${size} rounded-full bg-primary-600 ring-2 ring-primary-100 dark:bg-primary-400 dark:ring-primary-900`
-              : `${size} rounded-full border-2 border-gray-400 dark:border-gray-500`
-          }
-        />
-        {on ? 'true' : 'false'}
-      </span>
-    );
-  }
-  const text = formatValue(value);
-  return (
-    <code
-      className={`inline-block max-w-full truncate rounded-md bg-gray-100 px-1.5 py-0.5 align-middle text-gray-800 dark:bg-gray-700 dark:text-gray-200 ${small ? 'text-xs' : 'text-sm'}`}
-      title={text}
-    >
-      {text}
-    </code>
-  );
-};
-
-/** What a flag that overrides another definition is served instead of. */
-const InsteadOf = ({ served }: { served: Served }) => {
+/** What the definition a flag overrides is. */
+const Overrides = ({ served }: { served: Served }) => {
   const [{ path, flag: was }] = served.overrides;
   const now = served.flag;
   if (same(now, was)) {
     return (
       <span title={`Changes to it in ${path} no longer reach this chamber.`}>
-        same as <Mono>{path}</Mono>&rsquo;s definition
+        Overrides <Name>{path}</Name> with the same definition
       </span>
     );
   }
@@ -134,10 +58,10 @@ const InsteadOf = ({ served }: { served: Served }) => {
     rules === rulesOf(now).length &&
     paused === targetingPaused(now);
   return (
-    <span>
-      instead of <FlagValueView small type={was.type} value={was.value} />
-      {rules > 0 && ` · ${plural(rules, paused ? 'paused rule' : 'rule')}`}
+    <span title={`Replaces ${path}'s definition entirely: its default and all of its rules.`}>
+      Overrides <Name>{path}</Name>, which serves <Name>{sayValue(was.value)}</Name>
       {was.type !== now.type && ` (${was.type})`}
+      {rules > 0 && ` with ${plural(rules, paused ? 'paused rule' : 'rule')}`}
       {looksSame && ' (rules differ)'}
     </span>
   );
@@ -164,7 +88,7 @@ const DefinitionChain = ({ served, here, catalog }: { served: Served; here: stri
                 Overridden by <ChamberRef path={served.source} here={here} />
               </span>
               {describeDefinition(flag, catalog).map((line) => (
-                <span key={line} className="text-gray-600 dark:text-gray-400">
+                <span key={line} className="text-slate">
                   {line}
                 </span>
               ))}
@@ -188,10 +112,12 @@ const HiddenDefinitions = ({ served, here, catalog }: { served: Served; here: st
       {served.hidden.map(({ path, flag }) => (
         <li key={path} className="flex flex-col gap-x-3 sm:flex-row">
           <span className="shrink-0 sm:w-40">{path === here ? 'This chamber' : <PathLink path={path} />}</span>
-          <span className="text-gray-600 dark:text-gray-400">
-            {describeDefinition(flag, catalog).join(' · ')}
-            {flag.type !== served.flag.type && ` (${flag.type})`}
-          </span>
+          <div className="flex flex-col text-slate">
+            {describeDefinition(flag, catalog).map((line) => (
+              <span key={line}>{line}</span>
+            ))}
+            {flag.type !== served.flag.type && <span>Type differs: {flag.type}.</span>}
+          </div>
         </li>
       ))}
     </ul>
@@ -209,11 +135,26 @@ const LIFECYCLE_LABELS: Record<string, string> = {
   permanent: 'Permanent: meant to stay',
 };
 
+/** "Owned by payments, temporary": who a flag belongs to and how long it is meant to live. */
+const Belongs = ({ owner, lifecycle }: { owner?: string; lifecycle?: string }) => {
+  if (!owner && !lifecycle) return null;
+  return (
+    <p className="text-sm text-slate [overflow-wrap:anywhere]">
+      {owner && `Owned by ${owner}`}
+      {owner && lifecycle && ', '}
+      {lifecycle && (
+        <span className={owner ? '' : 'inline-block first-letter:uppercase'} title={LIFECYCLE_LABELS[lifecycle]}>
+          {lifecycle}
+        </span>
+      )}
+    </p>
+  );
+};
+
 /**
- * One flag: its key and type, the value it serves by default, and its
- * targeting at a glance. The key opens the flag's details: its definition in
- * plain language and, when it overrides other chambers' definitions, each of
- * them. A row followed by its details panel forms two table rows.
+ * One flag: what it is and where it comes from, and what it serves, drawn as a flag. The key opens the flag's details:
+ * its definition in full and, when it overrides other chambers' definitions, each of them. A row followed by its
+ * details panel forms two table rows.
  */
 export const FlagRow = ({
   name,
@@ -221,7 +162,6 @@ export const FlagRow = ({
   served,
   here,
   catalog,
-  muted,
   hiddenBy,
   actions,
   detailActions,
@@ -233,7 +173,6 @@ export const FlagRow = ({
   /** The path of the chamber being viewed. */
   here: string;
   catalog: Catalog;
-  muted?: boolean;
   /**
    * The parent that seals the flag, when this row is the chamber's own definition of it: the definition is not
    * served.
@@ -245,10 +184,7 @@ export const FlagRow = ({
 }) => {
   const [open, setOpen] = useState(false);
   const panelId = useId();
-  const rules = rulesOf(flag);
   const paused = targetingPaused(flag);
-  const rollouts = rules.filter((r) => r.rollout).length;
-  const scheduled = rules.filter((r) => r.schedule && !scheduleEnded(r.schedule)).length;
   const overridden = served?.overrides[0]?.path;
   const source = served?.source ?? here;
   const description = aboutOf(flag, served, 'description');
@@ -256,6 +192,7 @@ export const FlagRow = ({
   const lifecycle = aboutOf(flag, served, 'lifecycle');
   const bounds = open ? boundsOf(flag, served, here) : [];
   const details = [
+    { term: 'Type', about: [{ value: flag.type, from: source }] },
     { term: 'Description', about: description ? [description] : [] },
     { term: 'Owner', about: owner ? [owner] : [] },
     {
@@ -267,200 +204,113 @@ export const FlagRow = ({
   /** "(from /path/)" after what a flag says about itself when another definition says it. */
   const from = (path?: string) =>
     path && (
-      <span className="text-gray-500 dark:text-gray-400">
+      <span className="text-slate">
         {' '}
-        (from <Mono>{path}</Mono>)
+        (from <Name>{path}</Name>)
       </span>
     );
   return (
     <>
-      <div
-        role="row"
-        className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-200 px-4 py-3 first:border-t-0 dark:border-gray-700 ${ROW} ${muted ? 'text-gray-600 dark:text-gray-400' : ''}`}
-      >
-        <div role="cell" className="min-w-0 basis-full sm:basis-auto">
+      <div role="row" className={`${ROW} items-start gap-y-2.5 border-t border-line py-4 first:border-t-0`}>
+        <div role="cell" className="flex min-w-0 flex-col gap-0.5">
           <button
             type="button"
             aria-expanded={open}
             aria-controls={panelId}
             onClick={() => setOpen(!open)}
-            className={`-ml-1 flex min-h-8 max-w-full items-center gap-1 px-1 text-left font-mono text-sm font-semibold hover:text-primary-700 sm:min-h-6 dark:hover:text-primary-300 ${FOCUS_RING}`}
+            className="group flex w-fit max-w-full cursor-pointer items-start gap-1 rounded text-left text-[17px] leading-snug font-semibold underline-offset-3 hover:underline"
           >
-            <HiChevronRight
-              aria-hidden="true"
-              className={`h-4 w-4 shrink-0 text-gray-500 motion-safe:transition-transform dark:text-gray-400 ${open ? 'rotate-90' : ''}`}
-            />
-            <span className="truncate" title={name}>
-              {name}
-            </span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
             <span className="sr-only"> details</span>
+            <Chevron open={open} />
           </button>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-5 text-xs text-gray-500 dark:text-gray-400">
-            {flag.type}
-            {overridden && (
-              <Badge
-                color="info"
-                size="xs"
-                className="inline-flex align-middle font-medium hover:bg-primary-100 dark:hover:bg-primary-900"
-                title={`Replaces ${overridden}'s definition entirely: its default and all of its rules.`}
-              >
-                Overrides <Mono>{overridden}</Mono>
-              </Badge>
-            )}
-            {flag.sealed && !hiddenBy && (
-              <Badge
-                color="purple"
-                size="xs"
-                className="inline-flex align-middle font-medium"
-                title={`Chambers below ${source} can't override it.`}
-              >
-                <span className="inline-flex items-center gap-1">
-                  <HiLockClosed aria-hidden="true" className="h-3 w-3" />
-                  Sealed
-                </span>
-              </Badge>
-            )}
-            {paused && (
-              <Badge
-                color="warning"
-                size="xs"
-                className="inline-flex align-middle font-medium"
-                title="Its rules are kept but not applied: every context gets the default."
-              >
-                <span className="inline-flex items-center gap-1">
-                  <HiPause aria-hidden="true" className="h-3 w-3" />
-                  Targeting off
-                </span>
-              </Badge>
-            )}
-            {hiddenBy && (
-              <Badge
-                color="warning"
-                size="xs"
-                className="inline-flex align-middle font-medium"
-                title={`${hiddenBy} seals this flag, so its definition is served here instead of this one.`}
-              >
-                Hidden: sealed by <Mono>{hiddenBy}</Mono>
-              </Badge>
-            )}
-            {lifecycle && (
-              <Badge
-                color={lifecycle.value === 'temporary' ? 'indigo' : 'gray'}
-                size="xs"
-                className="inline-flex align-middle font-medium capitalize"
-                title={LIFECYCLE_LABELS[lifecycle.value] ?? lifecycle.value}
-              >
-                {lifecycle.value}
-              </Badge>
-            )}
-          </div>
           {description && (
-            <p
-              className="line-clamp-2 pl-5 text-xs text-gray-600 [overflow-wrap:anywhere] dark:text-gray-400"
-              title={description.value}
-            >
+            <p className="line-clamp-2 text-sm text-slate [overflow-wrap:anywhere]" title={description.value}>
               {description.value}
             </p>
           )}
-        </div>
-        <div role="cell" className="flex min-w-0 flex-col items-start gap-1">
-          <FlagValueView type={flag.type} value={flag.value} />
-          {served && served.overrides.length > 0 && (
-            <span className="text-xs text-gray-600 dark:text-gray-400">
-              <InsteadOf served={served} />
-            </span>
-          )}
-        </div>
-        <div
-          role="cell"
-          className={`text-sm text-gray-600 dark:text-gray-400 ${rules.length ? '' : 'hidden sm:block'}`}
-        >
-          {rules.length === 0 ? (
-            <span className="text-gray-500 dark:text-gray-400">None</span>
-          ) : paused ? (
-            <>
-              Off: serves the default
-              <span className="block text-xs text-gray-500 dark:text-gray-400">
-                {plural(rules.length, 'rule')} kept
-              </span>
-            </>
+          <Belongs owner={owner?.value} lifecycle={lifecycle?.value} />
+          {hiddenBy ? (
+            <p className="text-sm" title={`${hiddenBy}'s definition is served here instead of this one.`}>
+              Not served, because <Name>{hiddenBy}</Name> seals it
+            </p>
           ) : (
             <>
-              {plural(rules.length, 'rule')}
-              {rollouts > 0 && (
-                <span className="block text-xs text-gray-500 dark:text-gray-400">
-                  {rollouts === rules.length ? 'gradual rollout' : `${rollouts} with gradual rollout`}
-                </span>
+              {overridden && (
+                <p className="text-sm">
+                  <Overrides served={served} />
+                </p>
               )}
-              {scheduled > 0 && (
-                <span className="block text-xs text-gray-500 dark:text-gray-400">
-                  {scheduled === rules.length ? 'scheduled' : `${scheduled} scheduled`}
-                </span>
+              {flag.sealed && (
+                <p className="text-sm">
+                  {source === here ? (
+                    <>Sealed, so chambers below can&rsquo;t override it</>
+                  ) : (
+                    <>
+                      Sealed by <Name>{source}</Name>, so it can&rsquo;t be overridden here
+                    </>
+                  )}
+                </p>
               )}
             </>
           )}
         </div>
-        <div role="cell" className="ml-auto flex gap-1.5">
+        <div role="cell" className="order-last col-span-full lg:order-none lg:col-span-1">
+          <FlagDrawing name={name} flag={flag} catalog={catalog} />
+        </div>
+        <div role="cell" className="flex justify-end gap-1.5">
           {actions}
         </div>
       </div>
       {/* The row stays for aria-controls; its contents are built only when opened. */}
-      <div role="row" id={panelId} hidden={!open} className={ROW}>
+      <div role="row" id={panelId} hidden={!open} className="col-span-full">
         {open && (
-          <div role="cell" aria-colspan={4} className="px-4 pb-4 sm:col-span-4">
-            <div className="ml-1.5 flex flex-col gap-3 border-l-2 border-gray-300 pl-4 text-sm text-gray-700 dark:border-gray-600 dark:text-gray-300">
-              {details.length > 0 && (
-                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-                  {details.map(({ term, about }) => (
-                    <Fragment key={term}>
-                      <dt className="text-gray-500 dark:text-gray-400">{term}</dt>
-                      <dd className="flex flex-col">
-                        {about.map((a) => (
-                          <span key={a.from ?? ''} className="whitespace-pre-line [overflow-wrap:anywhere]">
-                            {a.value}
-                            {a.from !== source && from(a.from)}
-                          </span>
-                        ))}
-                      </dd>
-                    </Fragment>
-                  ))}
-                </dl>
-              )}
-              <div className="flex flex-col">
-                {describeDefinition(flag, catalog).map((line) => (
-                  <span key={line}>{line}</span>
-                ))}
-              </div>
-              {hiddenBy && (
-                <p>
-                  Not served: <PathLink path={hiddenBy} /> seals <Mono>{name}</Mono>, so its definition is served here
-                  instead. This definition was saved before the seal. It can be deleted, but not changed.
-                </p>
-              )}
-              {flag.sealed && !hiddenBy && (
-                <p>
-                  Sealed: chambers below <ChamberRef path={source} here={here} /> can&rsquo;t override it.
-                </p>
-              )}
-              {paused && !hiddenBy && !flag.sealed && (
-                <p>
-                  Chambers below <ChamberRef path={source} here={here} /> that override <Mono>{name}</Mono> still serve
-                  their own definitions. Seal it to serve this one everywhere below.
-                </p>
-              )}
-              {served && served.overrides.length > 0 && (
-                <DefinitionChain served={served} here={here} catalog={catalog} />
-              )}
-              {served && served.hidden.length > 0 && (
-                <HiddenDefinitions served={served} here={here} catalog={catalog} />
-              )}
-              {served && served.source === here && overridden && (
-                <p>
-                  If you delete it here, this chamber serves <Mono>{overridden}</Mono>&rsquo;s definition again.
-                </p>
-              )}
-              {detailActions}
+          <div role="cell" aria-colspan={3} className="mb-5 flex flex-col gap-3 rounded bg-fog px-5 py-4 text-sm">
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+              {details.map(({ term, about }) => (
+                <Fragment key={term}>
+                  <dt className="text-slate">{term}</dt>
+                  <dd className="flex flex-col">
+                    {about.map((a) => (
+                      <span key={a.from ?? ''} className="whitespace-pre-line [overflow-wrap:anywhere]">
+                        {a.value}
+                        {a.from !== source && from(a.from)}
+                      </span>
+                    ))}
+                  </dd>
+                </Fragment>
+              ))}
+            </dl>
+            <div className="flex flex-col [overflow-wrap:anywhere]">
+              {describeDefinition(flag, catalog).map((line) => (
+                <span key={line}>{line}</span>
+              ))}
             </div>
+            {hiddenBy && (
+              <p>
+                Not served: <PathLink path={hiddenBy} /> seals <Name>{name}</Name>, so its definition is served here
+                instead. This definition was saved before the seal. It can be deleted, but not changed.
+              </p>
+            )}
+            {flag.sealed && !hiddenBy && (
+              <p>
+                Sealed: chambers below <ChamberRef path={source} here={here} /> can&rsquo;t override it.
+              </p>
+            )}
+            {paused && !hiddenBy && !flag.sealed && (
+              <p>
+                Chambers below <ChamberRef path={source} here={here} /> that override <Name>{name}</Name> still serve
+                their own definitions. Seal it to serve this one everywhere below.
+              </p>
+            )}
+            {served && served.overrides.length > 0 && <DefinitionChain served={served} here={here} catalog={catalog} />}
+            {served && served.hidden.length > 0 && <HiddenDefinitions served={served} here={here} catalog={catalog} />}
+            {served && served.source === here && overridden && (
+              <p>
+                If you delete it here, this chamber serves <Name>{overridden}</Name>&rsquo;s definition again.
+              </p>
+            )}
+            {detailActions}
           </div>
         )}
       </div>

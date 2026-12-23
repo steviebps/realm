@@ -42,7 +42,7 @@ export const ValuesPicker = ({ attribute, values, catalog, onChange }: Props) =>
       {values.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {values.map((v) => (
-            <Badge key={v} color={known[v] ? 'info' : 'gray'} title={v} className="flex items-center">
+            <Badge key={v} color="gray" title={v} className="flex items-center">
               {labelFor(catalog, attribute, v)}
               <button
                 type="button"
