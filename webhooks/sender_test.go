@@ -3,11 +3,18 @@ package webhooks
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -294,6 +301,38 @@ func TestStorageDown(t *testing.T) {
 	})
 }
 
+// TestStorageHangs checks that a request the storage never answers holds up
+// the sender only for a while.
+func TestStorageHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, site := newMemory(), &website{}
+		site.answer = func(n int, _ *http.Request) (*http.Response, error) {
+			if n == 1 {
+				store.setHung(true) // the notes of this call cannot be deleted
+			}
+			return respond(204), nil
+		}
+		s := newServer(t, store, site.as("a"), "/prod/")
+		s.start()
+		s.change("/prod/a/")
+		time.Sleep(3 * time.Second)
+		store.setHung(false) // for later requests: the one in flight stays lost
+		time.Sleep(time.Minute)
+		checkCalls(t, site.received(), []string{"/prod/a/"}, []string{"/prod/a/"})
+		checkNotes(t, s)
+
+		// and when it is the note that cannot be read
+		// (the change wakes the sender, which finds the storage hung)
+		s.change("/prod/b/")
+		store.setHung(true)
+		time.Sleep(time.Second)
+		store.setHung(false)
+		time.Sleep(time.Minute)
+		checkCalls(t, site.received()[2:], []string{"/prod/b/"})
+		checkNotes(t, s)
+	})
+}
+
 // TestNotesRealmDidNotWrite checks that what someone else wrote among the
 // notes does no more than cause a refresh, and never of a path outside the
 // webhook's.
@@ -304,8 +343,7 @@ func TestNotesRealmDidNotWrite(t *testing.T) {
 		for key, value := range map[string]string{
 			noteKey("site", "/prod/a/"):        `"what is this"`,
 			noteKey("site", "/staging/"):       `{"id":"1"}`,
-			notesKey("site") + "%zz/":          `{}`,
-			noteKey("site", "prod/no-slashes"): `{}`,
+			notesKey("site") + "prod/no-slash": `{}`,
 			noteKey("removed", "/prod/a/"):     `{}`,
 		} {
 			if err := store.Put(context.Background(), storage.StorageEntry{Key: key, Value: []byte(value)}); err != nil {
@@ -357,4 +395,36 @@ func TestLogs(t *testing.T) {
 			t.Errorf("the log does not say which webhook failed, and why:\n%s", out)
 		}
 	})
+}
+
+// TestUnreachable checks what is said of a website that cannot be reached:
+// why, and nothing of its URL, whose host may hold a token too.
+func TestUnreachable(t *testing.T) {
+	const host = "hunter2.example.com"
+	certificate := func(err error) error { return &tls.CertificateVerificationError{Err: err} }
+	for _, tt := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"no such host", &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: host, Server: "10.0.0.2:53", IsNotFound: true}}, "no such host"},
+		{"refused", &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 7), Port: 3000}, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, "refused"},
+		{"a certificate for another host", certificate(x509.HostnameError{Certificate: &x509.Certificate{DNSNames: []string{"www.example.com"}}, Host: host}), "certificate"},
+		{"an unknown authority", certificate(x509.UnknownAuthorityError{}), "unknown authority"},
+		{"an error that names the host", errors.New("no route to HUNTER2.example.com"), "could not be reached"},
+		{"closed", io.ErrUnexpectedEOF, "unexpected EOF"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			site := roundTripper(func(*http.Request) (*http.Response, error) { return nil, tt.err })
+			s := newServer(t, newMemory(), site, "/prod/")
+			s.hooks.hooks[0].url = "https://" + host + "/"
+			_, err := newSender(s.hooks, s.hooks.hooks[0]).post(t.Context(), batch{}, time.Now())
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("the failure is %v, want one with %q", err, tt.want)
+			}
+			if strings.Contains(strings.ToLower(err.Error()), "hunter2") || strings.Contains(err.Error(), "10.0.0.7") {
+				t.Errorf("the failure says where the website is: %v", err)
+			}
+		})
+	}
 }

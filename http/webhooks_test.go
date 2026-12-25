@@ -60,7 +60,7 @@ func TestWritesLeaveNotes(t *testing.T) {
 	var announced []string
 	w := newChamberWriter(chambers, newWebhooks(t, chambers, "https://www.example.com/", "/prod/a/"), func(keys ...string) { announced = append(announced, keys...) })
 	noteOf := func(path string) string {
-		return "/_realm/webhooks/notes/site/" + strings.ReplaceAll(path, "/", "%2F") + "/"
+		return "/_realm/webhooks/notes/site" + path
 	}
 	for _, tt := range []struct {
 		name string
@@ -70,12 +70,12 @@ func TestWritesLeaveNotes(t *testing.T) {
 		// change is the chamber's first change
 		change string
 	}{
-		{"a PUT above", writeRequest{Path: "/prod/", Operation: PutOperation, Body: mustChamber(t, `{"rules":{}}`)}, "/prod/a/", "put /prod/"},
+		{"a PUT above", writeRequest{Path: "/prod/", Operation: PutOperation, Body: mustChamber(t, `{"rules":{}}`)}, "/prod/", "put /prod/"},
 		{"a PUT", writeRequest{Path: "/prod/a/x/", Operation: PutOperation, Body: mustChamber(t, `{"rules":{}}`)}, "/prod/a/x/", "put /prod/a/x/"},
 		{"a PATCH", writeRequest{Path: "/prod/a/x/", Operation: PatchOperation, Body: mustChamber(t, `{"rules":{}}`)}, "/prod/a/x/", "put /prod/a/x/"},
 		{"a PUT beside", writeRequest{Path: "/prod/b/", Operation: PutOperation, Body: mustChamber(t, `{"rules":{}}`)}, "", "put /prod/b/"},
 		{"a recursive DELETE", writeRequest{Path: "/prod/a/", Operation: DeleteOperation, Recursive: true}, "/prod/a/", "delete /prod/a/x/"},
-		{"a DELETE", writeRequest{Path: "/prod/", Operation: DeleteOperation}, "/prod/a/", "delete /prod/"},
+		{"a DELETE", writeRequest{Path: "/prod/", Operation: DeleteOperation}, "/prod/", "delete /prod/"},
 	} {
 		strg.ops, announced = nil, nil
 		if _, err := w.Write(ctx, tt.req); err != nil {

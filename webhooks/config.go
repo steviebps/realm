@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/steviebps/realm/pkg/storage"
@@ -15,12 +16,12 @@ import (
 // Config is one webhook, as the server's config lists it (server.webhooks).
 type Config struct {
 	// Name names the webhook in storage, logs, and metrics: lowercase
-	// letters, digits, and "-". No two webhooks may share one.
+	// letters, digits, and "-", at most maxName. No two webhooks may share one.
 	Name string `json:"name"`
 	// URL is where realm calls, with http or https. It may be a reference
 	// (utils.ResolveRef), for a URL that holds a token.
 	URL string `json:"url"`
-	// Paths are the chamber paths the website uses: at least one, and none
+	// Paths are the chamber paths the website uses: 1 to maxPaths, and none
 	// at or below another.
 	Paths []string `json:"paths"`
 	// Secret refers to the secret that signs the calls (see NewSecret). No
@@ -114,6 +115,10 @@ func parseConfigs(configs []Config) ([]*hook, error) {
 	return hooks, nil
 }
 
+// maxName is the longest name, in bytes: some storage keeps it as the name of
+// a directory.
+const maxName = 64
+
 func checkName(name string) error {
 	if name == "" {
 		return errors.New("needs a name")
@@ -122,6 +127,9 @@ func checkName(name string) error {
 		if c != '-' && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
 			return fmt.Errorf("the name %q may hold only lowercase letters, digits, and \"-\"", name)
 		}
+	}
+	if len(name) > maxName {
+		return fmt.Errorf("the name %q is longer than %d characters", name, maxName)
 	}
 	return nil
 }
@@ -139,10 +147,14 @@ func parseURL(ref string) (string, error) {
 	return raw, nil
 }
 
-// parsePaths returns paths in canonical form.
+// parsePaths returns paths in canonical form, sorted.
 func parsePaths(paths []string) ([]string, error) {
 	if len(paths) == 0 {
 		return nil, errors.New("paths must name at least one chamber path")
+	}
+	// a change above them all is one note, which a call sends whole
+	if len(paths) > maxPaths {
+		return nil, fmt.Errorf("paths may name at most %d chamber paths; list one above them instead", maxPaths)
 	}
 	out := make([]string, len(paths))
 	for i, p := range paths {
@@ -159,5 +171,6 @@ func parsePaths(paths []string) ([]string, error) {
 			}
 		}
 	}
+	slices.Sort(out)
 	return out, nil
 }

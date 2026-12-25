@@ -49,15 +49,20 @@ type batch struct {
 }
 
 // newBatch returns the first call's worth of notes, which must be sorted by
-// path: at most max paths, each standing for the notes at and below it.
-func newBatch(notes []*pending, max int) batch {
+// path: those whose paths, as sent gives them for each note's, number at most
+// max. No single note may need more.
+func newBatch(notes []*pending, max int, sent func(path string) []string) batch {
 	var b batch
+	var top string // the path of the last note that added paths
 	for _, n := range notes {
-		if last := len(b.paths) - 1; last < 0 || !strings.HasPrefix(n.path, b.paths[last]) {
-			if len(b.paths) == max {
+		// sent for top is every path of the webhook's at or below it, or top
+		// itself, so it stands for the notes below top, which follow it
+		if len(b.notes) == 0 || !strings.HasPrefix(n.path, top) {
+			paths := sent(n.path)
+			if len(b.paths)+len(paths) > max {
 				break
 			}
-			b.paths = append(b.paths, n.path)
+			b.paths, top = append(b.paths, paths...), n.path
 		}
 		b.notes = append(b.notes, n)
 	}

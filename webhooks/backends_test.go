@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,6 +146,44 @@ func TestChangesRaceCalls(t *testing.T) {
 		}
 		receive(t, last, "the call for the last change")
 	})
+}
+
+// TestNotesFitEveryBackend checks that a webhook never makes a backend refuse
+// a write that it would take without one: a note's key must be one it can
+// store, and the notes must fit in one transaction.
+func TestNotesFitEveryBackend(t *testing.T) {
+	name := strings.Repeat("x", 100)
+	deep := "/prod/" + strings.Repeat(name+"/", 5)
+	for _, tt := range []struct {
+		name   string
+		paths  []string
+		change string
+		want   []string
+	}{
+		{"above as many paths as a webhook may have", manyPaths(maxPaths), "/prod/", manyPaths(maxPaths)},
+		{"above a path that not every backend can store", []string{"/prod/urn:tenant:a/"}, "/prod/", []string{"/prod/urn:tenant:a/"}},
+		{"at a path longer than a file's name", []string{"/prod/"}, deep, []string{deep}},
+		{"at the root", []string{"/"}, "/", []string{"/"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			forEachBackend(t, func(t *testing.T, store storage.Storage) {
+				called, site := make(chan struct{}, 10), &website{}
+				site.answer = func(int, *http.Request) (*http.Response, error) {
+					called <- struct{}{}
+					return respond(204), nil
+				}
+				s := newServer(t, store, site.as("a"), tt.paths...)
+				s.hooks.timing = shortTiming
+				s.start()
+				s.change(tt.change)
+				if t.Failed() {
+					return
+				}
+				receive(t, called, "the call")
+				checkCalls(t, site.received()[:1], tt.want)
+			})
+		})
+	}
 }
 
 // TestSenderDiesOnSharedBackends is TestSenderDies on real storage.

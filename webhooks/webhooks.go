@@ -155,8 +155,9 @@ const maxDirty = 100
 
 // hook is one webhook.
 type hook struct {
-	name  string
-	url   string
+	name string
+	url  string
+	// paths are sorted, none below another, and at most maxPaths.
 	paths []string
 	// keys sign the calls.
 	keys [][]byte

@@ -3,10 +3,12 @@ package webhooks
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -31,6 +33,10 @@ const (
 	// below the changes etcd allows in a transaction (--max-txn-ops, 128 by
 	// default).
 	deleteBatch = 50
+	// storageTimeout bounds each request to the storage. A sender that waited
+	// for one that is never answered would make no more calls, and hold up
+	// the writes that change the notes it is deleting.
+	storageTimeout = 30 * time.Second
 	// maxResponse is how much of a response is read, so that its connection
 	// can be used again.
 	maxResponse = 64 << 10
@@ -133,7 +139,7 @@ func (s *sender) refresh(ctx context.Context) error {
 		return s.list(ctx)
 	}
 	for _, p := range paths {
-		entry, err := storage.GetOptional(ctx, s.store, noteKey(s.name, p))
+		entry, err := s.read(ctx, p)
 		if err != nil {
 			return err
 		}
@@ -146,13 +152,27 @@ func (s *sender) refresh(ctx context.Context) error {
 	return nil
 }
 
+// read returns the note stored for path, or nil.
+func (s *sender) read(ctx context.Context, path string) (*storage.StorageEntry, error) {
+	ctx, cancel := context.WithTimeout(ctx, storageTimeout)
+	defer cancel()
+	return storage.GetOptional(ctx, s.store, noteKey(s.name, path))
+}
+
 // list reads every note afresh.
 func (s *sender) list(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// how long a list takes depends on how many notes there are, so it is
+	// the wait for each that is bounded
+	timeout := time.AfterFunc(storageTimeout, cancel)
+	defer timeout.Stop()
 	stored := map[string]bool{}
 	for entry, err := range storage.Entries(ctx, s.store, notesKey(s.name)) {
 		if err != nil {
 			return err
 		}
+		timeout.Reset(storageTimeout)
 		if _, path, ok := parseNoteKey(entry.Key); ok {
 			stored[path] = true
 			s.see(path, entry)
@@ -168,9 +188,9 @@ func (s *sender) list(ctx context.Context) error {
 
 // see takes in the note stored for path.
 func (s *sender) see(path string, entry *storage.StorageEntry) {
-	// A note outside the webhook's paths is left alone: a replica that has a
-	// newer config than this one's may have saved it.
-	if !s.covers(path) {
+	// A note the webhook would not hear of is left alone: a replica that has
+	// a newer config than this one's may have saved it.
+	if !s.hears(path, true) {
 		return
 	}
 	n, now := s.notes[path], time.Now()
@@ -241,7 +261,7 @@ func (s *sender) ready(now time.Time) []*pending {
 // call carried; when it fails, it sets when to call again.
 func (s *sender) call(ctx context.Context) {
 	now := time.Now()
-	b := newBatch(s.ready(now), maxPaths)
+	b := newBatch(s.ready(now), maxPaths, s.sent)
 	retryAfter, err := s.post(ctx, b, now)
 	if err == nil {
 		if err = s.finish(ctx, b, now); err != nil {
@@ -285,12 +305,13 @@ func (s *sender) finish(ctx context.Context, b batch, now time.Time) error {
 			keys[i] = noteKey(s.name, n.path)
 		}
 		var replaced []string
-		err := storage.Update(ctx, s.store, keys, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
+		updateCtx, cancel := context.WithTimeout(ctx, storageTimeout)
+		err := storage.Update(updateCtx, s.store, keys, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
 			replaced = nil
 			var ops []storage.Op
 			for i, n := range chunk {
 				switch entry := cur[keys[i]]; {
-				case entry == nil:
+				case entry == nil: // another sender deleted it
 				case string(entry.Value) == n.value:
 					ops = append(ops, storage.Op{Key: keys[i]})
 				default:
@@ -299,6 +320,7 @@ func (s *sender) finish(ctx context.Context, b batch, now time.Time) error {
 			}
 			return ops, nil
 		})
+		cancel()
 		if err != nil {
 			return err
 		}
@@ -316,6 +338,28 @@ func (s *sender) finish(ctx context.Context, b batch, now time.Time) error {
 type statusError struct{ status string }
 
 func (e *statusError) Error() string { return "the website answered " + e.status }
+
+// unreachable returns why http.Client failed to call a URL on host with err,
+// without what says where the URL is, which may hold a token even in its
+// host.
+func unreachable(err error, host string) error {
+	if e, ok := errors.AsType[*url.Error](err); ok {
+		err = e.Err
+	}
+	if e, ok := errors.AsType[*net.DNSError](err); ok {
+		return errors.New("the website's host could not be looked up: " + e.Err)
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return errors.New("the website's certificate is for another host")
+	}
+	if e, ok := errors.AsType[*net.OpError](err); ok {
+		err = fmt.Errorf("%s: %w", e.Op, e.Err)
+	}
+	if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(host)) {
+		return errors.New("the website could not be reached")
+	}
+	return err
+}
 
 // post calls the webhook for b. A failure's retryAfter is how long the
 // website asked realm to wait. Its errors do not hold the URL.
@@ -344,10 +388,7 @@ func (s *sender) post(ctx context.Context, b batch, now time.Time) (retryAfter t
 	res, err := s.client.Do(req)
 	if err != nil {
 		outcome = "unreachable"
-		// what http.Client adds to the cause is the URL
-		if ue, ok := errors.AsType[*url.Error](err); ok {
-			err = ue.Err
-		}
+		err = unreachable(err, req.URL.Hostname())
 		if ctx.Err() == context.DeadlineExceeded {
 			err = fmt.Errorf("the website did not answer within %v", s.timing.call)
 		}

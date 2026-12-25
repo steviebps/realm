@@ -3,6 +3,7 @@ package webhooks
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -49,7 +50,7 @@ func TestHears(t *testing.T) {
 		{"the root", []string{"/prod/tenants/a/"}, true, "/", false, []string{"/prod/tenants/a/"}},
 		{"beside its path", []string{"/prod/tenants/a/"}, true, "/prod/tenants/b/", false, nil},
 		{"a name that begins as its own", []string{"/prod/tenants/a/"}, true, "/prod/tenants/ab/", false, nil},
-		{"above several of its paths", []string{"/prod/b/", "/staging/", "/prod/a/"}, true, "/prod/", false, []string{"/prod/b/", "/prod/a/"}},
+		{"above several of its paths", []string{"/prod/b/", "/staging/", "/prod/a/"}, true, "/prod/", false, []string{"/prod/a/", "/prod/b/"}},
 		{"above, without inheritance", []string{"/prod/tenants/a/"}, false, "/prod/", false, nil},
 		{"below, without inheritance", []string{"/prod/tenants/a/"}, false, "/prod/tenants/a/loc-7/", false, []string{"/prod/tenants/a/loc-7/"}},
 		{"a recursive delete above, without inheritance", []string{"/prod/tenants/a/"}, false, "/prod/", true, []string{"/prod/tenants/a/"}},
@@ -59,16 +60,53 @@ func TestHears(t *testing.T) {
 			s := newServer(t, newMemory(), nil, tt.paths...)
 			s.hooks.chambers = storage.NewChambers(s.store, tt.inherit)
 			notes := s.hooks.Notes(tt.change, tt.recursive)
-			var got []string
-			for _, key := range notes.Keys() {
-				name, path, ok := parseNoteKey(key)
-				if !ok || name != "site" || !storage.IsReservedPath(key) {
-					t.Errorf("the note's key is %s", key)
+			if len(tt.want) == 0 {
+				if len(notes.Keys()) != 0 {
+					t.Errorf("the change leaves %v, want no note", notes.Keys())
 				}
-				got = append(got, path)
+				return
 			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("sent %v, want %v", got, tt.want)
+			// however many of its paths the change reaches
+			if len(notes.Keys()) != 1 {
+				t.Fatalf("the change leaves %v, want one note", notes.Keys())
+			}
+			name, path, ok := parseNoteKey(notes.Keys()[0])
+			if !ok || name != "site" || path != tt.change || !storage.IsReservedPath(notes.Keys()[0]) {
+				t.Errorf("the note's key is %s", notes.Keys()[0])
+			}
+			if b := newBatch([]*pending{{path: path}}, maxPaths, s.hooks.hooks[0].sent); !slices.Equal(b.paths, tt.want) {
+				t.Errorf("sent %v, want %v", b.paths, tt.want)
+			}
+		})
+	}
+}
+
+// TestBatch checks which notes a call carries, and that its paths are sorted,
+// with none below another.
+func TestBatch(t *testing.T) {
+	h := &hook{paths: []string{"/prod/a/", "/prod/b/", "/staging/"}}
+	for _, tt := range []struct {
+		name  string
+		notes []string
+		max   int
+		// carried is how many of the notes the call carries, from the first
+		carried int
+		want    []string
+	}{
+		{"one above some of the paths, and what is below it", []string{"/prod/", "/prod/a/", "/prod/a/x/", "/prod/b/y/", "/staging/z/"}, 3, 5, []string{"/prod/a/", "/prod/b/", "/staging/z/"}},
+		{"no more than fit", []string{"/prod/a/x/", "/prod/a/y/", "/prod/a/y/z/", "/prod/b/"}, 2, 3, []string{"/prod/a/x/", "/prod/a/y/"}},
+		{"none of one that does not fit whole", []string{"/a/", "/prod/"}, 2, 2, []string{"/prod/a/", "/prod/b/"}},
+		{"one above all of the paths", []string{"/", "/prod/", "/staging/z/"}, 3, 3, []string{"/prod/a/", "/prod/b/", "/staging/"}},
+		{"names that begin alike", []string{"/staging/a/", "/staging/a/x/", "/staging/ab/"}, 3, 3, []string{"/staging/a/", "/staging/ab/"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var notes []*pending
+			for _, p := range tt.notes {
+				notes = append(notes, &pending{path: p})
+			}
+			b := newBatch(notes, tt.max, h.sent)
+			if len(b.notes) != tt.carried || !slices.Equal(b.paths, tt.want) {
+				t.Errorf("carries %d notes, and sends %v; want %d and %v", len(b.notes), b.paths, tt.carried, tt.want)
 			}
 		})
 	}
@@ -116,6 +154,15 @@ func TestWakeIsBounded(t *testing.T) {
 	}
 }
 
+// manyPaths returns n paths below /prod/.
+func manyPaths(n int) []string {
+	paths := make([]string, n)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("/prod/%04d/", i)
+	}
+	return paths
+}
+
 func TestConfig(t *testing.T) {
 	ref, secret := secretRef(t, "SITE_SECRET")
 	other, _ := secretRef(t, "OTHER_SECRET")
@@ -143,12 +190,15 @@ func TestConfig(t *testing.T) {
 		{"no name", site(func(c *Config) { c.Name = "" }), "webhooks[0]: needs a name"},
 		{"a name with a slash", site(func(c *Config) { c.Name = "a/b" }), "lowercase"},
 		{"a name in upper case", site(func(c *Config) { c.Name = "Site" }), "lowercase"},
+		{"a name too long for a file's", site(func(c *Config) { c.Name = strings.Repeat("a", maxName+1) }), "longer than"},
 		{"a name used twice", append(site(func(*Config) {}), site(func(c *Config) { c.Secret = other })...), "two webhooks"},
 		{"no URL", site(func(c *Config) { c.URL = "" }), "url must be"},
 		{"a URL that is not http", site(func(c *Config) { c.URL = "${BAD_URL}" }), "url must be"},
 		{"a URL that does not parse", site(func(c *Config) { c.URL = "https://hunter2 example.com/" }), "url must be"},
 		{"a URL whose variable is unset", site(func(c *Config) { c.URL = "${NO_SUCH_URL}" }), "NO_SUCH_URL"},
 		{"no paths", site(func(c *Config) { c.Paths = nil }), "at least one"},
+		{"as many paths as a call holds", site(func(c *Config) { c.Paths = manyPaths(maxPaths) }), ""},
+		{"more paths than a call holds", site(func(c *Config) { c.Paths = manyPaths(maxPaths + 1) }), "at most 500"},
 		{"a path below another", site(func(c *Config) { c.Paths = []string{"/prod/a/", "/prod/"} }), "overlap"},
 		{"a path twice", site(func(c *Config) { c.Paths = []string{"/prod", "/prod/"} }), "overlap"},
 		{"a parent reference", site(func(c *Config) { c.Paths = []string{"/prod/../"} }), "parents"},

@@ -4,7 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,26 +26,24 @@ type note struct {
 	Time time.Time `json:"time"`
 }
 
-// notesKey is the prefix of the notes of the webhook name.
+// notesKey is the prefix of the notes of the webhook name, and the key of its
+// note of "/".
 func notesKey(name string) string { return notesPrefix + name + "/" }
 
-func noteKey(name, path string) string {
-	return notesKey(name) + url.PathEscape(path) + "/"
-}
+// noteKey is the key of the note of the canonical path. It holds the path as
+// it is, so that any storage that can keep the chamber can keep the note.
+func noteKey(name, path string) string { return notesPrefix + name + path }
 
 // parseNoteKey returns the webhook and path of the note at key; ok is false
 // when key is not a note's.
 func parseNoteKey(key string) (name, path string, ok bool) {
 	rest, ok := strings.CutPrefix(key, notesPrefix)
-	if !ok {
+	i := strings.Index(rest, "/")
+	if !ok || i < 0 {
 		return "", "", false
 	}
-	name, escaped, ok := strings.Cut(rest, "/")
-	if !ok {
-		return "", "", false
-	}
-	path, err := url.PathUnescape(strings.TrimSuffix(escaped, "/"))
-	return name, path, err == nil && utils.CanonicalPath(path) == path
+	name, path = rest[:i], rest[i:]
+	return name, path, utils.CanonicalPath(path) == path
 }
 
 // Notes are the notes one change of a chamber leaves, for the storage.Update
@@ -63,8 +61,8 @@ func (w *Webhooks) Notes(path string, recursive bool) Notes {
 	}
 	var n Notes
 	for _, h := range w.hooks {
-		for _, sent := range h.hears(path, recursive || w.chambers.Inheritable()) {
-			n.keys = append(n.keys, noteKey(h.name, sent))
+		if h.hears(path, recursive || w.chambers.Inheritable()) {
+			n.keys = append(n.keys, noteKey(h.name, path))
 		}
 	}
 	if len(n.keys) > 0 {
@@ -99,29 +97,27 @@ func (n Notes) Ops(t time.Time) ([]storage.Op, error) {
 	return ops, nil
 }
 
-// hears returns the paths the webhook is sent for a change at the canonical
+// hears reports whether the webhook hears of a change at the canonical path:
+// one within its paths, or above one of them when the change reaches below.
+func (h *hook) hears(path string, reachesBelow bool) bool {
+	return slices.ContainsFunc(h.paths, func(p string) bool {
+		return strings.HasPrefix(path, p) || (reachesBelow && strings.HasPrefix(p, path))
+	})
+}
+
+// sent returns the paths the webhook is sent for a note of the canonical
 // path: path itself when it is within one of the webhook's, or else each of
-// the webhook's paths below it, when the change reaches below.
-func (h *hook) hears(path string, reachesBelow bool) []string {
-	var sent []string
+// the webhook's paths below it, sorted. There are none for a note the webhook
+// would not hear of now, left before its paths were changed in the config.
+func (h *hook) sent(path string) []string {
+	var below []string
 	for _, p := range h.paths {
 		if strings.HasPrefix(path, p) {
 			return []string{path}
 		}
-		if reachesBelow && strings.HasPrefix(p, path) {
-			sent = append(sent, p)
+		if strings.HasPrefix(p, path) {
+			below = append(below, p)
 		}
 	}
-	return sent
-}
-
-// covers reports whether path is within the webhook's paths. A note may lie
-// outside them after its paths were changed in the config.
-func (h *hook) covers(path string) bool {
-	for _, p := range h.paths {
-		if strings.HasPrefix(path, p) {
-			return true
-		}
-	}
-	return false
+	return below
 }

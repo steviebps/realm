@@ -62,9 +62,9 @@ A website caches pages for tenant `a`. Its webhook covers
 
 | Setting | Meaning |
 |---|---|
-| `name` | Names the webhook in storage, logs, and metrics: lowercase letters, digits, and `-`; unique. |
+| `name` | Names the webhook in storage, logs, and metrics: up to 64 lowercase letters, digits, and `-`; unique. |
 | `url` | Where realm calls: `https` or `http`. It may be a reference, for a URL that holds a token. |
-| `paths` | The chamber paths the website uses. At least one, and none below another. |
+| `paths` | The chamber paths the website uses. 1 to 500, and none below another. |
 | `secret` | Signs the calls. It must be a reference ([Supplying secrets](auth.md#supplying-secrets)), and no two webhooks may share one. |
 | `fallbackSecrets` | Optional. Secrets that also sign each call, for [rotation](#rotating-the-secret). References only. |
 
@@ -150,7 +150,7 @@ secret, and a receiver accepts any that matches:
 A note is one entry in realm's storage for each webhook and changed path:
 
 ```text
-/_realm/webhooks/notes/<name>/<escaped path>/   {"id": "<random>", "time": "…"}
+/_realm/webhooks/notes/<name>/<path>/   {"id": "<random>", "time": "…"}
 ```
 
 `chamberWriter.Write` puts it in the same `storage.Update` as the chamber and
@@ -164,8 +164,17 @@ therefore never outnumber the paths that have changed, and realm can keep
 them for as long as a website is down. There is no queue to grow, and no age
 at which realm gives up.
 
+A change above a webhook's paths leaves one note too, for the changed path.
+The sender works out from it [which of the webhook's paths to
+send](#what-a-webhook-hears). A note for each of them would not fit in one
+etcd transaction once a webhook lists more than about a hundred.
+
 A recursive delete leaves one note, for the path it was asked to delete: the
 website purges everything below it.
+
+The key holds the path as it is, not escaped into one name: the `file`
+backend keeps each part of a key as a file name, of 255 bytes at most, so it
+would refuse the note of a long path whose chamber it can store.
 
 ### A change that lands during a call
 
@@ -334,8 +343,8 @@ Purging twice must do no harm, since realm may repeat a call.
   sensitive: the signature proves who sent a call and does not hide it.
 - **What a forged note can do.** Someone who can write realm's storage can
   cause purges that weren't needed, and nothing more.
-- **What realm logs.** The webhook's name, and never its URL, which may hold
-  a token.
+- **What realm logs.** The webhook's name, and why a call failed. Never the URL
+  or its host, either of which may hold a token.
 
 ## Watching it work
 

@@ -27,8 +27,8 @@ type memory struct {
 	rev     uint64
 	entries map[string]storage.StorageEntry
 	watches []chan storage.Change
-	// down fails every read and write.
-	down bool
+	// down fails every read and write, and hung never answers one.
+	down, hung bool
 }
 
 var errDown = errors.New("the storage is down")
@@ -41,7 +41,27 @@ func (m *memory) setDown(down bool) {
 	m.down = down
 }
 
-func (m *memory) Get(_ context.Context, key string) (*storage.StorageEntry, error) {
+func (m *memory) setHung(hung bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.hung = hung
+}
+
+// wait returns once the storage answers a request, or with ctx's error.
+func (m *memory) wait(ctx context.Context) error {
+	m.mu.Lock()
+	hung := m.hung
+	m.mu.Unlock()
+	if hung {
+		<-ctx.Done()
+	}
+	return ctx.Err()
+}
+
+func (m *memory) Get(ctx context.Context, key string) (*storage.StorageEntry, error) {
+	if err := m.wait(ctx); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.down {
@@ -80,8 +100,12 @@ func (m *memory) List(_ context.Context, prefix string) ([]string, error) {
 }
 
 // Scan and ScanKeys yield entries as they are when the scan begins.
-func (m *memory) Scan(_ context.Context, prefix string) iter.Seq2[*storage.StorageEntry, error] {
+func (m *memory) Scan(ctx context.Context, prefix string) iter.Seq2[*storage.StorageEntry, error] {
 	return func(yield func(*storage.StorageEntry, error) bool) {
+		if err := m.wait(ctx); err != nil {
+			yield(nil, err)
+			return
+		}
 		m.mu.Lock()
 		entries, down := maps.Clone(m.entries), m.down
 		m.mu.Unlock()
@@ -113,7 +137,10 @@ func (m *memory) ScanKeys(ctx context.Context, prefix string) iter.Seq2[string, 
 
 func (m *memory) Close(context.Context) error { return nil }
 
-func (m *memory) Txn(_ context.Context, checks []storage.Check, ops []storage.Op) error {
+func (m *memory) Txn(ctx context.Context, checks []storage.Check, ops []storage.Op) error {
+	if err := m.wait(ctx); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.down {
