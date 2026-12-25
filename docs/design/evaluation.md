@@ -77,6 +77,22 @@ include every flag the chamber inherits, up to `/`: inheritance applies to
 browsers as it does to servers, so a value only servers should see belongs in
 a chamber that browser apps do not inherit from.
 
+By design, a key has no list of the flags it may see: chambers alone decide
+what a browser receives, so there is one place to look, and no flag silently
+serves its fallback because a list left it out. Give browser apps a chamber
+beside the services':
+
+| Chamber | Holds | Reaches |
+|---|---|---|
+| `/prod/` | `support-banner` | browsers and services |
+| `/prod/web/` | `new-checkout` | browsers |
+| `/prod/services/` | `fraud-threshold` | services, such as `/prod/services/payments/` |
+
+Scope the browser app's key to `/prod/web/`: one for `/prod/` may evaluate
+`/prod/services/` too. Seal a server-only
+[kill switch](../../README.md#release-flags-and-kill-switches) in
+`/prod/services/`; one in `/prod/` reaches browsers.
+
 `read` and `write` keys may call `/v1/evaluate/` too, so backends in other
 languages can evaluate without porting the rules engine, but never from a
 browser: a key request that carries an `Origin` header (which browsers send
@@ -123,7 +139,7 @@ realm.bool('new-checkout', { key: userId, attributes: { tenantId } }, false);
 const flags = new BrowserClient({
   address: 'https://realm.example.com',
   token: 'realm_…', // an evaluate key
-  path: '/prod/checkout/',
+  path: '/prod/web/',
   context: { key: userId, attributes: { tenantId } },
 });
 flags.subscribe(() => render());
@@ -199,7 +215,5 @@ wrote them. The conformance file has a case for each.
 
 ## Not yet built
 
-- A per-key allowlist of flags for evaluate keys (they see every flag's value
-  beneath their path).
 - Cross-replica fanout with backends other than `postgres` and `etcd`: there, like
   chamber streams, evaluation streams only see writes made on the same replica.
