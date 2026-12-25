@@ -1094,7 +1094,9 @@ A kill switch turns off a feature that is already live. Name it so that
 `false` keeps the feature running (`search.disabled`, say). Make `false` its
 default value and your fallback, and seal it in `/prod/` so no tenant's
 chamber can override it. To pull the feature, set its `value` to `true` in
-`/prod/`.
+`/prod/`. Browser apps whose chambers inherit from `/prod/` receive its value
+too; to keep a switch from them, seal it in a chamber that only your services
+inherit from.
 
 To pull a release flag in the middle of a rollout, turn its targeting off
 (see [Turning targeting off](#turning-targeting-off)): every context gets
@@ -1124,9 +1126,12 @@ Authentication has three parts:
   chambers beneath some paths, so support can edit the tenant chambers while
   engineers edit everything.
 - **API keys** for applications and automation. An `evaluate` key is for
-  browsers: it can only evaluate flags, so you can put it in front-end code. A
-  `read` key is for server SDKs. A `write` key is for automation. Keep `read`
-  and `write` keys secret: the evaluation endpoint refuses them, like the admin
+  browsers: it can only evaluate flags, so you can put it in front-end code. It
+  gets the value of every flag its chambers hold or inherit, so keep
+  server-only flags in a chamber that browser apps do not inherit from (refer to
+  [Evaluate keys](docs/design/evaluation.md#evaluate-keys)). A `read` key is
+  for server SDKs. A `write` key is for automation. Keep `read` and `write`
+  keys secret: the evaluation endpoint refuses them, like the admin
   key, with 403 on requests with an `Origin` header, which browsers send.
   A key gives access to its path and to all chambers below it. A `read` or
   `write` key made with `--catalog` may also label values in the attribute
