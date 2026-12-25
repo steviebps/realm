@@ -29,9 +29,8 @@ import (
 const (
 	// maxPaths is the most paths one call holds.
 	maxPaths = 500
-	// deleteBatch is the most notes deleted in one storage.Update, well
-	// below the changes etcd allows in a transaction (--max-txn-ops, 128 by
-	// default).
+	// deleteBatch is the most notes deleted in one transaction, well below
+	// the changes etcd allows (--max-txn-ops, 128 by default).
 	deleteBatch = 50
 	// storageTimeout bounds each request to the storage. A sender that waited
 	// for one that is never answered would make no more calls, and hold up
@@ -90,7 +89,6 @@ func newSender(w *Webhooks, h *hook) *sender {
 	}
 }
 
-// run makes calls until ctx is done.
 func (s *sender) run(ctx context.Context) {
 	defer s.report(false, time.Time{})
 	// what changed while another server was the sender was not remembered
@@ -280,7 +278,6 @@ func (s *sender) call(ctx context.Context) {
 		return
 	}
 	s.backoff.Reset()
-	s.notBefore = time.Time{}
 	if n, reported := s.callFailures.OK(); reported {
 		logging.Ctx(ctx).InfoCtx(ctx).Str("webhook", s.name).Int("failures", n).Msg("webhook call succeeded after earlier failures")
 	}
@@ -299,7 +296,12 @@ func (s *sender) finish(ctx context.Context, b batch, now time.Time) error {
 			n.since = time.Now()
 		}
 	}
-	for chunk := range slices.Chunk(settled, deleteBatch) {
+	size := deleteBatch
+	if _, ok := s.store.(storage.Transactional); !ok {
+		// a batch would save no requests, and lock its notes for all of them
+		size = 1
+	}
+	for chunk := range slices.Chunk(settled, size) {
 		keys := make([]string, len(chunk))
 		for i, n := range chunk {
 			keys[i] = noteKey(s.name, n.path)
@@ -333,11 +335,6 @@ func (s *sender) finish(ctx context.Context, b batch, now time.Time) error {
 	}
 	return nil
 }
-
-// statusError is an answer other than 2xx.
-type statusError struct{ status string }
-
-func (e *statusError) Error() string { return "the website answered " + e.status }
 
 // unreachable returns why http.Client failed to call a URL on host with err,
 // without what says where the URL is, which may hold a token even in its
@@ -396,7 +393,7 @@ func (s *sender) post(ctx context.Context, b batch, now time.Time) (retryAfter t
 		_, _ = io.CopyN(io.Discard, res.Body, maxResponse) // only for the connection's sake
 		res.Body.Close()
 		if res.StatusCode < 200 || res.StatusCode > 299 {
-			outcome, err, retryAfter = "refused", &statusError{res.Status}, retry.After(res)
+			outcome, err, retryAfter = "refused", errors.New("the website answered "+res.Status), retry.After(res)
 		}
 	}
 	if err != nil {

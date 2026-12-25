@@ -83,7 +83,6 @@ func (b batch) id(now time.Time, settle time.Duration) string {
 	return "msg_" + base64.RawURLEncoding.EncodeToString(h.Sum(nil)[:18])
 }
 
-// message is the call's body.
 func (b batch) message() Message {
 	var newest time.Time
 	for _, n := range b.notes {

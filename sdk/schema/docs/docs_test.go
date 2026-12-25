@@ -199,6 +199,12 @@ func TestRenderRefuses(t *testing.T) {
 	if _, err := Render([]byte(doc(op, `{}`)), []byte(wire)); err != nil {
 		t.Fatalf("a minimal document: %v", err)
 	}
+	webhook := func(fields string) string {
+		return `{"webhooks": {"w": {"post": {"operationId": "w", "responses": {}, ` + fields + `}}},` + doc(op, `{}`)[1:]
+	}
+	if _, err := Render([]byte(webhook(`"security": []`)), []byte(wire)); err != nil {
+		t.Fatalf("a webhook: %v", err)
+	}
 	for name, tt := range map[string]struct{ openapi, wire string }{
 		"an unknown keyword":        {doc(op, `{"A": {"type": "array", "maxContains": 2}}`), wire},
 		"an unknown wire keyword":   {doc(op, `{}`), `{"$defs": {"Flag": {"dependentRequired": {}}}}`},
@@ -210,6 +216,9 @@ func TestRenderRefuses(t *testing.T) {
 		"a markdown link":           {doc(`{"operationId": "x", "tags": ["a"], "description": "[a](b)", "responses": {}}`, `{}`), wire},
 		"an if on more than values": {doc(op, `{"A": {"if": {"minProperties": 1}, "then": {}}}`), wire},
 		"an allOf of a schema":      {doc(op, `{"A": {"allOf": [{"type": "string"}]}}`), wire},
+		"a webhook with security":   {webhook(`"security": [{"apiKey": []}]`), wire},
+		"a webhook without":         {webhook(`"summary": "w"`), wire},
+		"a tagged webhook":          {webhook(`"security": [], "tags": ["a"]`), wire},
 		"a shared anchor":           {doc(`{"operationId": "schema-A", "tags": ["a"], "responses": {}}`, `{"A": {}}`), wire},
 	} {
 		if _, err := Render([]byte(tt.openapi), []byte(tt.wire)); !errors.Is(err, errUnsupported) {

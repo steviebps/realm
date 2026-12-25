@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steviebps/realm/auth/authtest"
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/sdk/schema"
 )
@@ -95,7 +96,7 @@ func TestBatch(t *testing.T) {
 	}{
 		{"one above some of the paths, and what is below it", []string{"/prod/", "/prod/a/", "/prod/a/x/", "/prod/b/y/", "/staging/z/"}, 3, 5, []string{"/prod/a/", "/prod/b/", "/staging/z/"}},
 		{"no more than fit", []string{"/prod/a/x/", "/prod/a/y/", "/prod/a/y/z/", "/prod/b/"}, 2, 3, []string{"/prod/a/x/", "/prod/a/y/"}},
-		{"none of one that does not fit whole", []string{"/a/", "/prod/"}, 2, 2, []string{"/prod/a/", "/prod/b/"}},
+		{"none of one that does not fit whole", []string{"/prod/", "/staging/"}, 2, 1, []string{"/prod/a/", "/prod/b/"}},
 		{"one above all of the paths", []string{"/", "/prod/", "/staging/z/"}, 3, 3, []string{"/prod/a/", "/prod/b/", "/staging/"}},
 		{"names that begin alike", []string{"/staging/a/", "/staging/a/x/", "/staging/ab/"}, 3, 3, []string{"/staging/a/", "/staging/ab/"}},
 	} {
@@ -123,11 +124,20 @@ func TestNoWebhooks(t *testing.T) {
 	w.Wake("/", noteKey("site", "/prod/"))
 	w.Run(t.Context())
 	notes := w.Notes("/prod/", true)
-	if ops, err := notes.Ops(time.Now()); len(notes.Keys()) != 0 || len(ops) != 0 || err != nil {
+	if ops, err := notes.Ops(nil, time.Now()); len(notes.Keys()) != 0 || len(ops) != 0 || err != nil {
 		t.Errorf("a change leaves notes %v, %v, %v", notes.Keys(), ops, err)
 	}
 	if store.rev != 0 {
 		t.Error("the storage was written")
+	}
+}
+
+// TestNotesMustBeRead checks that a change cannot leave a note it did not
+// read, which would lose the note on storage without transactions.
+func TestNotesMustBeRead(t *testing.T) {
+	notes := newServer(t, newMemory(), nil, "/prod/").hooks.Notes("/prod/a/", false)
+	if ops, err := notes.Ops(map[string]*storage.StorageEntry{"/prod/a/": nil}, time.Now()); err == nil {
+		t.Errorf("Ops = %v, want an error", ops)
 	}
 }
 
@@ -164,11 +174,11 @@ func manyPaths(n int) []string {
 }
 
 func TestConfig(t *testing.T) {
-	ref, secret := secretRef(t, "SITE_SECRET")
-	other, _ := secretRef(t, "OTHER_SECRET")
-	t.Setenv("SHORT_SECRET", SecretPrefix+base64.StdEncoding.EncodeToString([]byte("too short")))
-	t.Setenv("BARE_SECRET", strings.TrimPrefix(secret, SecretPrefix))
-	t.Setenv("GARBLED_SECRET", secret+"!hunter2")
+	secret := NewSecret()
+	ref, other := authtest.Ref(t, secret), authtest.Ref(t, NewSecret())
+	short := authtest.Ref(t, secretPrefix+base64.StdEncoding.EncodeToString([]byte("too short")))
+	bare := authtest.Ref(t, strings.TrimPrefix(secret, secretPrefix))
+	garbled := authtest.Ref(t, secret+"!hunter2")
 	t.Setenv("SITE_URL", "https://www.example.com/hook?token=hunter2")
 	t.Setenv("BAD_URL", "ftp://www.example.com/hunter2")
 	site := func(change func(*Config)) []Config {
@@ -205,10 +215,10 @@ func TestConfig(t *testing.T) {
 		{"realm's own data", site(func(c *Config) { c.Paths = []string{"/_realm/access/"} }), "reserved"},
 		{"no secret", site(func(c *Config) { c.Secret = "" }), "secret must be a reference"},
 		{"a secret written into it", site(func(c *Config) { c.Secret = secret }), "secret must be a reference"},
-		{"a secret without its prefix", site(func(c *Config) { c.Secret = "${BARE_SECRET}" }), "must begin with whsec_"},
-		{"a secret that is too short", site(func(c *Config) { c.Secret = "${SHORT_SECRET}" }), "24 to 64 bytes"},
-		{"a secret that is not base64", site(func(c *Config) { c.Secret = "${GARBLED_SECRET}" }), "base64"},
-		{"a bad fallback secret", site(func(c *Config) { c.FallbackSecrets = []string{other, "${SHORT_SECRET}"} }), "fallbackSecrets[1]"},
+		{"a secret without its prefix", site(func(c *Config) { c.Secret = bare }), "must begin with whsec_"},
+		{"a secret that is too short", site(func(c *Config) { c.Secret = short }), "24 to 64 bytes"},
+		{"a secret that is not base64", site(func(c *Config) { c.Secret = garbled }), "base64"},
+		{"a bad fallback secret", site(func(c *Config) { c.FallbackSecrets = []string{other, short} }), "fallbackSecrets[1]"},
 		{"a secret two webhooks share", append(site(func(*Config) {}), site(func(c *Config) {
 			c.Name, c.Secret, c.FallbackSecrets = "other", other, []string{ref}
 		})...), `webhook "site" uses the same secret`},
@@ -229,7 +239,7 @@ func TestConfig(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.err) {
 				t.Fatalf("New: %v, want an error with %q", err, tt.err)
 			}
-			if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), strings.TrimPrefix(secret, SecretPrefix)) {
+			if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), strings.TrimPrefix(secret, secretPrefix)) {
 				t.Errorf("the error holds a secret: %v", err)
 			}
 		})

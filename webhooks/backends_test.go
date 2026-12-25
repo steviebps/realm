@@ -49,7 +49,12 @@ func open(t *testing.T, name string, options map[string]string) storage.Storage 
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
-	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	t.Cleanup(func() {
+		if name == "gcs" || name == "s3" {
+			buckettest.Clear(t, s, "/")
+		}
+		_ = s.Close(context.Background())
+	})
 	return s
 }
 
@@ -195,6 +200,7 @@ func TestSenderDiesOnSharedBackends(t *testing.T) {
 	for name := range options {
 		t.Run(name, func(t *testing.T) {
 			testSenderDies(t, shortTiming, func(t *testing.T, test func(*testing.T, sharedStorage)) {
+				t.Parallel() // each mostly waits for a lease to lapse
 				// fresh data for each
 				test(t, open(t, name, sharedOptions(t)[name]).(sharedStorage))
 			})

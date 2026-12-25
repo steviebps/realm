@@ -3,7 +3,6 @@ package webhooks
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"time"
 
@@ -39,9 +38,7 @@ type leaseValue struct {
 }
 
 func newLease(s storage.Storage, t *timing) *lease {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b) // never fails
-	return &lease{store: s, timing: t, id: hex.EncodeToString(b), changed: make(chan struct{}, 1)}
+	return &lease{store: s, timing: t, id: rand.Text(), changed: make(chan struct{}, 1)}
 }
 
 func (l *lease) wake() {
@@ -61,14 +58,23 @@ func (l *lease) run(ctx context.Context, send func(context.Context)) {
 	since := time.Now()
 	for ctx.Err() == nil {
 		current, err := l.read(ctx)
+		if err == nil && current != seen {
+			seen, since = current, time.Now()
+		}
+		wait := time.Until(since.Add(l.timing.takeover))
+		if err == nil && current != "" && holderOf(current) != l.id && wait > 0 {
+			backoff.Reset()
+			// the change feed reports a release at once
+			select {
+			case <-ctx.Done():
+			case <-l.changed:
+			case <-time.After(wait):
+			}
+			continue
+		}
 		took, began := false, time.Now()
 		if err == nil {
-			if current != seen {
-				seen, since = current, time.Now()
-			}
-			if current == "" || holderOf(current) == l.id || time.Since(since) >= l.timing.takeover {
-				took, err = l.replace(ctx, func(stored string) bool { return stored == current })
-			}
+			took, err = l.replace(ctx, func(stored string) bool { return stored == current })
 		}
 		switch {
 		case err != nil:
@@ -79,14 +85,6 @@ func (l *lease) run(ctx context.Context, send func(context.Context)) {
 			backoff.Reset()
 			logging.Ctx(ctx).InfoCtx(ctx).Msg("this server now sends the webhooks' calls")
 			l.hold(ctx, began, send)
-		case current != "" && holderOf(current) != l.id && time.Since(since) < l.timing.takeover:
-			backoff.Reset()
-			// the change feed reports a release at once
-			select {
-			case <-ctx.Done():
-			case <-l.changed:
-			case <-time.After(time.Until(since.Add(l.timing.takeover))):
-			}
 		default:
 			// another server took it first: read who
 		}

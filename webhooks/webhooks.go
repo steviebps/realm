@@ -109,7 +109,7 @@ func (w *Webhooks) Run(ctx context.Context) {
 		return
 	}
 	// without a working meter, the webhooks simply go unmeasured
-	if reg, err := otel.Meter("github.com/steviebps/realm").RegisterCallback(w.observe, pendingAge); err == nil {
+	if reg, err := meter.RegisterCallback(w.observe, pendingAge); err == nil {
 		defer func() { _ = reg.Unregister() }()
 	}
 	if w.lease != nil {
@@ -129,11 +129,15 @@ func (w *Webhooks) send(ctx context.Context) {
 }
 
 var (
-	calls, _ = otel.Meter("github.com/steviebps/realm").Int64Counter(
+	// meter also registers the callback of pendingAge: one that otel.Meter
+	// returns once a provider is set refuses the instruments of this one.
+	meter = otel.Meter("github.com/steviebps/realm")
+
+	calls, _ = meter.Int64Counter(
 		"realm.webhook.calls",
 		metric.WithDescription("Webhook calls made, by webhook and outcome (ok, refused, unreachable)."),
 		metric.WithUnit("{call}"))
-	pendingAge, _ = otel.Meter("github.com/steviebps/realm").Float64ObservableGauge(
+	pendingAge, _ = meter.Float64ObservableGauge(
 		"realm.webhook.pending.age",
 		metric.WithDescription("Seconds since the sender first saw the oldest note a webhook still has; it grows while the website cannot be reached. Only the sender reports it."),
 		metric.WithUnit("s"))
@@ -153,14 +157,12 @@ func (w *Webhooks) observe(_ context.Context, o metric.Observer) error {
 // also bounds what a server that is not the sender holds.
 const maxDirty = 100
 
-// hook is one webhook.
 type hook struct {
 	name string
 	url  string
 	// paths are sorted, none below another, and at most maxPaths.
 	paths []string
-	// keys sign the calls.
-	keys [][]byte
+	keys  [][]byte
 
 	// signal wakes the sender. It holds one pending signal, and what changed
 	// is in dirty and all.
@@ -168,7 +170,7 @@ type hook struct {
 
 	mu sync.Mutex
 	// dirty holds the paths whose notes changed since the sender last took
-	// them, and all is set when any may have.
+	// them. all is set when any may have, whatever dirty holds.
 	dirty map[string]struct{}
 	all   bool
 	// sending says that this server is the sender, and oldest is when it
@@ -179,11 +181,10 @@ type hook struct {
 
 func (h *hook) wake(path string) {
 	h.mu.Lock()
-	if h.dirty[path] = struct{}{}; len(h.dirty) > maxDirty {
+	if len(h.dirty) < maxDirty {
+		h.dirty[path] = struct{}{}
+	} else {
 		h.all = true
-	}
-	if h.all {
-		clear(h.dirty)
 	}
 	h.mu.Unlock()
 	h.notify()
@@ -192,7 +193,6 @@ func (h *hook) wake(path string) {
 func (h *hook) wakeAll() {
 	h.mu.Lock()
 	h.all = true
-	clear(h.dirty)
 	h.mu.Unlock()
 	h.notify()
 }
@@ -218,7 +218,6 @@ func (h *hook) take() (paths []string, all bool) {
 	return paths, all
 }
 
-// report records what pendingAge reports.
 func (h *hook) report(sending bool, oldest time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

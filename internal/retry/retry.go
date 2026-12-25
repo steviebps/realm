@@ -14,12 +14,12 @@ import (
 )
 
 const (
-	// MaxAfter caps how long a server's Retry-After holds realm off, as in
+	// maxAfter caps how long a server's Retry-After holds realm off, as in
 	// the TypeScript SDK.
-	MaxAfter = 5 * time.Minute
+	maxAfter = 5 * time.Minute
 
-	// RepeatLogInterval is how often a failure that persists is logged again.
-	RepeatLogInterval = 5 * time.Minute
+	// repeatLogInterval is how often a failure that persists is logged again.
+	repeatLogInterval = 5 * time.Minute
 )
 
 // Backoff produces capped exponential delays with jitter, so many clients
@@ -58,7 +58,7 @@ func Sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // FailureLog keeps a failure that repeats, or comes and goes, from flooding
-// the log: at most one failure is logged every RepeatLogInterval, and the
+// the log: at most one failure is logged every repeatLogInterval, and the
 // recovery from a run of failures only if one of them was logged.
 type FailureLog struct {
 	mu       sync.Mutex
@@ -75,7 +75,7 @@ func (l *FailureLog) Fail(now time.Time) (bool, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.failures++
-	if !l.logged.IsZero() && now.Sub(l.logged) < RepeatLogInterval {
+	if !l.logged.IsZero() && now.Sub(l.logged) < repeatLogInterval {
 		return false, l.failures
 	}
 	l.logged, l.reported = now, true
@@ -93,7 +93,7 @@ func (l *FailureLog) OK() (int, bool) {
 }
 
 // After returns how long a 429 or 503 response asks clients to wait
-// (its Retry-After, in seconds or as a date), up to MaxAfter.
+// (its Retry-After, in seconds or as a date), up to maxAfter.
 func After(res *http.Response) time.Duration {
 	if res.StatusCode != http.StatusTooManyRequests && res.StatusCode != http.StatusServiceUnavailable {
 		return 0
@@ -103,10 +103,10 @@ func After(res *http.Response) time.Duration {
 		return 0
 	}
 	if secs, err := strconv.Atoi(v); err == nil {
-		return time.Duration(max(min(secs, int(MaxAfter/time.Second)), 0)) * time.Second
+		return time.Duration(max(min(secs, int(maxAfter/time.Second)), 0)) * time.Second
 	}
 	if t, err := http.ParseTime(v); err == nil {
-		return max(min(time.Until(t), MaxAfter), 0)
+		return max(min(time.Until(t), maxAfter), 0)
 	}
 	return 0
 }

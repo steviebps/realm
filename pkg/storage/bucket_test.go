@@ -75,7 +75,7 @@ func openBucket(t testing.TB, name string, conf map[string]string) Storage {
 	}
 	t.Cleanup(func() {
 		// a shared bucket keeps what a test leaves
-		clearStorage(t, s, "/")
+		buckettest.Clear(t, s, "/")
 		_ = s.Close(context.Background())
 	})
 	return s
@@ -252,26 +252,6 @@ func TestBucketScanListsEntriesAlone(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// clearStorage deletes every entry at and below the logical path p, so a
-// test leaves nothing behind in a shared bucket. It reports what it could not
-// delete.
-func clearStorage(t testing.TB, s Storage, p string) {
-	t.Helper()
-	ctx := context.Background()
-	names, err := s.List(ctx, p)
-	if err != nil {
-		t.Errorf("clearing %s: %v", p, err)
-		return
-	}
-	for _, name := range names {
-		if name != "." {
-			clearStorage(t, s, p+name)
-		} else if err := s.Delete(ctx, p); err != nil {
-			t.Errorf("clearing %s: %v", p, err)
-		}
 	}
 }
 

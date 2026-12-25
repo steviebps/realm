@@ -1,9 +1,7 @@
 package webhooks
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steviebps/realm/auth/authtest"
 	"github.com/steviebps/realm/pkg/storage"
 )
 
@@ -216,7 +215,6 @@ func (s *website) as(name string) http.RoundTripper {
 		n, answer := len(s.calls), s.answer
 		s.mu.Unlock()
 		if answer != nil {
-			req.Body = io.NopCloser(bytes.NewReader(body))
 			return answer(n, req)
 		}
 		return respond(http.StatusNoContent), nil
@@ -233,14 +231,6 @@ type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-// secretRef returns a reference to a new secret, and the secret.
-func secretRef(t testing.TB, env string) (ref, secret string) {
-	t.Helper()
-	secret = NewSecret()
-	t.Setenv(env, secret)
-	return "${" + env + "}", secret
-}
-
 // server is one server with webhooks, as cmd and package http run them.
 type server struct {
 	t     testing.TB
@@ -256,8 +246,7 @@ type server struct {
 // which run starts.
 func newServer(t testing.TB, store storage.Storage, transport http.RoundTripper, paths ...string) *server {
 	t.Helper()
-	t.Setenv("SITE_SECRET", SecretPrefix+base64.StdEncoding.EncodeToString(make([]byte, 32)))
-	w, err := New(storage.NewChambers(store, true), []Config{{Name: "site", URL: "https://www.example.com/api/realm", Paths: paths, Secret: "${SITE_SECRET}"}})
+	w, err := New(storage.NewChambers(store, true), []Config{{Name: "site", URL: "https://www.example.com/api/realm", Paths: paths, Secret: authtest.Ref(t, NewSecret())}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,8 +301,8 @@ func (s *server) change(path string) {
 func (s *server) changeAt(path string, t time.Time) {
 	s.t.Helper()
 	notes := s.hooks.Notes(path, false)
-	err := storage.Update(context.Background(), s.store, append(notes.Keys(), path), func(map[string]*storage.StorageEntry) ([]storage.Op, error) {
-		ops, err := notes.Ops(t)
+	err := storage.Update(context.Background(), s.store, append(notes.Keys(), path), func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
+		ops, err := notes.Ops(cur, t)
 		return append(ops, storage.Op{Key: path, Value: []byte(`{"rules":{}}`)}), err
 	})
 	if _, shared := storage.ChangeFeed(s.store); !shared {

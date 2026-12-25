@@ -32,9 +32,9 @@ type Config struct {
 	FallbackSecrets []string `json:"fallbackSecrets,omitempty"`
 }
 
-// SecretPrefix begins a webhook's secret, which base64 follows: the format of
+// secretPrefix begins a webhook's secret, which base64 follows: the format of
 // Standard Webhooks, so that its libraries accept the secret as it is.
-const SecretPrefix = "whsec_"
+const secretPrefix = "whsec_"
 
 // The sizes Standard Webhooks allows a secret, in bytes.
 const (
@@ -46,19 +46,19 @@ const (
 func NewSecret() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b) // never fails
-	return SecretPrefix + base64.StdEncoding.EncodeToString(b)
+	return secretPrefix + base64.StdEncoding.EncodeToString(b)
 }
 
 // parseSecret returns the key that the secret s holds. Its errors never hold
 // any of s.
 func parseSecret(s string) ([]byte, error) {
-	encoded, ok := strings.CutPrefix(s, SecretPrefix)
+	encoded, ok := strings.CutPrefix(s, secretPrefix)
 	if !ok {
-		return nil, fmt.Errorf("must begin with %s, as `realm generate webhook-secret` makes one", SecretPrefix)
+		return nil, fmt.Errorf("must begin with %s, as `realm generate webhook-secret` makes one", secretPrefix)
 	}
 	key, err := base64.StdEncoding.Strict().DecodeString(encoded)
 	if err != nil {
-		return nil, fmt.Errorf("must be %s and then base64", SecretPrefix)
+		return nil, fmt.Errorf("must be %s and then base64", secretPrefix)
 	}
 	if len(key) < minSecretBytes || len(key) > maxSecretBytes {
 		return nil, fmt.Errorf("must hold %d to %d bytes, not %d", minSecretBytes, maxSecretBytes, len(key))

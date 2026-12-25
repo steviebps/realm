@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/steviebps/realm/auth/authtest"
 	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/pkg/storage"
 )
@@ -261,8 +262,7 @@ func TestWebhooksDoNotWaitForEachOther(t *testing.T) {
 			return respond(204), nil
 		}
 		s := newServer(t, newMemory(), site.as("a"), "/prod/")
-		ref, _ := secretRef(t, "SLOW_SECRET")
-		slow, err := parseConfigs([]Config{{Name: "slow", URL: "https://slow.example.com/", Paths: []string{"/prod/"}, Secret: ref}})
+		slow, err := parseConfigs([]Config{{Name: "slow", URL: "https://slow.example.com/", Paths: []string{"/prod/"}, Secret: authtest.Ref(t, NewSecret())}})
 		if err != nil {
 			t.Fatal(err)
 		}

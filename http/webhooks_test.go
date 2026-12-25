@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steviebps/realm/auth/authtest"
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/webhooks"
 )
@@ -19,8 +20,7 @@ import (
 // when a value at or below path may have changed.
 func newWebhooks(t *testing.T, chambers *storage.Chambers, url, path string) *webhooks.Webhooks {
 	t.Helper()
-	t.Setenv("SITE_WEBHOOK_SECRET", webhooks.NewSecret())
-	hooks, err := webhooks.New(chambers, []webhooks.Config{{Name: "site", URL: url, Paths: []string{path}, Secret: "${SITE_WEBHOOK_SECRET}"}})
+	hooks, err := webhooks.New(chambers, []webhooks.Config{{Name: "site", URL: url, Paths: []string{path}, Secret: authtest.Ref(t, webhooks.NewSecret())}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,41 +104,46 @@ func TestWritesLeaveNotes(t *testing.T) {
 // website, on storage of one server and, made at either server, on storage
 // they share.
 func TestWebhookCalled(t *testing.T) {
-	calls := make(chan webhooks.Message, 10)
-	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var m webhooks.Message
-		if err := json.Unmarshal(body, &m); err != nil || r.Method != http.MethodPost {
-			t.Errorf("%s with %s: %v", r.Method, body, err)
+	// start starts a website, and n servers with a webhook that calls it
+	start := func(t *testing.T, n int, open func() (storage.Storage, error)) (urls []string, calls <-chan webhooks.Message) {
+		received := make(chan webhooks.Message, 10)
+		site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var m webhooks.Message
+			if err := json.Unmarshal(body, &m); err != nil || r.Method != http.MethodPost {
+				t.Errorf("%s with %s: %v", r.Method, body, err)
+			}
+			w.WriteHeader(http.StatusNoContent)
+			received <- m
+		}))
+		t.Cleanup(site.Close)
+		for range n {
+			strg, err := open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = strg.Close(context.Background()) })
+			var hooks *webhooks.Webhooks
+			urls = append(urls, subtreeTestServer(t, strg, func(c *HandlerConfig) {
+				hooks = newWebhooks(t, c.Chambers, site.URL, "/prod/")
+				c.Webhooks = hooks
+			}))
+			ctx, cancel := context.WithCancel(context.Background())
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				hooks.Run(ctx)
+			}()
+			t.Cleanup(func() {
+				cancel()
+				<-stopped
+			})
 		}
-		w.WriteHeader(http.StatusNoContent)
-		calls <- m
-	}))
-	t.Cleanup(site.Close)
-	start := func(t *testing.T, strg storage.Storage) *httptest.Server {
-		chambers := storage.NewChambers(strg, true)
-		hooks := newWebhooks(t, chambers, site.URL, "/prod/")
-		ctx, cancel := context.WithCancel(context.Background())
-		h, err := NewHandler(ctx, HandlerConfig{Chambers: chambers, Webhooks: hooks})
-		if err != nil {
-			t.Fatal(err)
-		}
-		stopped := make(chan struct{})
-		go func() {
-			defer close(stopped)
-			hooks.Run(ctx)
-		}()
-		srv := httptest.NewServer(h)
-		t.Cleanup(func() {
-			srv.Close()
-			cancel()
-			<-stopped
-		})
-		return srv
+		return urls, received
 	}
-	check := func(t *testing.T, srv *httptest.Server, chamber string) {
+	check := func(t *testing.T, url, chamber string, calls <-chan webhooks.Message) {
 		t.Helper()
-		putChamber(t, srv.URL, chamber, `{"rules":{}}`)
+		putChamber(t, url, chamber, `{"rules":{}}`)
 		select {
 		case m := <-calls:
 			if m.Type != webhooks.ChambersChanged || !slices.Equal(m.Data.Paths, []string{"/" + chamber + "/"}) {
@@ -149,24 +154,19 @@ func TestWebhookCalled(t *testing.T) {
 		}
 	}
 
+	// each mostly waits for its notes to settle
 	t.Run("bigcache", func(t *testing.T) {
-		check(t, start(t, newBigCache(t)), "prod/a")
+		t.Parallel()
+		servers, calls := start(t, 1, func() (storage.Storage, error) { return newBigCache(t), nil })
+		check(t, servers[0], "prod/a", calls)
 	})
-	t.Run("shared", func(t *testing.T) {
+	t.Run("shared", func(t *testing.T) { // its own, for sharedBackends may skip it
 		for name, prepare := range sharedBackends(t) {
 			t.Run(name, func(t *testing.T) {
-				open := prepare(t)
-				var servers []*httptest.Server
-				for range 2 {
-					strg, err := open()
-					if err != nil {
-						t.Fatal(err)
-					}
-					t.Cleanup(func() { _ = strg.Close(context.Background()) })
-					servers = append(servers, start(t, strg))
-				}
-				check(t, servers[0], "prod/a")
-				check(t, servers[1], "prod/b")
+				t.Parallel()
+				servers, calls := start(t, 2, prepare(t))
+				check(t, servers[0], "prod/a", calls)
+				check(t, servers[1], "prod/b", calls)
 			})
 		}
 	})

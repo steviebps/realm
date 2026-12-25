@@ -2,8 +2,8 @@ package webhooks
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -49,7 +49,6 @@ func parseNoteKey(key string) (name, path string, ok bool) {
 // Notes are the notes one change of a chamber leaves, for the storage.Update
 // that makes the change. The zero value leaves none.
 type Notes struct {
-	id   string
 	keys []string
 }
 
@@ -65,33 +64,34 @@ func (w *Webhooks) Notes(path string, recursive bool) Notes {
 			n.keys = append(n.keys, noteKey(h.name, path))
 		}
 	}
-	if len(n.keys) > 0 {
-		b := make([]byte, 16)
-		_, _ = rand.Read(b) // never fails
-		n.id = hex.EncodeToString(b)
-	}
 	return n
 }
 
-// Keys are the notes' storage keys. The storage.Update must list them among
-// the keys it reads: only then do backends without transactions keep the
-// sender from deleting a note that the Update has just replaced.
+// Keys are the notes' storage keys, which the storage.Update must read (see
+// Ops).
 func (n Notes) Keys() []string { return n.keys }
 
 // Ops returns the storage changes that leave the notes for a change made at
-// t. They must come before the change's own, which backends without
-// transactions apply one at a time: a crash in between then costs a needless
-// refresh rather than a missing one.
-func (n Notes) Ops(t time.Time) ([]storage.Op, error) {
+// t, given cur, the entries the storage.Update read. They must come before
+// the change's own, which backends without transactions apply one at a time:
+// a crash in between then costs a needless refresh rather than a missing one.
+//
+// A note that was not read is refused: only the keys an Update reads are
+// locked on those backends, so the sender could delete the note right after
+// the Update replaced it.
+func (n Notes) Ops(cur map[string]*storage.StorageEntry, t time.Time) ([]storage.Op, error) {
 	if len(n.keys) == 0 {
 		return nil, nil
 	}
-	value, err := json.Marshal(note{ID: n.id, Time: t})
+	value, err := json.Marshal(note{ID: rand.Text(), Time: t})
 	if err != nil {
 		return nil, err
 	}
 	ops := make([]storage.Op, len(n.keys))
 	for i, k := range n.keys {
+		if _, read := cur[k]; !read {
+			return nil, fmt.Errorf("the note %s was not read with the change (see Notes.Keys)", k)
+		}
 		ops[i] = storage.Op{Key: k, Value: value}
 	}
 	return ops, nil
@@ -107,8 +107,7 @@ func (h *hook) hears(path string, reachesBelow bool) bool {
 
 // sent returns the paths the webhook is sent for a note of the canonical
 // path: path itself when it is within one of the webhook's, or else each of
-// the webhook's paths below it, sorted. There are none for a note the webhook
-// would not hear of now, left before its paths were changed in the config.
+// the webhook's paths below it, sorted.
 func (h *hook) sent(path string) []string {
 	var below []string
 	for _, p := range h.paths {

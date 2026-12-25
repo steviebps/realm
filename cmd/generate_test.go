@@ -94,8 +94,7 @@ func TestGenerateWebhookSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("SITE_WEBHOOK_SECRET", secret[0])
-	if _, err := webhooks.New(storage.NewChambers(stg, false), []webhooks.Config{{Name: "site", URL: "https://www.example.com/", Paths: []string{"/"}, Secret: "${SITE_WEBHOOK_SECRET}"}}); err != nil {
+	if _, err := webhooks.New(storage.NewChambers(stg, false), []webhooks.Config{{Name: "site", URL: "https://www.example.com/", Paths: []string{"/"}, Secret: authtest.Ref(t, secret[0])}}); err != nil {
 		t.Error(err)
 	}
 }

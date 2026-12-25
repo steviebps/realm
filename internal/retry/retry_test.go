@@ -19,7 +19,7 @@ func TestAfter(t *testing.T) {
 		{"too many requests", 429, "3", 3 * time.Second, 3 * time.Second},
 		{"none", 503, "", 0, 0},
 		{"negative", 503, "-3", 0, 0},
-		{"capped", 503, "999999999999", MaxAfter, MaxAfter},
+		{"capped", 503, "999999999999", maxAfter, maxAfter},
 		{"a date", 503, time.Now().Add(time.Minute).UTC().Format(http.TimeFormat), 55 * time.Second, time.Minute},
 		{"a past date", 503, time.Now().Add(-time.Minute).UTC().Format(http.TimeFormat), 0, 0},
 		{"garbage", 503, "soon", 0, 0},
@@ -51,8 +51,8 @@ func TestFailureLog(t *testing.T) {
 		steps []step
 	}{
 		{"the first of a run, and its end", []step{{at: 0, log: true}, {at: time.Second}, {at: 2 * time.Second}, {ok: true, log: true}}},
-		{"again after the interval", []step{{at: 0, log: true}, {at: RepeatLogInterval, log: true}, {at: RepeatLogInterval + time.Second}}},
-		{"coming and going", []step{{at: 0, log: true}, {ok: true, log: true}, {at: time.Second}, {ok: true}, {at: RepeatLogInterval, log: true}, {ok: true, log: true}}},
+		{"again after the interval", []step{{at: 0, log: true}, {at: repeatLogInterval, log: true}, {at: repeatLogInterval + time.Second}}},
+		{"coming and going", []step{{at: 0, log: true}, {ok: true, log: true}, {at: time.Second}, {ok: true}, {at: repeatLogInterval, log: true}, {ok: true, log: true}}},
 		{"no failures", []step{{ok: true}}},
 	}
 	for _, tt := range tests {

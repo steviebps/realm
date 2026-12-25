@@ -223,7 +223,7 @@ func (cw *chamberWriter) write(ctx context.Context, req writeRequest, notes webh
 		if err != nil {
 			return nil, err
 		}
-		ops, err := notes.Ops(rev.Time)
+		ops, err := notes.Ops(cur, rev.Time)
 		if err != nil {
 			return nil, err
 		}
@@ -263,7 +263,7 @@ func (cw *chamberWriter) deleteTree(ctx context.Context, req writeRequest, notes
 		}
 		deleted = deleted[:0]
 		now := time.Now().UTC()
-		ops, err := notes.Ops(now)
+		ops, err := notes.Ops(cur, now)
 		if err != nil {
 			return nil, err
 		}
