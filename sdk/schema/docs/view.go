@@ -21,6 +21,7 @@ type page struct {
 	Schemes        []schemeView
 	DefaultAuth    template.HTML
 	Tags           []tagView
+	Webhooks       []operationView
 	Types          []typeView
 	Wire           wireView
 	Style          template.CSS
@@ -45,6 +46,8 @@ type tagView struct {
 	Operations  []operationView
 }
 
+// operationView is an operation, or a webhook, whose Path is its name and
+// which has no Auth or Curl: the server calls it.
 type operationView struct {
 	Anchor      string
 	Method      string

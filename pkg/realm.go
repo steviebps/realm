@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/steviebps/realm/client"
 	"github.com/steviebps/realm/helper/logging"
+	"github.com/steviebps/realm/internal/retry"
 	"github.com/steviebps/realm/utils"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
@@ -49,7 +50,7 @@ type Realm struct {
 
 	// loadFailures, streamFailures, streamDown, badEvents, and badViews keep
 	// a failure that repeats from flooding the log.
-	loadFailures, streamFailures, streamDown, badEvents, badViews failureLog
+	loadFailures, streamFailures, streamDown, badEvents, badViews retry.FailureLog
 }
 
 type RealmConfig struct {

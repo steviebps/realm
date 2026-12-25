@@ -3,8 +3,8 @@
 // (package schema). The server renders it once and serves it at /v1/docs,
 // so the reference is always the contract of the server serving it.
 //
-// The page shows every operation (its parameters, body, and responses, a
-// stream's events included) and every type, the wire schema's conditions
+// The page shows every operation and webhook (its parameters, body, and
+// responses, a stream's events included) and every type, the wire schema's conditions
 // among them, put into words. Decoding is strict: a field, keyword, or
 // markdown the renderer cannot show is an error, which the tests of the
 // documents report, rather than a part of the reference left out.
@@ -104,6 +104,18 @@ func (r *renderer) page() page {
 	}
 	for name := range byTag {
 		r.fail(fmt.Errorf("%w: operations tagged %q, a tag the document does not declare", errUnsupported, name))
+	}
+
+	for _, item := range d.Webhooks {
+		for _, op := range item.Value.operations() {
+			r.where = "webhook " + item.Name
+			if len(op.Value.Security) > 0 {
+				r.fail(fmt.Errorf("%w: a webhook with security", errUnsupported))
+			}
+			view := r.operation(item.Name, op.Name, item.Value, op.Value)
+			view.Auth, view.Curl = "", ""
+			p.Webhooks = append(p.Webhooks, view)
+		}
 	}
 
 	for _, s := range d.Components.Schemas {

@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/utils"
+	"github.com/steviebps/realm/webhooks"
 )
 
 // ConfigEnv names the environment variable that holds the path of the config
@@ -57,6 +58,9 @@ type ServerConfig struct {
 	// Auth enables authentication; without it the server is open to anyone
 	// who can reach it.
 	Auth *auth.Config `json:"auth,omitempty"`
+	// Webhooks are URLs the server calls when the values at some paths may
+	// have changed, so that websites refresh what they built from them.
+	Webhooks []webhooks.Config `json:"webhooks,omitempty"`
 	// MaxStreams caps the watch (SSE) streams the server holds open at once
 	// (default 10,000). Evaluation streams, which anyone holding a published
 	// evaluate key can open, may take at most three quarters of them.

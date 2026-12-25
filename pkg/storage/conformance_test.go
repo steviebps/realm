@@ -65,7 +65,7 @@ func transactionalBackends() map[string]func(t *testing.T) Transactional {
 // a fresh, empty instance of it: bigcache, an in-memory bucket in the layout
 // GCS and S3 share (at the bucket's root and under a prefix), cacheable over
 // a Transactional and a plain Scanner, GCS and S3 when the environment names
-// buckets (see bucketTestOptions), and every Transactional backend, skipping
+// buckets (see buckettest.Options), and every Transactional backend, skipping
 // the test for one that is not a Scanner.
 func scannerBackends() map[string]func(t *testing.T) Scanner {
 	out := map[string]func(t *testing.T) Scanner{

@@ -3,12 +3,9 @@ package storage
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"iter"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/steviebps/realm/pkg/storage/buckettest"
 	"go.opentelemetry.io/otel"
 )
 
@@ -55,39 +53,12 @@ func TestBucketLayout(t *testing.T) {
 	}
 }
 
-// bucketTestOptions returns the options of the bucket-backed store name
-// ("gcs" or "s3") for a test, under a fresh key prefix, or nil when the
-// environment names no bucket to test it against:
-//
-//	gcs  REALM_GCS_TEST_BUCKET, with the standard Google credentials, or
-//	     STORAGE_EMULATOR_HOST for an emulator (see TestGCSStorageIntegration)
-//	s3   REALM_S3_TEST_ENDPOINT and REALM_S3_TEST_BUCKET, with the standard
-//	     AWS credentials (see TestS3StorageIntegration)
-func bucketTestOptions(t testing.TB, name string) map[string]string {
-	t.Helper()
-	b := make([]byte, 6)
-	_, _ = rand.Read(b)
-	prefix := "realm-test-" + hex.EncodeToString(b)
-	switch name {
-	case "gcs":
-		if bucket := os.Getenv("REALM_GCS_TEST_BUCKET"); bucket != "" {
-			return map[string]string{"bucket": bucket, "prefix": prefix}
-		}
-	case "s3":
-		endpoint, bucket := os.Getenv("REALM_S3_TEST_ENDPOINT"), os.Getenv("REALM_S3_TEST_BUCKET")
-		if endpoint != "" && bucket != "" {
-			return map[string]string{"bucket": bucket, "endpoint": endpoint, "force_path_style": "true", "prefix": prefix}
-		}
-	}
-	return nil
-}
-
 // openTestBucket opens the bucket-backed store name ("gcs" or "s3") under a
 // fresh key prefix, clearing it after the test, or returns nil when the
-// environment names no bucket to test it against (see bucketTestOptions).
+// environment names no bucket to test it against (see buckettest.Options).
 func openTestBucket(t testing.TB, name string) Storage {
 	t.Helper()
-	conf := bucketTestOptions(t, name)
+	conf := buckettest.Options(t, name)
 	if conf == nil {
 		return nil
 	}
@@ -308,10 +279,10 @@ func clearStorage(t testing.TB, s Storage, p string) {
 // the contract every backend meets (backends_test.go): stores under sibling
 // prefixes of one bucket see none of each other's entries, and realm's
 // reserved keys list like any other. It is skipped unless the environment
-// names a bucket (bucketTestOptions).
+// names a bucket (see buckettest.Options).
 func testBucketStorage(t *testing.T, name string) {
 	t.Helper()
-	conf := bucketTestOptions(t, name)
+	conf := buckettest.Options(t, name)
 	if conf == nil {
 		t.Skipf("no %s bucket to test against", name)
 	}

@@ -15,12 +15,14 @@ import (
 
 // document is an OpenAPI document.
 type document struct {
-	OpenAPI    string            `json:"openapi"`
-	Info       info              `json:"info"`
-	Tags       []tag             `json:"tags"`
-	Servers    []server          `json:"servers"`
-	Security   []requirement     `json:"security"`
-	Paths      ordered[pathItem] `json:"paths"`
+	OpenAPI  string            `json:"openapi"`
+	Info     info              `json:"info"`
+	Tags     []tag             `json:"tags"`
+	Servers  []server          `json:"servers"`
+	Security []requirement     `json:"security"`
+	Paths    ordered[pathItem] `json:"paths"`
+	// Webhooks are the calls the server makes, by name.
+	Webhooks   ordered[pathItem] `json:"webhooks"`
 	Components components        `json:"components"`
 }
 

@@ -120,15 +120,15 @@ func IsReservedPath(p string) bool {
 
 // ReadJSON loads the entry at key into v. found is false when it does not exist.
 func ReadJSON(ctx context.Context, s Storage, key string, v any) (found bool, err error) {
-	entry, err := getOptional(ctx, s, key)
+	entry, err := GetOptional(ctx, s, key)
 	if entry == nil || err != nil {
 		return false, err
 	}
 	return true, json.Unmarshal(entry.Value, v)
 }
 
-// getOptional returns the entry at key, or nil when it does not exist.
-func getOptional(ctx context.Context, s Storage, key string) (*StorageEntry, error) {
+// GetOptional returns the entry at key, or nil when it does not exist.
+func GetOptional(ctx context.Context, s Storage, key string) (*StorageEntry, error) {
 	return optional(s.Get(ctx, key))
 }
 

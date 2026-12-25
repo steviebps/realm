@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/sdk/schema"
 	"github.com/steviebps/realm/utils"
+	"github.com/steviebps/realm/webhooks"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -69,6 +71,10 @@ type HandlerConfig struct {
 	// it. Each subtree stream compresses its own copy of every event, so
 	// turning it off trades bandwidth for CPU.
 	DisableSubtreeCompression bool
+	// Webhooks are left a note of each change they hear, and woken by it; nil
+	// for none. The caller runs them (webhooks.Webhooks.Run) once NewHandler
+	// has returned.
+	Webhooks *webhooks.Webhooks
 }
 
 // DefaultMaxStreams is the default cap on concurrent watch streams per server,
@@ -157,24 +163,25 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 	meta := &metaStore{strg: hc.Chambers.Store()}
 
 	// A backend that reports every change, including other servers' writes,
-	// drives the broker; otherwise the handler notifies it after each write.
-	notify := brk.Notify
+	// drives the broker and the webhooks; otherwise each write announces its
+	// own changes.
+	notify := announcer(brk, hc.Webhooks)
 	if feed, ok := storage.ChangeFeed(hc.Chambers.Store()); ok {
+		announce := notify
 		notify = func(...string) {}
+		// watching before NewHandler returns, so that the webhooks' sender,
+		// which starts by listing the notes, hears of every later one
+		changes := feed.Watch(ctx)
 		go func() {
-			for c := range feed.Watch(ctx) {
-				// metadata is never a chamber: announcing it would wake every
-				// subtree watch at / and discard the shared reads (sharedViews)
-				if !storage.IsReservedPath(c.Key) {
-					brk.Notify(c.Key)
-				}
+			for c := range changes {
+				announce(c.Key)
 			}
 		}()
 	}
 
 	reader := newChamberReader(hc.Chambers, brk, hc.RequestTimeout)
 	trees := &subtrees{chambers: hc.Chambers, views: reader.views, brk: brk, limit: hc.MaxSubtreeChambers, compress: !hc.DisableSubtreeCompression}
-	mux.Handle("/v1/chambers/", handleChambers(reader, newChamberWriter(hc.Chambers, notify), brk, trees))
+	mux.Handle("/v1/chambers/", handleChambers(reader, newChamberWriter(hc.Chambers, hc.Webhooks, notify), brk, trees))
 	mux.Handle("/v1/evaluate/", handleEvaluate(reader, brk))
 	mux.Handle("/v1/history/", handleHistory(meta))
 	mux.Handle("/v1/catalog", handleCatalog(meta))
@@ -205,6 +212,20 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 	mux.Handle("GET "+wireSchemaPath, serveFile(schema.Wire, "application/schema+json"))
 	mux.Handle("GET "+docsPath, serveDocs())
 	return mux
+}
+
+// announcer returns a function that announces changed storage keys, all those
+// of one write together: the chambers' to brk, and the rest, metadata, to
+// hooks.
+func announcer(brk *broker, hooks *webhooks.Webhooks) func(keys ...string) {
+	return func(keys ...string) {
+		hooks.Wake(keys...)
+		// metadata is never a chamber: announcing it would wake every subtree
+		// watch at / and discard the shared reads (sharedViews)
+		if chambers := slices.DeleteFunc(slices.Clone(keys), storage.IsReservedPath); len(chambers) > 0 {
+			brk.Notify(chambers...)
+		}
+	}
 }
 
 // routes are the registered route prefixes, used to name spans with low

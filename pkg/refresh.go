@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/steviebps/realm/api"
+	"github.com/steviebps/realm/internal/retry"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -37,10 +38,6 @@ const (
 	slowRetryBackoff    = time.Minute
 	maxSlowRetryBackoff = 5 * time.Minute
 
-	// maxRetryAfter caps how long a server's Retry-After holds realm off, as
-	// in the TypeScript SDK.
-	maxRetryAfter = 5 * time.Minute
-
 	// maxChamberBytes bounds a chamber read from the server, polled or
 	// streamed, and each view a subtree stream sends (maxSubtreeBytes bounds
 	// a subtree read). Like maxSubtreeBytes, it bounds decoded bytes, after
@@ -53,9 +50,6 @@ const (
 	// streamFailuresBeforePolling is how many stream attempts in a row may
 	// deliver nothing before realm also polls (see streamDownAfter).
 	streamFailuresBeforePolling = 3
-
-	// repeatLogInterval is how often a failure that persists is logged again.
-	repeatLogInterval = 5 * time.Minute
 )
 
 var (
@@ -96,39 +90,18 @@ var (
 	errNotChamber = errors.New(`not a chamber: expected a JSON object with "rules"`)
 )
 
-// backoff produces capped exponential delays with jitter, so many clients
-// reconnecting after the same outage spread out instead of arriving at once.
-type backoff struct {
-	initial, next, max time.Duration
-}
-
-func newBackoff(initial, max time.Duration) *backoff {
-	initial = min(initial, max)
-	return &backoff{initial: initial, next: initial, max: max}
-}
-
-// wait returns the next delay: a random duration in [d/2, d) for the current
-// step d, which then doubles up to the cap.
-func (b *backoff) wait() time.Duration {
-	d := b.next
-	b.next = min(b.next*2, b.max)
-	return d/2 + rand.N(max(d-d/2, 1))
-}
-
-func (b *backoff) reset() { b.next = b.initial }
-
 // retryPolicy chooses how long to wait before retrying after a failure.
 type retryPolicy struct {
 	// fast backs off from transient failures: a second, doubling to its cap.
-	fast *backoff
+	fast *retry.Backoff
 	// slow backs off from a refused key or a missing chamber: minutes.
-	slow *backoff
+	slow *retry.Backoff
 }
 
 func newRetryPolicy(max time.Duration) *retryPolicy {
 	return &retryPolicy{
-		fast: newBackoff(retryBackoff, max),
-		slow: newBackoff(slowRetryBackoff, maxSlowRetryBackoff),
+		fast: retry.NewBackoff(retryBackoff, max),
+		slow: retry.NewBackoff(slowRetryBackoff, maxSlowRetryBackoff),
 	}
 }
 
@@ -138,9 +111,9 @@ func newRetryPolicy(max time.Duration) *retryPolicy {
 func (p *retryPolicy) delay(err error) time.Duration {
 	slow, retryAfter := retryClass(err)
 	if slow {
-		return p.slow.wait()
+		return p.slow.Wait()
 	}
-	return max(p.fast.wait(), retryAfter)
+	return max(p.fast.Wait(), retryAfter)
 }
 
 // retryClass says how a failure is retried: slowly (minutes) after a 401,
@@ -159,8 +132,8 @@ func retryClass(err error) (slow bool, retryAfter time.Duration) {
 }
 
 func (p *retryPolicy) reset() {
-	p.fast.reset()
-	p.slow.reset()
+	p.fast.Reset()
+	p.slow.Reset()
 }
 
 // holdOff is the least a poll that failed with err waits before polling
@@ -181,50 +154,6 @@ func jitter(d time.Duration) time.Duration {
 	return d - spread/2 + rand.N(spread)
 }
 
-func sleep(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
-}
-
-// failureLog keeps a failure that repeats, or comes and goes, from flooding
-// the log: at most one failure is logged every repeatLogInterval, and the
-// recovery from a run of failures only if one of them was logged.
-type failureLog struct {
-	mu       sync.Mutex
-	failures int
-	// logged is when a failure was last logged, and reported whether one of
-	// the current run was.
-	logged   time.Time
-	reported bool
-}
-
-// fail counts a failure at now, reporting whether to log it and how many
-// failures in a row there have been.
-func (l *failureLog) fail(now time.Time) (bool, int) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.failures++
-	if !l.logged.IsZero() && now.Sub(l.logged) < repeatLogInterval {
-		return false, l.failures
-	}
-	l.logged, l.reported = now, true
-	return true, l.failures
-}
-
-func (l *failureLog) ok() (int, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	n, reported := l.failures, l.reported
-	l.failures, l.reported = 0, false
-	return n, reported
-}
-
 // load fetches the chamber (or, with a template, the subtree) and applies
 // it, unless a newer one arrived while it was being fetched. Failures are
 // logged, rate-limited.
@@ -233,7 +162,7 @@ func (rlm *Realm) load(ctx context.Context) error {
 	if err != nil {
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			rlm.noteFailure(err)
-			if log, n := rlm.loadFailures.fail(time.Now()); log {
+			if log, n := rlm.loadFailures.Fail(time.Now()); log {
 				ev := rlm.logger.WarnCtx(ctx).Err(err).Str("path", rlm.readPath()).Int("failures", n)
 				if !rlm.hasSnapshot() {
 					ev.Msg("could not load flags; serving defaults until a load succeeds")
@@ -245,7 +174,7 @@ func (rlm *Realm) load(ctx context.Context) error {
 		return err
 	}
 	rlm.noteFailure(nil)
-	if n, reported := rlm.loadFailures.ok(); reported {
+	if n, reported := rlm.loadFailures.OK(); reported {
 		rlm.logger.InfoCtx(ctx).Str("path", rlm.readPath()).Int("failures", n).Msg("flags loaded after earlier failures")
 	}
 	return nil
@@ -262,15 +191,15 @@ func (rlm *Realm) readPath() string {
 // outage does not leave the snapshot stale (or never loaded) for a whole
 // interval; a refused key or a missing chamber is retried after minutes.
 func (rlm *Realm) poll(ctx context.Context, err error) {
-	retry := newRetryPolicy(min(maxRetryBackoff, rlm.pollingInterval))
+	policy := newRetryPolicy(min(maxRetryBackoff, rlm.pollingInterval))
 	for {
 		wait := jitter(rlm.pollingInterval)
 		if err != nil {
-			wait = retry.delay(err)
+			wait = policy.delay(err)
 		} else {
-			retry.reset()
+			policy.reset()
 		}
-		if !sleep(ctx, wait) {
+		if !retry.Sleep(ctx, wait) {
 			return
 		}
 		err = rlm.load(ctx)
@@ -289,13 +218,13 @@ func (rlm *Realm) poll(ctx context.Context, err error) {
 // also polls (see fallbackPoll), until the stream delivers again. A server
 // that does not stream is asked again every streamRetryAfterFallback.
 func (rlm *Realm) stream(ctx context.Context, first error) {
-	retry := newRetryPolicy(maxRetryBackoff)
+	policy := newRetryPolicy(maxRetryBackoff)
 	f := &fallback{rlm: rlm, ctx: ctx}
 	defer f.stop()
 	// The stream is down a minute after streaming begins, this backoff
 	// included, unless it delivers.
 	f.downAt(time.Now().Add(streamDownAfter))
-	if first != nil && !sleep(ctx, retry.delay(first)) {
+	if first != nil && !retry.Sleep(ctx, policy.delay(first)) {
 		return
 	}
 	failures := 0
@@ -317,18 +246,18 @@ func (rlm *Realm) stream(ctx context.Context, first error) {
 			f.start(true)
 			wait = jitter(streamRetryAfterFallback)
 		case received:
-			retry.reset()
-			wait = retry.delay(err)
+			policy.reset()
+			wait = policy.delay(err)
 			f.downAt(time.Now().Add(streamDownAfter))
 		default:
 			failures++
 			if failures >= streamFailuresBeforePolling {
 				f.start(false)
 			}
-			wait = retry.delay(err)
+			wait = policy.delay(err)
 		}
 		rlm.logStreamEnd(ctx, received, err)
-		if !sleep(ctx, wait) {
+		if !retry.Sleep(ctx, wait) {
 			return
 		}
 	}
@@ -338,8 +267,8 @@ func (rlm *Realm) stream(ctx context.Context, first error) {
 // time it does.
 func (rlm *Realm) streamDelivered(ctx context.Context) {
 	rlm.noteFailure(nil)
-	n, failed := rlm.streamFailures.ok()
-	_, wasDown := rlm.streamDown.ok()
+	n, failed := rlm.streamFailures.OK()
+	_, wasDown := rlm.streamDown.OK()
 	if failed || wasDown {
 		rlm.logger.InfoCtx(ctx).Int("failures", n).Msg("the chamber stream is connected again")
 	}
@@ -399,7 +328,7 @@ func (f *fallback) startLocked(unsupported bool) {
 		return
 	}
 	rlm := f.rlm
-	if log, _ := rlm.streamDown.fail(time.Now()); log && unsupported {
+	if log, _ := rlm.streamDown.Fail(time.Now()); log && unsupported {
 		rlm.logger.InfoCtx(f.ctx).Str("interval", rlm.pollingInterval.String()).Msg("the realm server does not stream; polling instead, and trying the stream again every few minutes")
 	} else if log {
 		rlm.logger.WarnCtx(f.ctx).Str("interval", rlm.pollingInterval.String()).Msg("the chamber stream is down; polling until it recovers")
@@ -437,19 +366,19 @@ func (f *fallback) stop() {
 // and then keeps to the polling interval, holding off as long as the
 // failure asks (see holdOff): the stream retries on its own.
 func (rlm *Realm) fallbackPoll(ctx context.Context) {
-	retry := newRetryPolicy(min(maxRetryBackoff, rlm.pollingInterval))
+	policy := newRetryPolicy(min(maxRetryBackoff, rlm.pollingInterval))
 	var wait time.Duration
 	if rlm.hasSnapshot() {
 		wait = time.Until(rlm.refreshedAt().Add(min(streamDownAfter, rlm.pollingInterval)))
 	}
-	for sleep(ctx, wait) {
+	for retry.Sleep(ctx, wait) {
 		err := rlm.load(ctx)
 		switch {
 		case err == nil:
-			retry.reset()
+			policy.reset()
 			wait = jitter(rlm.pollingInterval)
 		case !rlm.hasSnapshot():
-			wait = retry.delay(err)
+			wait = policy.delay(err)
 		default:
 			wait = max(jitter(rlm.pollingInterval), holdOff(err))
 		}
@@ -465,11 +394,11 @@ func (rlm *Realm) logStreamEnd(ctx context.Context, received bool, err error) {
 	case received && errors.Is(err, errStreamClosed):
 		rlm.logger.DebugCtx(ctx).Msg("chamber stream ended; reconnecting")
 	case errors.Is(err, errNotSubtree):
-		if log, n := rlm.streamFailures.fail(time.Now()); log {
+		if log, n := rlm.streamFailures.Fail(time.Now()); log {
 			rlm.logger.ErrorCtx(ctx).Err(err).Str("path", rlm.readPath()).Int("failures", n).Msg("the realm server answered a subtree watch with something other than a subtree; retrying in a few minutes")
 		}
 	default:
-		if log, n := rlm.streamFailures.fail(time.Now()); log {
+		if log, n := rlm.streamFailures.Fail(time.Now()); log {
 			rlm.logger.WarnCtx(ctx).Err(err).Int("failures", n).Msg("chamber stream unavailable; reconnecting")
 		}
 	}
@@ -539,7 +468,7 @@ func (s *chamberSnapshot) applyEvent(ctx context.Context, data []byte, rev uint6
 		s.rlm.badEvent(ctx, "", err)
 		return false
 	}
-	_, _ = s.rlm.badEvents.ok()
+	_, _ = s.rlm.badEvents.OK()
 	s.set(ctx, c, rev, nil)
 	return true
 }
@@ -663,7 +592,7 @@ type statusError struct {
 // newStatusError describes res, reading what the server said from the start
 // of its body.
 func newStatusError(res *http.Response) *statusError {
-	e := &statusError{code: res.StatusCode, status: res.Status, retryAfter: retryAfter(res)}
+	e := &statusError{code: res.StatusCode, status: res.Status, retryAfter: retry.After(res)}
 	var body api.HTTPErrorResponse
 	if json.NewDecoder(io.LimitReader(res.Body, maxErrorBytes)).Decode(&body) == nil {
 		e.messages = body.Errors
@@ -686,23 +615,4 @@ func (e *statusError) permanent() bool {
 		return true
 	}
 	return false
-}
-
-// retryAfter returns how long a 429 or 503 response asks clients to wait
-// (its Retry-After, in seconds or as a date), up to maxRetryAfter.
-func retryAfter(res *http.Response) time.Duration {
-	if res.StatusCode != http.StatusTooManyRequests && res.StatusCode != http.StatusServiceUnavailable {
-		return 0
-	}
-	v := strings.TrimSpace(res.Header.Get("Retry-After"))
-	if v == "" {
-		return 0
-	}
-	if secs, err := strconv.Atoi(v); err == nil {
-		return time.Duration(max(min(secs, int(maxRetryAfter/time.Second)), 0)) * time.Second
-	}
-	if t, err := http.ParseTime(v); err == nil {
-		return max(min(time.Until(t), maxRetryAfter), 0)
-	}
-	return 0
 }

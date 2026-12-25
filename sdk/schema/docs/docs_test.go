@@ -38,6 +38,11 @@ func TestRenderContract(t *testing.T) {
 			want = append(want, op.Value.OperationID)
 		}
 	}
+	for _, item := range doc.Webhooks {
+		for _, op := range item.Value.operations() {
+			want = append(want, op.Value.OperationID)
+		}
+	}
 	for _, s := range doc.Components.Schemas {
 		want = append(want, "schema-"+s.Name)
 	}

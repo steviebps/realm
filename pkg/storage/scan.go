@@ -69,6 +69,33 @@ func scanSkips(prefix, key string) bool {
 	return prefix == "/" && IsReservedPath(key)
 }
 
+// Entries yields the entry at prefix, a canonical path, and every entry below
+// it, in byte order of their keys: with one Scan when s is a Scanner, and by
+// listing the tree and reading each entry otherwise. It ends after a failed
+// read, which it yields as an error.
+func Entries(ctx context.Context, s Storage, prefix string) iter.Seq2[*StorageEntry, error] {
+	if sc, ok := s.(Scanner); ok {
+		return sc.Scan(ctx, prefix)
+	}
+	return func(yield func(*StorageEntry, error) bool) {
+		paths, err := listTree(ctx, s, prefix, 0)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		for _, p := range paths {
+			entry, err := GetOptional(ctx, s, p)
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			if entry != nil && !yield(entry, nil) {
+				return
+			}
+		}
+	}
+}
+
 func scanKeysOf(entries iter.Seq2[*StorageEntry, error]) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
 		for e, err := range entries {

@@ -204,7 +204,7 @@ func readForUpdate(ctx context.Context, s Storage, key string) (*StorageEntry, e
 	if r, ok := s.(UpdateReader); ok {
 		return optional(r.ReadForUpdate(ctx, key))
 	}
-	return getOptional(ctx, s, key)
+	return GetOptional(ctx, s, key)
 }
 
 func readEntries(ctx context.Context, s Storage, keys []string) (map[string]*StorageEntry, error) {

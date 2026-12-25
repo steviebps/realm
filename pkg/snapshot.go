@@ -215,10 +215,10 @@ func (s *subtreeSnapshot) setIf(ctx context.Context, views []subtreeView, versio
 
 	rlm.noteUnsupported(ctx, views...)
 	if len(unbuilt) == 0 {
-		if n, reported := rlm.badViews.ok(); reported {
+		if n, reported := rlm.badViews.OK(); reported {
 			rlm.logger.InfoCtx(ctx).Int("failures", n).Msg("every chamber view of the subtree could be built again")
 		}
-	} else if log, n := rlm.badViews.fail(time.Now()); log {
+	} else if log, n := rlm.badViews.Fail(time.Now()); log {
 		rlm.logger.WarnCtx(ctx).Str("path", unbuilt[0].path).Str("error", unbuilt[0].err).Int("views", len(unbuilt)).Int("failures", n).
 			Msg("the realm server could not build some chamber views of the subtree; keeping the last ones received for them")
 	}

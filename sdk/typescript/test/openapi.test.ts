@@ -19,6 +19,7 @@ function schemas(): string[][] {
     }
   };
   walk(spec.paths, ['paths']);
+  walk(spec.webhooks, ['webhooks']);
   for (const name of Object.keys(spec.components.schemas)) out.push(['components', 'schemas', name]);
   return out;
 }
