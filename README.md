@@ -1129,8 +1129,9 @@ Authentication has three parts:
   browsers: it can only evaluate flags, so you can put it in front-end code. It
   gets the value of every flag its chambers hold or inherit, so keep
   server-only flags in a chamber that browser apps do not inherit from (refer to
-  [Evaluate keys](docs/design/evaluation.md#evaluate-keys)). A `read` key is for server SDKs. A `write` key is for automation. Keep `read`
-  and `write` keys secret: the evaluation endpoint refuses them, like the admin
+  [Evaluate keys](docs/design/evaluation.md#evaluate-keys)). A `read` key is
+  for server SDKs. A `write` key is for automation. Keep `read` and `write`
+  keys secret: the evaluation endpoint refuses them, like the admin
   key, with 403 on requests with an `Origin` header, which browsers send.
   A key gives access to its path and to all chambers below it. A `read` or
   `write` key made with `--catalog` may also label values in the attribute
