@@ -62,11 +62,12 @@ server's config never holds the key.`,
 
 var generateWebhookSecret = &cobra.Command{
 	Use:   "webhook-secret",
-	Short: "Print a new webhook secret, for a webhook's secret",
-	Long: `Print a new webhook secret, for the secret of one of server.webhooks: whsec_
-followed by 32 random bytes in base64, the format of Standard Webhooks
-libraries. Give it to realm, which signs the webhook's calls with it, and to
-the website, which checks them.`,
+	Short: "Print a new secret that signs a webhook's calls",
+	Long: `Print a new secret that signs a webhook's calls: whsec_ followed by 32
+random bytes in base64, as Standard Webhooks libraries expect.
+
+Refer to it from the webhook's "secret" in the config, and give it to the
+website, which checks the calls with it.`,
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
