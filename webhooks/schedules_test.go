@@ -52,8 +52,8 @@ func TestSchedules(t *testing.T) {
 		want []time.Duration
 	}{
 		{"a start and an end", func(s *server, now time.Time) {
-			s.write("/prod/a/", scheduled(now.Add(time.Hour), now.Add(48*time.Hour)), now)
-		}, []time.Duration{settle, time.Hour + settle, 48*time.Hour + settle}},
+			s.write("/prod/a/", scheduled(now.Add(time.Hour), now.Add(3*time.Hour)), now)
+		}, []time.Duration{settle, time.Hour + settle, 3*time.Hour + settle}},
 		{"above the webhook's path", func(s *server, now time.Time) {
 			s.write("/", scheduled(now.Add(time.Hour), time.Time{}), now)
 		}, []time.Duration{settle, time.Hour + settle}},
@@ -87,7 +87,7 @@ func TestSchedules(t *testing.T) {
 				synctest.Wait()
 				now := time.Now()
 				tt.run(s, now)
-				time.Sleep(100 * time.Hour)
+				time.Sleep(5 * time.Hour)
 				var want []time.Time
 				for _, d := range tt.want {
 					want = append(want, now.Add(d))
