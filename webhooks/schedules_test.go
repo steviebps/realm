@@ -3,6 +3,7 @@ package webhooks
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -257,4 +258,33 @@ func TestScheduleProgress(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestSchedulesAfterClockSetBack checks that a rule that starts between the
+// time a sender's clock is set back to and the time it had got to leaves a
+// note, though the chamber was read before.
+func TestSchedulesAfterClockSetBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := newServer(t, newMemory(), (&website{}).as("a"), "/prod/a/")
+		s := &schedules{Webhooks: srv.hooks, store: srv.store, through: time.Now().Add(time.Hour)}
+		pass := func() {
+			t.Helper()
+			if err := s.pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		chamber := storage.StorageEntry{Key: "/prod/a/", Value: []byte(scheduled(time.Now().Add(30*time.Minute), time.Time{}))}
+		if err := srv.store.Put(t.Context(), chamber); err != nil {
+			t.Fatal(err)
+		}
+		pass()
+		if notes := srv.notes(); len(notes) != 0 {
+			t.Fatalf("notes of %v before the rule started", notes)
+		}
+		time.Sleep(30 * time.Minute)
+		pass()
+		if notes := srv.notes(); !slices.Equal(notes, []string{"/prod/a/"}) {
+			t.Errorf("notes of %v once the rule started, want one of /prod/a/", notes)
+		}
+	})
 }

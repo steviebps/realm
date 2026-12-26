@@ -163,7 +163,8 @@ func TestSchedulesOnEveryBackend(t *testing.T) {
 			return respond(204), nil
 		}
 		start := func() *server {
-			s := newServer(t, store, site.as("a"), "/prod/a/")
+			// not every backend can store the second path
+			s := newServer(t, store, site.as("a"), "/prod/a/", "/prod/urn:tenant:a/")
 			s.hooks.timing = shortTiming
 			return s.start()
 		}
@@ -186,11 +187,13 @@ func TestSchedulesOnEveryBackend(t *testing.T) {
 		}
 
 		s := start()
-		s.change("/prod/a/")
-		called("/prod/a/", time.Time{})
+		starts := time.Now().Add(100 * time.Millisecond).Truncate(time.Millisecond)
+		s.write("/prod/a/", scheduled(starts, time.Time{}), time.Now())
+		called("/prod/a/", starts)
 		s.halt()
 
-		down := time.Now().Truncate(time.Millisecond)
+		// after the time that s got to
+		down := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
 		put("/prod/a/x/", down)
 		s = start()
 		called("/prod/a/x/", down)

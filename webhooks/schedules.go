@@ -15,9 +15,14 @@ import (
 // schedulesKey is where the sender keeps its progress.
 const schedulesKey = webhooksPrefix + "schedules/"
 
-// maxScheduleWait is the longest the sender sleeps until a schedule's bound:
-// a timer does not follow the clock when that is set, or the machine sleeps.
+// maxScheduleWait is the longest the sender sleeps before it looks at the
+// clock again, which a timer does not follow when it is set, or the machine
+// sleeps.
 const maxScheduleWait = time.Minute
+
+// wallClock returns the time without its monotonic reading, by which a clock
+// set back would not seem to be.
+func wallClock() time.Time { return time.Now().Round(0) }
 
 // progress is how far the sender has got, as stored: it has left the notes of
 // every bound up to Through.
@@ -65,14 +70,10 @@ func (s *schedules) run(ctx context.Context) {
 		for _, bound := range s.next {
 			wait = min(wait, time.Until(bound))
 		}
-		var timer <-chan time.Time
-		if len(s.next) > 0 {
-			timer = time.After(wait)
-		}
 		select {
 		case <-ctx.Done():
 		case <-s.chamberChanges.signal:
-		case <-timer:
+		case <-time.After(wait):
 		}
 	}
 }
@@ -90,7 +91,13 @@ func (s *schedules) pass(ctx context.Context) error {
 	}
 	// Before the reads: a chamber written during them with a bound that
 	// passes meanwhile leaves a note of its own, sent after the bound.
-	now := time.Now()
+	now := wallClock()
+	if s.through.After(now) {
+		// The clock was set back, and will pass again the bounds since now,
+		// which the chambers were read without.
+		s.through = now
+		s.chamberChanges.wakeAll()
+	}
 	if err := s.refresh(ctx); err != nil {
 		return err
 	}
@@ -126,7 +133,7 @@ func (s *schedules) resume(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	now := time.Now()
+	now := wallClock()
 	if entry != nil {
 		var stored progress
 		if json.Unmarshal(entry.Value, &stored) == nil && !stored.Through.IsZero() && !stored.Through.After(now) {
@@ -175,6 +182,14 @@ func (s *schedules) read(ctx context.Context, path string) (storage.Layer, error
 	return s.chambers.Layer(ctx, path)
 }
 
+// storable reports whether the storage could hold a chamber at path. A
+// webhook may name a path that it could not, whose values are then those of
+// the chambers above.
+func (s *schedules) storable(path string) bool {
+	v, ok := s.store.(storage.KeyValidator)
+	return !ok || v.ValidateKey(path) == nil
+}
+
 // readAll reads every chamber that some webhook hears.
 func (s *schedules) readAll(ctx context.Context) error {
 	next := map[string]time.Time{}
@@ -185,6 +200,9 @@ func (s *schedules) readAll(ctx context.Context) error {
 			if layer, ok := above[p]; ok {
 				return layer, nil
 			}
+			if !s.storable(p) {
+				return storage.Layer{Path: p}, nil
+			}
 			layer, err := s.read(ctx, p)
 			if err == nil {
 				above[p] = layer
@@ -194,6 +212,9 @@ func (s *schedules) readAll(ctx context.Context) error {
 		}, root)
 		if err != nil {
 			return err
+		}
+		if !s.storable(root) {
+			continue
 		}
 		for entry, err := range entries(ctx, s.store, root) {
 			if err != nil {
