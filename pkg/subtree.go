@@ -392,7 +392,7 @@ func (s *subtreeStream) chamber(ctx context.Context, id string, data []byte) err
 		rlm.badEvent(ctx, v.path, errors.New(v.err))
 		return nil
 	}
-	_, _ = rlm.badEvents.ok()
+	_, _ = rlm.badEvents.OK()
 	view := rlm.newView(v.path, v.chamber, v.revision)
 	rlm.noteUnsupported(ctx, v)
 	if s.sync.sent(v.path, view) {
@@ -546,7 +546,7 @@ func (s *subtreeSync) synced(chambers *int, held map[string]*ChamberEntry) (map[
 
 // badEvent logs, rate-limited, a streamed view that was skipped.
 func (rlm *Realm) badEvent(ctx context.Context, path string, err error) {
-	if log, n := rlm.badEvents.fail(time.Now()); log {
+	if log, n := rlm.badEvents.Fail(time.Now()); log {
 		ev := rlm.logger.WarnCtx(ctx).Err(err).Int("failures", n)
 		if path != "" {
 			ev = ev.Str("path", path)

@@ -2,7 +2,8 @@
 # End-to-end checks against a real realm server: the CLI, the HTTP API,
 # subtree reads and watches, the Go SDK, the TypeScript SDK, every response
 # and stream event against the OpenAPI document (sdk/schema/openapi.json),
-# graceful shutdown, and a server bootstrapped by a config-declared admin key.
+# graceful shutdown, a server bootstrapped by a config-declared admin key, and
+# its calls of a webhook.
 #
 #   go build -o realm . && (cd sdk/typescript && npm ci) && ./scripts/e2e.sh ./realm
 #
@@ -189,17 +190,21 @@ grep -q '"message":"shutting down"' "$log" || fail "no shutdown log line"
 
 echo "== admin key"
 auth_port=$((port + 1))
+webhook_port=$((port + 2))
 auth_addr="http://127.0.0.1:${auth_port}"
 export REALM_ADDRESS=$auth_addr
 # The config refers to the secrets by environment variable, as deployments
 # do, and realm makes them.
 cat >"$work/auth.json" <<EOF
 {"server":{"storage":"bigcache","options":{},"port":"${auth_port}","inheritable":true,
-  "auth":{"secret":"\${REALM_SECRET}","adminKeyHashes":["\${REALM_ADMIN_KEY_HASH}"]}}}
+  "auth":{"secret":"\${REALM_SECRET}","adminKeyHashes":["\${REALM_ADMIN_KEY_HASH}"]},
+  "webhooks":[{"name":"site","url":"http://127.0.0.1:${webhook_port}/","paths":["/webhooks/site/"],"secret":"\${REALM_SITE_WEBHOOK_SECRET}"}]}}
 EOF
 secret=$("$bin" generate secret)
 { read -r admin && read -r admin_hash; } < <("$bin" generate admin-key)
 [ -n "$secret" ] && [ -n "$admin_hash" ] || fail "realm generate printed no secret or admin key"
+webhook_secret=$("$bin" generate webhook-secret)
+export REALM_SITE_WEBHOOK_SECRET=$webhook_secret
 
 # An unset secret must stop the server, not quietly turn auth off.
 REALM_SECRET= REALM_ADMIN_KEY_HASH=$admin_hash "$bin" server --config "$work/auth.json" >"$work/bad.log" 2>&1 &
@@ -274,9 +279,13 @@ cli "$admin" keys revoke "$id" 2>/dev/null || fail "admin key could not revoke $
 echo "== the API's responses against its OpenAPI document, with auth"
 (cd "$root/sdk/typescript" && REALM_E2E_ADMIN_ADDRESS="$auth_addr" REALM_E2E_ADMIN_KEY="$admin" npx vitest run test/openapi.e2e.test.ts)
 
+echo "== webhooks"
+(cd "$root/sdk/typescript" && REALM_E2E_ADMIN_ADDRESS="$auth_addr" REALM_E2E_ADMIN_KEY="$admin" REALM_E2E_WEBHOOK_PORT="$webhook_port" \
+  REALM_E2E_WEBHOOK_SECRET="$webhook_secret" npx vitest run test/webhooks.e2e.test.ts)
+
 kill -TERM "$pid"
 wait "$pid" 2>/dev/null || true
 pid=
-if grep -qF -e "$secret" -e "$admin" -e "${token##*_}" -e "${reader##*_}" -e "${delegate##*_}" "$log"; then fail "a secret was written to the server log"; fi
+if grep -qF -e "$secret" -e "${webhook_secret#whsec_}" -e "$admin" -e "${token##*_}" -e "${reader##*_}" -e "${delegate##*_}" "$log"; then fail "a secret was written to the server log"; fi
 
 echo "PASS"

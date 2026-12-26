@@ -88,13 +88,19 @@ number flags), so a tool can split a request's outcome by what it was
 served. An OpenAPI 3.2 document (`sdk/schema/openapi.json`, served at
 `/v1/openapi.json`, and rendered with the wire schema as a reference page,
 without scripts, at `/v1/docs`) describes the HTTP API and its streams, and tests hold
-it to the server's routes and real responses. Not yet built:
+it to the server's routes and real responses. **Webhooks** (`server.webhooks`)
+call a website when the values at its chamber paths may have changed, so that
+it purges the pages it built from them: each write leaves a note in the same
+`storage.Update`, and one server, elected by a lease on shared storage, calls
+until the website answers `2xx`. Not yet built:
+webhook calls when a scheduled rule starts or ends;
 revisioned streams (resume with `Last-Event-ID`, SDKs rejecting stale data);
 subtrees in the evaluation endpoint; with
 backends other than Postgres and etcd, run one replica. See
 `docs/ARCHITECTURE.md`, `docs/design/targeting.md`, `docs/design/auth.md`,
 `docs/design/evaluation.md`, `docs/design/subtree.md`,
-`docs/design/constraints.md`, and `docs/design/monitoring.md`.
+`docs/design/constraints.md`, `docs/design/monitoring.md`, and
+`docs/design/webhooks.md`.
 
 **Open source:** keep consumer- or company-specific names out of code, docs,
 examples, and tests; use generic terms (tenant, location, service).
@@ -216,10 +222,12 @@ model.
 | Path | Role |
 |---|---|
 | `main.go` | Entry point → `cmd.Execute()` |
-| `cmd/` | Cobra CLI: `root.go`, `server.go`, `config.go`, `client*.go`, `generate.go` (`realm generate secret` / `admin-key`) |
+| `cmd/` | Cobra CLI: `root.go`, `server.go`, `config.go`, `client*.go`, `generate.go` (`realm generate secret` / `admin-key` / `webhook-secret`) |
 | `pkg/` | Core domain + SDK (package `realm`); the snapshot flag reads evaluate against in `snapshot.go` (`chamberSnapshot` for `WithPath`, `subtreeSnapshot` for `WithPathTemplate`: the only place the two modes differ; both hold their views in a `viewSet`, which owns their lock and version: change them only through its `edit` / `editIf`), refresh in `refresh.go`, `realm.flag.evaluations` and the span attributes of getters in `evaluations.go` (each `ChamberEntry` a Realm builds finds a flag's counters on its first read, and its span attributes on the first a span records, so later reads never allocate), path templates in `template.go` (parse, resolve), subtree reads and streams in `subtree.go` (what each stream event does to the views held is `subtreeSync`, which holds no lock and does no I/O) |
 | `pkg/storage/` | `Storage` interface + backends (`file`, `boltdb`, `bigcache`, `gcs`, `s3`, `postgres`, `etcd`; `gcs` and `s3` share the object layout in `bucket.go`) and the `cacheable` wrapper; backends self-register in `StorageOptions`; `chambers.go`: `Chambers`, the one place chambers are read (the backend as `Store`, for writes and metadata, and whether chambers inherit; `View`, `Lineage`, `Layer`, `LineageFrom`, `ViewFrom`, `ReadTree`), reusing unchanged chambers' parses and merged views via `chambers_cache.go`; `open.go`: `Open`, which the server starts from (creates the backend, creates the root chamber, closing the backend if that fails, and returns its `Chambers`); optional `Transactional` / `Watchable` / `Locker` capabilities and `Update` in `txn.go` (callers ask `CanScan`, `ChangeFeed`, `Health` rather than type-asserting), and `Scanner` (every entry below a prefix without listing each level: one range read on `postgres`, `etcd`, `boltdb`; one listing and `Get`s ten at a time on `gcs` and `s3`, shared in `bucket.go`; one pass on `bigcache`; the source's `ScanKeys`, then each key from the cache or else the source, on `cacheable` over a `Scanner`) and `getInOrder` (the `Get`s, in key order) in `scan.go`; `feed.go`: `changeFeed`, the change feed shared by `postgres` and `etcd` (running Watches, restart backoff, staleness, `Health`, the feed age metric, `Close`), each supplying one `feedSession` (LISTEN and catch-up; an etcd watch); `file_{unix,windows,other}.go` hold the file backend's per-platform locking; `subtree.go`: `ListTree` (the paths below a root, capped; one `ScanKeys` on a `Scanner`), the tree walk behind `Chambers.ReadTree` (each view, reading each chamber once, with one `Scan` when it can), `ScanLayers`, `ReadLayers` (`ScanLayers` or a read each) |
 | `internal/evaluations/` | The process-wide counters of `realm.flag.evaluations` (by flag and rule) that `pkg` and `http/evaluate.go` add to, observed when the meter provider collects; internal so SDK users cannot add to them. `evaluationstest/` collects them in tests |
+| `internal/retry/` | Backoff with jitter, `Retry-After`, and rate-limited failure logs, shared by the Go SDK's refresh and the webhooks' sender |
+| `webhooks/` | Webhooks: config (`config.go`), the notes a write leaves and which webhooks hear it (`notes.go`), the message and its Standard Webhooks signature (`message.go`), each webhook's calls (`sender.go`), and the lease that elects the sender on storage servers share (`lease.go`). A nil `*Webhooks` has none and does nothing |
 | `client/http.go` | `HttpClient` used by both CLI and SDK (sends `Token` as a bearer API key, and the user a request's context names with `WithOnBehalfOf` as `X-Realm-On-Behalf-Of`, `api.OnBehalfOfHeader`) |
 | `auth/` | API keys and stored grants (`grants.go`), the signed access log that keeps them (`accesslog.go`) and its signing key (`signing.go`), the credential formats and what realm derives from `auth.secret` (`secrets.go`), sessions, OIDC / GitHub providers, roles; `authtest/` is a fake OIDC issuer, and known secrets, for tests |
 | `sdk/typescript/` | TypeScript SDK: `ServerClient` (local evaluation, a port of `pkg/targeting.go`; what it follows is a `Source` in `src/source.ts`: `ChamberSource` for `path`, `SubtreeSource` for `pathTemplate` via `src/template.ts` and `src/subtree.ts`, as the Go SDK's `pkg/snapshot.go`; `src/validate.ts` refuses the chambers Go's `json.Unmarshal` refuses), `BrowserClient` (server evaluation; `src/storage.ts` caches evaluated values per context for offline start), the `meter` option's `realm.flag.evaluations` in `src/metrics.ts` and the `trace` option's span attributes in `src/spans.ts` (structural OTel types, no dependency), visitor IDs (`src/visitor.ts`: a random key in a first-party cookie for visitors who aren't signed in, read by `serverVisitorId` from a request and `browserVisitorId` from `document.cookie`), and `@steviebps/realm-sdk/react` (`src/react.ts`: provider + hooks over a `BrowserClient`; server rendering and hydration read the client's construction-time `initialState` / `bootstrap`, made by `ServerClient.initialState`) |
@@ -322,7 +330,9 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   inherited views through `Chambers` (its `Store` holds chambers only as
   written).
 - **Chamber writes go through `chamberWriter.Write`** (`http/write.go`),
-  never `storage.Update` on a chamber directly from a handler.
+  never `storage.Update` on a chamber directly from a handler: it also leaves
+  the webhooks' notes. An `Update` that leaves notes lists their keys
+  (`Notes.Keys`) among those it reads, and puts their ops first.
 - **Read-modify-write goes through `storage.Update` / `UpdateJSON`** (never a
   `Get` then `Put`, or a mutex): it version-checks on `Transactional` backends,
   so it stays correct across replicas.
@@ -460,7 +470,9 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   `REALM_ETCD_TEST_ENDPOINTS` (comma-separated client URLs) is set; each gets
   a throwaway key prefix from `pkg/storage/etcdtest`. The shared contract
   tests (`pkg/storage/conformance_test.go`) and the replica tests
-  (`http/replicas_test.go`) run against whichever of the two is set.
+  (`http/replicas_test.go`) run against whichever of the two is set. The
+  webhooks' tests (`webhooks/backends_test.go`) run on every backend the
+  variables above name.
 - Test data is inlined as literals; there is no `testdata/` fixture convention.
 - The UI's tests run on Vitest (`make ui-test`), asserting with
   `node:assert/strict`. A `.test.ts` file tests code that needs no DOM, in

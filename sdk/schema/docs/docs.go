@@ -3,8 +3,8 @@
 // (package schema). The server renders it once and serves it at /v1/docs,
 // so the reference is always the contract of the server serving it.
 //
-// The page shows every operation (its parameters, body, and responses, a
-// stream's events included) and every type, the wire schema's conditions
+// The page shows every operation and webhook (its parameters, body, and
+// responses, a stream's events included) and every type, the wire schema's conditions
 // among them, put into words. Decoding is strict: a field, keyword, or
 // markdown the renderer cannot show is an error, which the tests of the
 // documents report, rather than a part of the reference left out.
@@ -91,6 +91,8 @@ func (r *renderer) page() page {
 		for _, op := range item.Value.operations() {
 			r.where = op.Name + " " + item.Name
 			view := r.operation(item.Name, op.Name, item.Value, op.Value)
+			auth, public := r.auth(op.Value.Security)
+			view.Auth, view.Curl = auth, curl(op.Name, item.Name, !public, op.Value.RequestBody)
 			if len(op.Value.Tags) != 1 {
 				r.fail(fmt.Errorf("%w: %s has %d tags, not one", errUnsupported, op.Value.OperationID, len(op.Value.Tags)))
 				continue
@@ -104,6 +106,17 @@ func (r *renderer) page() page {
 	}
 	for name := range byTag {
 		r.fail(fmt.Errorf("%w: operations tagged %q, a tag the document does not declare", errUnsupported, name))
+	}
+
+	for _, item := range d.Webhooks {
+		for _, op := range item.Value.operations() {
+			r.where = "webhook " + item.Name
+			// nil is the document's default, which is for calls of the server
+			if op.Value.Security == nil || len(op.Value.Security) > 0 || len(op.Value.Tags) > 0 {
+				r.fail(fmt.Errorf("%w: a webhook with security or tags", errUnsupported))
+			}
+			p.Webhooks = append(p.Webhooks, r.operation(item.Name, op.Name, item.Value, op.Value))
+		}
 	}
 
 	for _, s := range d.Components.Schemas {
@@ -127,9 +140,6 @@ func (r *renderer) operation(path, method string, item pathItem, op *operation) 
 		Summary:     op.Summary,
 		Description: r.check(markdown(op.Description)),
 	}
-	var public bool
-	v.Auth, public = r.auth(op.Security)
-
 	// the path's parameters, then the operation's, which replace any of the
 	// path's of the same name and place
 	params := []parameter{}
@@ -144,12 +154,8 @@ func (r *renderer) operation(path, method string, item pathItem, op *operation) 
 		v.Parameters = append(v.Parameters, r.field(prm.Name, prm.In, prm.Required, prm.Description, prm.Schema))
 	}
 
-	contentType := ""
 	if b := op.RequestBody; b != nil {
 		v.Body = &bodyView{Required: b.Required, Description: r.check(markdown(b.Description)), Media: r.media(b.Content)}
-		if len(b.Content) > 0 {
-			contentType = b.Content[0].Name
-		}
 	}
 	for _, res := range op.Responses {
 		resp := r.response(res.Value)
@@ -166,7 +172,6 @@ func (r *renderer) operation(path, method string, item pathItem, op *operation) 
 		}
 		v.Responses = append(v.Responses, view)
 	}
-	v.Curl = curl(method, path, !public, contentType)
 	return v
 }
 
@@ -258,7 +263,7 @@ func schemeKind(s securityScheme) template.HTML {
 
 // curl is a command that sends the operation, to the server and with the
 // token the CLI reads ($REALM_ADDRESS, $REALM_TOKEN).
-func curl(method, path string, auth bool, contentType string) string {
+func curl(method, path string, auth bool, body *requestBody) string {
 	cmd := "curl"
 	if method != "GET" {
 		cmd += " -X " + method
@@ -267,8 +272,8 @@ func curl(method, path string, auth bool, contentType string) string {
 	if auth {
 		lines = append(lines, `-H "Authorization: Bearer $REALM_TOKEN"`)
 	}
-	if contentType != "" {
-		lines = append(lines, `-H "Content-Type: `+contentType+`"`, "--data @body.json")
+	if body != nil && len(body.Content) > 0 {
+		lines = append(lines, `-H "Content-Type: `+body.Content[0].Name+`"`, "--data @body.json")
 	}
 	return strings.Join(lines, " \\\n  ")
 }

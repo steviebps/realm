@@ -142,6 +142,7 @@ describe('the wire schema and src/types.ts', () => {
     'Schema',
     'EvaluationContext',
     'EvaluatedFlag',
+    'WebhookMessage',
   ];
   const enums = ['FlagType', 'Operator', 'Lifecycle'];
   const wire = [...objects, ...enums, 'EvaluatedFlags'];

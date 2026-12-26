@@ -136,6 +136,22 @@ export interface EvaluatedFlag {
 export type EvaluatedFlags = Record<string, EvaluatedFlag>;
 
 /**
+ * The body of a webhook call, which a server makes to a website when the
+ * values at some chamber paths may have changed. Check the call's signature
+ * with a Standard Webhooks library before you trust it.
+ */
+export interface WebhookMessage {
+  /** Answer 2xx to a type you do not know: a newer server may send others. */
+  type: 'chambers.changed';
+  /** When the newest of the changes was saved (RFC 3339). */
+  timestamp: string;
+  data: {
+    /** Sorted, none below another: values at or below each may have changed. */
+    paths: string[];
+  };
+}
+
+/**
  * Flags evaluated on the server for one context, for a page rendered there:
  * pass it to the BrowserClient that renders the page on the server and to
  * the one that hydrates it in the browser, so both serve the same values

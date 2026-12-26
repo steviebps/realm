@@ -262,3 +262,17 @@ func TestShutdownClosesStalledConnections(t *testing.T) {
 		t.Errorf("Serve = %v, want ErrServerClosed", err)
 	}
 }
+
+// TestRunInBackground checks that stop waits for what runs, which still needs
+// the storage the server closes next.
+func TestRunInBackground(t *testing.T) {
+	returned := false
+	stop := runInBackground(t.Context(), func(ctx context.Context) {
+		<-ctx.Done()
+		returned = true
+	})
+	stop()
+	if !returned {
+		t.Error("stop returned first")
+	}
+}

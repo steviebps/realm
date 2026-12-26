@@ -14,6 +14,7 @@ import (
 
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
+	"github.com/steviebps/realm/webhooks"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -25,22 +26,26 @@ import (
 // chamber that cannot be parsed, as reads fail below one), the constraints
 // it adds or changes, and those of the flags it stops sealing, against the
 // chambers below, and the caller's preconditions; it records each change in
-// the chamber's history in the same storage.Update, and announces it to the
-// broker. Its interface takes no request: handlers turn requests into a
+// the chamber's history, and leaves the webhooks' notes of it, in the same
+// storage.Update, and announces it to the broker. Its interface takes no request: handlers turn requests into a
 // writeRequest, and answer its errors with respondErr.
 type chamberWriter struct {
 	// chambers are the server's chambers; their storage holds their
 	// history too.
 	chambers *storage.Chambers
-	// notify announces one write's changes of the chambers at paths, together
-	// (see broker.Notify).
-	notify func(paths ...string)
+	// hooks are the server's webhooks, whose notes are saved with each
+	// change, or nil.
+	hooks *webhooks.Webhooks
+	// notify announces the storage keys one write changed, together: its
+	// chambers' and its webhooks' notes' (see announcer).
+	notify func(keys ...string)
 }
 
 // newChamberWriter returns the chamberWriter of the server's chambers,
-// announcing changes with notify.
-func newChamberWriter(chambers *storage.Chambers, notify func(paths ...string)) *chamberWriter {
-	return &chamberWriter{chambers: chambers, notify: notify}
+// leaving the notes of hooks (nil for none) and announcing changes with
+// notify.
+func newChamberWriter(chambers *storage.Chambers, hooks *webhooks.Webhooks, notify func(keys ...string)) *chamberWriter {
+	return &chamberWriter{chambers: chambers, hooks: hooks, notify: notify}
 }
 
 // writeRequest is one write of a chamber.
@@ -103,12 +108,13 @@ type writeResult struct {
 // landed. Every change that may have landed is announced.
 func (cw *chamberWriter) Write(ctx context.Context, req writeRequest) (writeResult, error) {
 	recursive := req.Operation == DeleteOperation && req.Recursive
+	notes := cw.hooks.Notes(req.Path, recursive)
 	var res writeResult
 	var err error
 	if recursive {
-		res, err = cw.deleteTree(ctx, req)
+		res, err = cw.deleteTree(ctx, req, notes)
 	} else {
-		res, err = cw.write(ctx, req)
+		res, err = cw.write(ctx, req, notes)
 	}
 	var broken *storage.ChamberError
 	switch {
@@ -131,7 +137,7 @@ func (cw *chamberWriter) Write(ctx context.Context, req writeRequest) (writeResu
 	// key, so subtree streams learn which went: all at once, as one change
 	changed = append(changed, res.Deleted...)
 	if len(changed) > 0 {
-		cw.notify(changed...)
+		cw.notify(append(changed, notes.Keys()...)...)
 	}
 	return res, err
 }
@@ -151,13 +157,13 @@ func (e *busyError) Error() string {
 
 func (e *busyError) Unwrap() error { return storage.ErrConflict }
 
-// write applies a PUT, PATCH, or DELETE of req.Path and records it in the
-// chamber's history, atomically. Preconditions are checked against the
+// write applies a PUT, PATCH, or DELETE of req.Path, records it in the
+// chamber's history, and leaves notes, atomically. Preconditions are checked against the
 // chamber as stored, and a PATCH merges into it rather than its inherited
 // view, so inherited rules are never copied into the child. The write is
 // checked against the chambers above and below it first (see prepare), and
 // again within the Update (see writeGuard.check).
-func (cw *chamberWriter) write(ctx context.Context, req writeRequest) (writeResult, error) {
+func (cw *chamberWriter) write(ctx context.Context, req writeRequest, notes webhooks.Notes) (writeResult, error) {
 	switch req.Operation {
 	case PutOperation, PatchOperation:
 		if req.Body == nil {
@@ -173,7 +179,8 @@ func (cw *chamberWriter) write(ctx context.Context, req writeRequest) (writeResu
 	}
 
 	var etag string
-	err = storage.Update(ctx, cw.chambers.Store(), append([]string{req.Path}, historyKeys(req.Path)...), func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
+	keys := slices.Concat([]string{req.Path}, historyKeys(req.Path), notes.Keys())
+	err = storage.Update(ctx, cw.chambers.Store(), keys, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
 		stored := cur[req.Path]
 		if err := req.Preconditions.check(stored); err != nil {
 			return nil, err
@@ -216,7 +223,11 @@ func (cw *chamberWriter) write(ctx context.Context, req writeRequest) (writeResu
 		if err != nil {
 			return nil, err
 		}
-		return append([]storage.Op{{Key: req.Path, Value: value}}, history...), nil
+		ops, err := notes.Ops(cur, rev.Time)
+		if err != nil {
+			return nil, err
+		}
+		return append(append(ops, storage.Op{Key: req.Path, Value: value}), history...), nil
 	})
 	return writeResult{ETag: etag}, err
 }
@@ -225,8 +236,8 @@ func (cw *chamberWriter) write(ctx context.Context, req writeRequest) (writeResu
 var errDeleteEverything = errors.New("refusing to recursively delete every chamber; delete the chambers below / instead")
 
 // deleteTree deletes the chamber at req.Path and every chamber below it in
-// one Update, recording each deletion in that chamber's history, and returns
-// the deleted paths. Preconditions are checked against the chamber at
+// one Update, recording each deletion in that chamber's history and leaving
+// notes, and returns the deleted paths. Preconditions are checked against the chamber at
 // req.Path. It returns a NotFoundError when there is no chamber at or below
 // req.Path. When the Update fails after deciding what to delete, it returns
 // the paths it set out to delete with the error: part of the deletion may
@@ -234,7 +245,7 @@ var errDeleteEverything = errors.New("refusing to recursively delete every chamb
 //
 // The tree is listed before the Update, so a chamber created below
 // concurrently may survive; deleting again removes it.
-func (cw *chamberWriter) deleteTree(ctx context.Context, req writeRequest) (writeResult, error) {
+func (cw *chamberWriter) deleteTree(ctx context.Context, req writeRequest, notes webhooks.Notes) (writeResult, error) {
 	root := req.Path
 	if root == "/" {
 		return writeResult{}, errDeleteEverything
@@ -243,7 +254,7 @@ func (cw *chamberWriter) deleteTree(ctx context.Context, req writeRequest) (writ
 	if err != nil {
 		return writeResult{}, err
 	}
-	keys := append(slices.Clone(paths), historyKeys(paths...)...)
+	keys := slices.Concat(paths, historyKeys(paths...), notes.Keys())
 
 	var deleted []string
 	err = storage.Update(ctx, cw.chambers.Store(), keys, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
@@ -251,8 +262,11 @@ func (cw *chamberWriter) deleteTree(ctx context.Context, req writeRequest) (writ
 			return nil, err
 		}
 		deleted = deleted[:0]
-		var ops []storage.Op
 		now := time.Now().UTC()
+		ops, err := notes.Ops(cur, now)
+		if err != nil {
+			return nil, err
+		}
 		for _, p := range paths {
 			if cur[p] == nil {
 				continue // a path that only leads to chambers below it

@@ -22,6 +22,15 @@
       </ul>
     </li>
     {{- end}}
+    {{- if .Webhooks}}
+    <li><a href="#webhooks">Webhooks</a>
+      <ul>
+        {{- range .Webhooks}}
+        <li><a href="#{{.Anchor}}"><span class="method {{lower .Method}}">{{.Method}}</span> {{.Summary}}</a></li>
+        {{- end}}
+      </ul>
+    </li>
+    {{- end}}
     <li><details><summary><a href="#types">Types</a></summary>
       <ul>
         {{- range .Types}}
@@ -66,10 +75,45 @@
   <h2>{{.Name}}</h2>
   {{.Description}}
   {{- range .Operations}}
+  {{- template "operation" .}}
+  {{- end}}
+</section>
+{{- end}}
+
+{{- if .Webhooks}}
+<section id="webhooks" class="tag">
+  <h2>Webhooks</h2>
+  <p>Calls the server makes, to the URLs its config lists. The responses are the website's.</p>
+  {{- range .Webhooks}}
+  {{- template "operation" .}}
+  {{- end}}
+</section>
+{{- end}}
+
+<section id="types">
+  <h2>Types</h2>
+  <p>The types of this API's bodies. The JSON types of chambers and flags are the <a href="#wire">wire types</a>.</p>
+  {{- range .Types}}{{template "type" .}}{{end}}
+</section>
+
+<section id="wire">
+  <h2>Wire types</h2>
+  <p class="lede">{{.Wire.Title}}: <a href="/v1/realm.schema.json"><code>realm.schema.json</code></a></p>
+  {{.Wire.Description}}
+  <p>A document of the schema is a {{.Wire.Root}}.</p>
+  {{- range .Wire.Types}}{{template "type" .}}{{end}}
+</section>
+</main>
+</body>
+</html>
+
+{{- define "operation"}}
   <article id="{{.Anchor}}" class="operation">
     <h3><a href="#{{.Anchor}}">{{.Summary}}</a></h3>
     <p class="endpoint"><span class="method {{lower .Method}}">{{.Method}}</span> <code>{{.Path}}</code></p>
-    <p class="credentials">Credentials: {{.Auth}}</p>
+    {{- with .Auth}}
+    <p class="credentials">Credentials: {{.}}</p>
+    {{- end}}
     {{.Description}}
     {{- if .Parameters}}
     <h4>Parameters</h4>
@@ -91,29 +135,12 @@
       {{- range .Media}}{{template "media" .}}{{end}}
     </details>
     {{- end}}
+    {{- with .Curl}}
     <h4>Example</h4>
-    <pre><code>{{.Curl}}</code></pre>
+    <pre><code>{{.}}</code></pre>
+    {{- end}}
   </article>
-  {{- end}}
-</section>
 {{- end}}
-
-<section id="types">
-  <h2>Types</h2>
-  <p>The types of this API's bodies. The JSON types of chambers and flags are the <a href="#wire">wire types</a>.</p>
-  {{- range .Types}}{{template "type" .}}{{end}}
-</section>
-
-<section id="wire">
-  <h2>Wire types</h2>
-  <p class="lede">{{.Wire.Title}}: <a href="/v1/realm.schema.json"><code>realm.schema.json</code></a></p>
-  {{.Wire.Description}}
-  <p>A document of the schema is a {{.Wire.Root}}.</p>
-  {{- range .Wire.Types}}{{template "type" .}}{{end}}
-</section>
-</main>
-</body>
-</html>
 
 {{- define "type"}}
 <article id="{{.Anchor}}" class="typedef">

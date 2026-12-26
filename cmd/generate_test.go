@@ -15,6 +15,7 @@ import (
 	"github.com/steviebps/realm/auth/authtest"
 	realmhttp "github.com/steviebps/realm/http"
 	"github.com/steviebps/realm/pkg/storage"
+	"github.com/steviebps/realm/webhooks"
 )
 
 // runGenerate runs `realm generate args...` and returns what it printed.
@@ -76,5 +77,24 @@ func TestGenerate(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Errorf("GET /v1/keys with the admin key = %d, want 200", res.StatusCode)
+	}
+}
+
+// TestGenerateWebhookSecret checks that a webhook takes the secret `realm
+// generate webhook-secret` prints, new each time.
+func TestGenerateWebhookSecret(t *testing.T) {
+	secret := runGenerate(t, "webhook-secret")
+	if len(secret) != 1 || !regexp.MustCompile(`^whsec_[A-Za-z0-9+/]{43}=$`).MatchString(secret[0]) {
+		t.Fatalf("generate webhook-secret printed %q", secret)
+	}
+	if again := runGenerate(t, "webhook-secret"); again[0] == secret[0] {
+		t.Error("generate webhook-secret printed the same secret twice")
+	}
+	stg, err := storage.NewBigCacheStorage(map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := webhooks.New(storage.NewChambers(stg, false), []webhooks.Config{{Name: "site", URL: "https://www.example.com/", Paths: []string{"/"}, Secret: authtest.Ref(t, secret[0])}}); err != nil {
+		t.Error(err)
 	}
 }

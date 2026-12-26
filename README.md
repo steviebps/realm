@@ -391,6 +391,7 @@ Server settings:
 | `maxSubtreeChambers` | The most chambers below the root of a subtree read or watch (`?subtree=true`), counting paths that only lead to chambers. The server refuses a larger subtree with 413. Default: `10000`. Refer to [Serve many tenants and locations](#serve-many-tenants-and-locations). |
 | `disableSubtreeCompression` | Turns off gzip for subtree reads and watches (`?subtree=true`), which the server otherwise sends to clients that accept it. Each stream compresses its own copy of every event, so this trades bandwidth for CPU. Default: `false`. |
 | `auth` | Sign-in and API keys. Refer to [Authentication](#authentication). |
+| `webhooks` | URLs the server calls after the values at some chamber paths may have changed, so that a website can refresh the pages it built from them: a list of `name`, `url`, `paths` (up to 500), `secret` (a reference; `realm generate webhook-secret` makes one), and `fallbackSecrets`. Scheduled rules that start or end do not cause a call yet. Refer to [docs/design/webhooks.md](docs/design/webhooks.md). |
 
 ### Storage backends
 
@@ -544,7 +545,8 @@ docker run -p 8080:8080 \
   `OTEL_TRACES_SAMPLER`; `OTEL_SDK_DISABLED=true` overrides `--traces`. Every
   request except probes and streams gets a span, and the server records
   `realm.server.streams.active`, `realm.postgres.feed.reconnects`,
-  `realm.etcd.feed.restarts`, and `realm.flag.evaluations`: each flag the
+  `realm.etcd.feed.restarts`, `realm.webhook.calls`,
+  `realm.webhook.pending.age`, and `realm.flag.evaluations`: each flag the
   evaluation endpoint serves, by flag and the rule that served it (a
   stream counts its first event, then a flag only when another rule serves it;
   see [Measure who got what](#measure-who-got-what)).
@@ -1285,6 +1287,7 @@ realm client get /prod/checkout/
 - [docs/design/auth.md](docs/design/auth.md): the authentication design and the `auth` config.
 - [docs/design/evaluation.md](docs/design/evaluation.md): server-side evaluation and the TypeScript SDK.
 - [docs/design/subtree.md](docs/design/subtree.md): subtree reads and watches, and path templates.
+- [docs/design/webhooks.md](docs/design/webhooks.md): webhooks that tell a website to refresh.
 - [docs/capacity.md](docs/capacity.md): how many streams a server holds, and what a change costs.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build, test, and send a pull request.
 

@@ -276,6 +276,31 @@
       "description": "Flag results by flag key: the flags of the response of `POST /v1/evaluate/{path}`.",
       "type": "object",
       "additionalProperties": { "$ref": "#/$defs/EvaluatedFlag" }
+    },
+    "WebhookMessage": {
+      "description": "The body of a webhook call: the values at some paths may have changed. A receiver ignores a type it does not know, which a newer server may send.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "chambers.changed" },
+        "timestamp": { "$ref": "#/$defs/Time", "description": "When the newest of the changes was saved." },
+        "data": {
+          "type": "object",
+          "properties": {
+            "paths": {
+              "description": "Chamber paths, sorted, none below another. Values at or below each may have changed.",
+              "type": "array",
+              "items": { "type": "string", "pattern": "^/(.+/)?$" },
+              "minItems": 1,
+              "maxItems": 500,
+              "uniqueItems": true
+            }
+          },
+          "required": ["paths"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["type", "timestamp", "data"],
+      "additionalProperties": false
     }
   }
 }

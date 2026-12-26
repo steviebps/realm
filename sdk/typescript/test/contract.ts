@@ -19,6 +19,7 @@ const base = 'https://realm.invalid/v1/';
 export const spec = read('openapi.json') as {
   openapi: string;
   paths: Record<string, Json>;
+  webhooks: Record<string, Json>;
   components: { schemas: Record<string, Json> };
 };
 registerSchema(read('realm.schema.json') as never, `${base}realm.schema.json`);

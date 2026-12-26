@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/steviebps/realm/auth"
+	"github.com/steviebps/realm/webhooks"
 )
 
 // generateCmd makes the credentials an operator gives realm, in the formats
@@ -13,7 +14,7 @@ import (
 var generateCmd = &cobra.Command{
 	Use:   "generate",
 	Short: "Make realm's secrets",
-	Long: `Make the secrets a server's auth config refers to.
+	Long: `Make the secrets a server's config refers to.
 
 Store each in a secret manager, and refer to it from the config, as
 "${REALM_SECRET}" or "${file:/run/secrets/realm}": realm refuses a secret
@@ -59,7 +60,23 @@ server's config never holds the key.`,
 	},
 }
 
+var generateWebhookSecret = &cobra.Command{
+	Use:   "webhook-secret",
+	Short: "Print a new secret that signs a webhook's calls",
+	Long: `Print a new secret that signs a webhook's calls: whsec_ followed by 32
+random bytes in base64, as Standard Webhooks libraries expect.
+
+Refer to it from the webhook's "secret" in the config, and give it to the
+website, which checks the calls with it.`,
+	Args:         cobra.NoArgs,
+	SilenceUsage: true,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), webhooks.NewSecret())
+		return err
+	},
+}
+
 func init() {
-	generateCmd.AddCommand(generateSecret, generateAdminKey)
+	generateCmd.AddCommand(generateSecret, generateAdminKey, generateWebhookSecret)
 	rootCmd.AddCommand(generateCmd)
 }

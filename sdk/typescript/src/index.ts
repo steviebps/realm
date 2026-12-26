@@ -21,4 +21,5 @@ export type {
   Schedule,
   Schema,
   TargetingRule,
+  WebhookMessage,
 } from './types.js';

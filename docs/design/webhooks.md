@@ -1,8 +1,9 @@
 # Webhooks: telling a website to refresh
 
-Status: proposed
-([#141](https://github.com/steviebps/realm/issues/141)). Nothing here is
-built yet.
+Status: calls after writes are built
+([#141](https://github.com/steviebps/realm/issues/141)): `webhooks/`, and the
+notes in `http/write.go`. Calls at [schedule bounds](#schedules) are not yet
+([build order](#build-order)).
 
 A website that caches the pages it builds from flag values keeps showing the
 old value after someone changes a flag, or after a scheduled rule starts or
@@ -37,8 +38,8 @@ A website caches pages for tenant `a`. Its webhook covers
 
 1. Someone changes a flag at `/prod/tenants/a/loc-7/`. realm saves the
    chamber and, with it, a **note** that this path needs a refresh.
-2. The **sender**, one of realm's replicas, sees the note. It waits two
-   seconds, so that the edits of one burst share a call.
+2. The **sender**, one of realm's replicas, sees the note. It waits until two
+   seconds pass without another, so that the edits of one burst share a call.
 3. The sender calls the website with the path.
 4. The website purges its pages for that path and below, and answers `204`.
 5. The sender deletes the note. After any other answer, or none, it keeps
@@ -61,9 +62,9 @@ A website caches pages for tenant `a`. Its webhook covers
 
 | Setting | Meaning |
 |---|---|
-| `name` | Names the webhook in storage, logs, and metrics: lowercase letters, digits, and `-`; unique. |
+| `name` | Names the webhook in storage, logs, and metrics: up to 64 lowercase letters, digits, and `-`; unique. |
 | `url` | Where realm calls: `https` or `http`. It may be a reference, for a URL that holds a token. |
-| `paths` | The chamber paths the website uses. At least one, and none below another. |
+| `paths` | The chamber paths the website uses. 1 to 500, and none below another. |
 | `secret` | Signs the calls. It must be a reference ([Supplying secrets](auth.md#supplying-secrets)), and no two webhooks may share one. |
 | `fallbackSecrets` | Optional. Secrets that also sign each call, for [rotation](#rotating-the-secret). References only. |
 
@@ -129,9 +130,11 @@ than code of its own. The signature is the base64 HMAC-SHA256 of
 `<webhook-id>.<webhook-timestamp>.<body>`. `webhook-timestamp` is the time of
 the attempt, so that receivers can refuse an old call sent again.
 
-`webhook-id` is derived from the notes the call carries. A retry of the same
-notes has the same id. A retry that has picked up another change has a new
-one, so a receiver that skips ids it has seen never skips a change.
+`webhook-id` is derived from the notes the call carries, and which of them
+had [settled](#sending). A retry of the same notes has the same id. A retry
+that has picked up another change has a new one, and so does the second call
+for a note that was first sent before it settled, so a receiver that skips ids
+it has seen never skips a change.
 
 ### Rotating the secret
 
@@ -147,7 +150,7 @@ secret, and a receiver accepts any that matches:
 A note is one entry in realm's storage for each webhook and changed path:
 
 ```text
-/_realm/webhooks/notes/<name>/<escaped path>/   {"id": "<random>", "time": "…"}
+/_realm/webhooks/notes/<name>/<path>/   {"id": "<random>", "time": "…"}
 ```
 
 `chamberWriter.Write` puts it in the same `storage.Update` as the chamber and
@@ -161,8 +164,17 @@ therefore never outnumber the paths that have changed, and realm can keep
 them for as long as a website is down. There is no queue to grow, and no age
 at which realm gives up.
 
+A change above a webhook's paths leaves one note too, for the changed path.
+The sender works out from it [which of the webhook's paths to
+send](#what-a-webhook-hears). A note for each of them would not fit in one
+etcd transaction once a webhook lists more than about a hundred.
+
 A recursive delete leaves one note, for the path it was asked to delete: the
 website purges everything below it.
+
+The key holds the path as it is, not escaped into one name: the `file`
+backend keeps each part of a key as a file name, of 255 bytes at most, so it
+would refuse the note of a long path whose chamber it can store.
 
 ### A change that lands during a call
 
@@ -199,11 +211,13 @@ One sender works at a time, and it makes one call at a time for each webhook.
 Webhooks don't wait for each other.
 
 **When.** A note is *settled* once it has gone two seconds without being
-replaced. The sender calls when a note settles, or ten seconds after it first
-saw a note for that path, so that a script writing without pause cannot hold
-a refresh back. It deletes only settled notes. One that was sent sooner is
-sent again once it settles. A call can carry more notes than etcd changes in
-one transaction, so the sender deletes them in batches.
+replaced. The sender calls once every note a webhook has is settled, so that
+a burst of edits to many paths is one call, or ten seconds after it first saw
+the oldest, so that a script writing without pause cannot hold a refresh back.
+A call carries the notes that are settled or ten seconds old. The sender
+deletes only settled ones: one that was sent sooner is sent again once it
+settles. A call can carry more notes than etcd changes in one transaction, so
+the sender deletes them in batches.
 
 **Waking up.** On `Watchable` storage the change feed reports each note,
 whichever replica wrote it; on other storage the write wakes the sender
@@ -329,8 +343,8 @@ Purging twice must do no harm, since realm may repeat a call.
   sensitive: the signature proves who sent a call and does not hide it.
 - **What a forged note can do.** Someone who can write realm's storage can
   cause purges that weren't needed, and nothing more.
-- **What realm logs.** The webhook's name, and never its URL, which may hold
-  a token.
+- **What realm logs.** The webhook's name, and why a call failed. Never the URL
+  or its host, either of which may hold a token.
 
 ## Watching it work
 

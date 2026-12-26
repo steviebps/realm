@@ -22,6 +22,7 @@ import (
 	"github.com/steviebps/realm/helper/logging"
 	realmhttp "github.com/steviebps/realm/http"
 	storage "github.com/steviebps/realm/pkg/storage"
+	"github.com/steviebps/realm/webhooks"
 )
 
 var serverCmd = &cobra.Command{
@@ -122,6 +123,11 @@ func runServer(cmd *cobra.Command) error {
 		logger.InfoCtx(ctx).Msg("no sign-in providers are configured: only API keys authenticate, and nobody can sign in to the UI")
 	}
 
+	hooks, err := webhooks.New(chambers, serverConfig.Webhooks)
+	if err != nil {
+		return fmt.Errorf("could not set up the webhooks: %w", err)
+	}
+
 	draining, drainStreams := make(chan struct{}), make(chan struct{})
 	requestTimeout := realmhttp.DefaultHandlerTimeout
 	drainPeriod := streamDrainPeriod
@@ -135,10 +141,12 @@ func runServer(cmd *cobra.Command) error {
 	if serverConfig.MaxSubtreeChambers < 0 {
 		return fmt.Errorf("invalid maxSubtreeChambers %d: want a positive number, or 0 for the default", serverConfig.MaxSubtreeChambers)
 	}
-	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: requestTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: realmhttp.StreamDrain{Start: drainStreams, Period: drainPeriod}, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression})
+	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: requestTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: realmhttp.StreamDrain{Start: drainStreams, Period: drainPeriod}, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression, Webhooks: hooks})
 	if err != nil {
 		return err
 	}
+	// stopped once the server has shut down, and before the storage closes
+	defer runInBackground(ctx, hooks.Run)()
 
 	// Requests run under baseCtx, cancelled once Shutdown returns: its
 	// streams drain and its requests finish first (see shutdown).
@@ -187,6 +195,21 @@ func runServer(cmd *cobra.Command) error {
 		logger.ErrorCtx(ctx).Str("error", err.Error()).Msg("server did not shut down cleanly")
 	}
 	return nil
+}
+
+// runInBackground starts run, and returns a function that ends it (its
+// context is then done) and waits until it has returned.
+func runInBackground(ctx context.Context, run func(context.Context)) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 // streamDrainPeriod is how long a server takes, once it stops accepting
