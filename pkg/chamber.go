@@ -78,10 +78,13 @@ func (c *Chamber) Evaluate(ec EvaluationContext) (map[string]EvaluatedFlag, time
 		value, rule := f.resolve(key, ec)
 		flags[key] = EvaluatedFlag{Type: f.Type, Value: value, rule: f.ruleNameAt(rule)}
 	}
-	return flags, c.nextScheduleChange(ec.at)
+	return flags, c.NextScheduleChange(ec.at)
 }
 
-func (c *Chamber) nextScheduleChange(t time.Time) time.Time {
+// NextScheduleChange returns the first time after t at which a schedule in
+// the chamber starts or ends, or the zero time when none does. Rules of paused
+// targeting, which are never evaluated, do not count.
+func (c *Chamber) NextScheduleChange(t time.Time) time.Time {
 	var next time.Time
 	for _, f := range c.Rules {
 		if f == nil {

@@ -215,8 +215,7 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 }
 
 // announcer returns a function that announces changed storage keys, all those
-// of one write together: the chambers' to brk, and the rest, metadata, to
-// hooks.
+// of one write together: the chambers' to brk, and all of them to hooks.
 func announcer(brk *broker, hooks *webhooks.Webhooks) func(keys ...string) {
 	return func(keys ...string) {
 		hooks.Wake(keys...)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,9 +30,9 @@ import (
 const (
 	// maxPaths is the most paths one call holds.
 	maxPaths = 500
-	// deleteBatch is the most notes deleted in one transaction, well below
-	// the changes etcd allows (--max-txn-ops, 128 by default).
-	deleteBatch = 50
+	// maxBatch is the most notes one transaction changes, well below the
+	// changes etcd allows (--max-txn-ops, 128 by default).
+	maxBatch = 50
 	// storageTimeout bounds each request to the storage. A sender that waited
 	// for one that is never answered would make no more calls, and hold up
 	// the writes that change the notes it is deleting.
@@ -96,7 +97,6 @@ func (s *sender) run(ctx context.Context) {
 	reads := retry.NewBackoff(time.Second, time.Minute)
 	for ctx.Err() == nil {
 		if err := s.refresh(ctx); err != nil {
-			s.wakeAll()
 			// a sender that was stopped is no failure of the storage
 			if ctx.Err() == nil {
 				if log, n := s.readFailures.Fail(time.Now()); log {
@@ -132,22 +132,18 @@ func (s *sender) run(ctx context.Context) {
 
 // refresh reads the notes that changed since it last did.
 func (s *sender) refresh(ctx context.Context) error {
-	paths, all := s.take()
-	if all {
-		return s.list(ctx)
-	}
-	for _, p := range paths {
-		entry, err := s.read(ctx, p)
+	return s.drain(func(path string) error {
+		entry, err := s.read(ctx, path)
 		if err != nil {
 			return err
 		}
 		if entry == nil {
-			delete(s.notes, p)
+			delete(s.notes, path)
 		} else {
-			s.see(p, entry)
+			s.see(path, entry)
 		}
-	}
-	return nil
+		return nil
+	}, func() error { return s.list(ctx) })
 }
 
 // read returns the note stored for path, or nil.
@@ -157,20 +153,33 @@ func (s *sender) read(ctx context.Context, path string) (*storage.StorageEntry, 
 	return storage.GetOptional(ctx, s.store, noteKey(s.name, path))
 }
 
+// withIdleTimeout yields what read does, canceling its context once it has
+// waited storageTimeout for the next: how long them all take depends on how
+// many there are.
+func withIdleTimeout[T any](ctx context.Context, read func(context.Context) iter.Seq2[T, error]) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		timeout := time.AfterFunc(storageTimeout, cancel)
+		defer timeout.Stop()
+		for v, err := range read(ctx) {
+			if !yield(v, err) {
+				return
+			}
+			timeout.Reset(storageTimeout)
+		}
+	}
+}
+
 // list reads every note afresh.
 func (s *sender) list(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	// how long a list takes depends on how many notes there are, so it is
-	// the wait for each that is bounded
-	timeout := time.AfterFunc(storageTimeout, cancel)
-	defer timeout.Stop()
 	stored := map[string]bool{}
-	for entry, err := range storage.Entries(ctx, s.store, notesKey(s.name)) {
+	for entry, err := range withIdleTimeout(ctx, func(ctx context.Context) iter.Seq2[*storage.StorageEntry, error] {
+		return storage.Entries(ctx, s.store, notesKey(s.name))
+	}) {
 		if err != nil {
 			return err
 		}
-		timeout.Reset(storageTimeout)
 		if _, path, ok := parseNoteKey(entry.Key); ok {
 			stored[path] = true
 			s.see(path, entry)
@@ -283,6 +292,15 @@ func (s *sender) call(ctx context.Context) {
 	}
 }
 
+// batchSize is how many notes to change in one storage.Update.
+func batchSize(s storage.Storage) int {
+	if _, ok := s.(storage.Transactional); !ok {
+		// more would save no requests, and lock the notes for all of them
+		return 1
+	}
+	return maxBatch
+}
+
 // finish deletes the notes that b, a call that succeeded, carried at now,
 // except each that had not settled then or that a change has replaced since.
 func (s *sender) finish(ctx context.Context, b batch, now time.Time) error {
@@ -296,12 +314,7 @@ func (s *sender) finish(ctx context.Context, b batch, now time.Time) error {
 			n.since = time.Now()
 		}
 	}
-	size := deleteBatch
-	if _, ok := s.store.(storage.Transactional); !ok {
-		// a batch would save no requests, and lock its notes for all of them
-		size = 1
-	}
-	for chunk := range slices.Chunk(settled, size) {
+	for chunk := range slices.Chunk(settled, batchSize(s.store)) {
 		keys := make([]string, len(chunk))
 		for i, n := range chunk {
 			keys[i] = noteKey(s.name, n.path)

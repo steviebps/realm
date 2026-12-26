@@ -458,10 +458,7 @@ func (c *CacheableStorage) ReadForUpdate(ctx context.Context, key string) (*Stor
 
 // ValidateKey checks key with the source's KeyValidator, if it has one.
 func (c *CacheableStorage) ValidateKey(key string) error {
-	if v, ok := c.source.(KeyValidator); ok {
-		return v.ValidateKey(key)
-	}
-	return nil
+	return validateKey(c.source, key)
 }
 
 // LockUpdate takes the source's lock when it has one, so Updates through the

@@ -5,12 +5,14 @@
 // A change leaves a note in storage for each webhook that hears it (Notes),
 // in the storage.Update that makes the change. One server at a time, the
 // sender (Run), calls each webhook for its notes, and deletes a note once a
-// call for it has succeeded.
+// call for it has succeeded. It also leaves the notes of the schedules that
+// start or end.
 package webhooks
 
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,10 +25,12 @@ import (
 // Webhooks are a server's webhooks. A nil *Webhooks has none: its methods do
 // nothing.
 type Webhooks struct {
-	chambers  *storage.Chambers
-	hooks     []*hook
-	timing    timing
-	transport http.RoundTripper
+	chambers *storage.Chambers
+	hooks    []*hook
+	// chamberChanges are of the chambers that some webhook hears.
+	chamberChanges *changes
+	timing         timing
+	transport      http.RoundTripper
 	// lease elects the sender, on storage that several servers share; it is
 	// nil on other storage.
 	lease *lease
@@ -67,16 +71,15 @@ func New(chambers *storage.Chambers, configs []Config) (*Webhooks, error) {
 	if err != nil || len(hooks) == 0 {
 		return nil, err
 	}
-	w := &Webhooks{chambers: chambers, hooks: hooks, timing: defaultTiming, transport: http.DefaultTransport}
+	w := &Webhooks{chambers: chambers, hooks: hooks, chamberChanges: newChanges(maxChangedChambers), timing: defaultTiming, transport: http.DefaultTransport}
 	if _, shared := storage.ChangeFeed(chambers.Store()); shared {
 		w.lease = newLease(chambers.Store(), &w.timing)
 	}
 	return w, nil
 }
 
-// Wake tells the sender that the entries at keys changed. Keys that are not
-// the webhooks' own are ignored, except "/", after which any note may have
-// changed (see storage.Change). It never blocks.
+// Wake tells the sender that the entries at keys, the chambers' and realm's
+// own, changed. After "/", any may have (see storage.Change). It never blocks.
 func (w *Webhooks) Wake(keys ...string) {
 	if w == nil {
 		return
@@ -89,14 +92,22 @@ func (w *Webhooks) Wake(keys ...string) {
 			for _, h := range w.hooks {
 				h.wakeAll()
 			}
+			w.chamberChanges.wakeAll()
 		} else if name, path, ok := parseNoteKey(key); ok {
 			for _, h := range w.hooks {
 				if h.name == name {
 					h.wake(path)
 				}
 			}
+		} else if !storage.IsReservedPath(key) && w.hears(key) {
+			w.chamberChanges.wake(key)
 		}
 	}
+}
+
+// hears reports whether some webhook hears of a write of the chamber at path.
+func (w *Webhooks) hears(path string) bool {
+	return slices.ContainsFunc(w.hooks, func(h *hook) bool { return h.hears(path, w.chambers.Inheritable()) })
 }
 
 // Run sends the webhooks' calls until ctx is done, whenever this server is
@@ -119,9 +130,11 @@ func (w *Webhooks) Run(ctx context.Context) {
 	}
 }
 
-// send makes every webhook's calls until ctx is done.
+// send makes every webhook's calls, those for schedules included, until ctx is
+// done.
 func (w *Webhooks) send(ctx context.Context) {
 	var wg sync.WaitGroup
+	wg.Go(func() { (&schedules{Webhooks: w}).run(ctx) })
 	for _, h := range w.hooks {
 		wg.Go(func() { newSender(w, h).run(ctx) })
 	}
@@ -152,10 +165,14 @@ func (w *Webhooks) observe(_ context.Context, o metric.Observer) error {
 	return nil
 }
 
-// maxDirty bounds the changed notes a webhook remembers one by one until the
-// sender reads them; past it, the sender lists every note, in one scan. It
-// also bounds what a server that is not the sender holds.
-const maxDirty = 100
+const (
+	// maxChangedNotes is the changes.max of each webhook's notes, which are
+	// small, and few.
+	maxChangedNotes = 100
+	// maxChangedChambers is the changes.max of the chambers, of which there
+	// may be many, so that a burst of writes rarely has them all read.
+	maxChangedChambers = 1000
+)
 
 type hook struct {
 	name string
@@ -164,58 +181,14 @@ type hook struct {
 	paths []string
 	keys  [][]byte
 
-	// signal wakes the sender. It holds one pending signal, and what changed
-	// is in dirty and all.
-	signal chan struct{}
+	// changes are of the webhook's notes.
+	*changes
 
 	mu sync.Mutex
-	// dirty holds the paths whose notes changed since the sender last took
-	// them. all is set when any may have, whatever dirty holds.
-	dirty map[string]struct{}
-	all   bool
 	// sending says that this server is the sender, and oldest is when it
 	// first saw the oldest note it still has, zero when it has none.
 	sending bool
 	oldest  time.Time
-}
-
-func (h *hook) wake(path string) {
-	h.mu.Lock()
-	if len(h.dirty) < maxDirty {
-		h.dirty[path] = struct{}{}
-	} else {
-		h.all = true
-	}
-	h.mu.Unlock()
-	h.notify()
-}
-
-func (h *hook) wakeAll() {
-	h.mu.Lock()
-	h.all = true
-	h.mu.Unlock()
-	h.notify()
-}
-
-func (h *hook) notify() {
-	select {
-	case h.signal <- struct{}{}:
-	default: // a signal is pending already
-	}
-}
-
-// take returns the paths whose notes changed since it was last called, or
-// all when any may have.
-func (h *hook) take() (paths []string, all bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for p := range h.dirty {
-		paths = append(paths, p)
-	}
-	all = h.all
-	h.all = false
-	clear(h.dirty)
-	return paths, all
 }
 
 func (h *hook) report(sending bool, oldest time.Time) {

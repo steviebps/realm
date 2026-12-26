@@ -1763,7 +1763,7 @@
       "post": {
         "operationId": "chambersChanged",
         "summary": "Chambers changed",
-        "description": "The server calls each URL its config lists (`server.webhooks`) when the values at or below some of the webhook's `paths` may have changed: after a chamber there, or one it inherits from, is written or deleted. A website that caches what it builds from flags then purges what it built from those values.\n\nCalls follow the Standard Webhooks specification, so any of its libraries can check them. A call that fails is made again, less and less often, until one succeeds. A call may be made more than once, so handling it twice must do no harm.",
+        "description": "The server calls each URL its config lists (`server.webhooks`) when the values at or below some of the webhook's `paths` may have changed: after a chamber there, or one it inherits from, is written or deleted, and when a scheduled rule in one starts or ends. A website that caches what it builds from flags then purges what it built from those values.\n\nCalls follow the Standard Webhooks specification, so any of its libraries can check them. A call that fails is made again, less and less often, until one succeeds. A call may be made more than once, so handling it twice must do no harm.",
         "parameters": [
           {
             "name": "webhook-id",
