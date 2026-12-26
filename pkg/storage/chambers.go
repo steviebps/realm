@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"iter"
+	"slices"
+	"strings"
 
 	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/utils"
@@ -180,4 +182,60 @@ func (c *Chambers) ReadTree(ctx context.Context, paths []string) iter.Seq2[View,
 		scan = sc.Scan
 	}
 	return walkTree(ctx, c.Layer, c.inheritable, paths, scan)
+}
+
+// Affecting yields every chamber that the values at or below the canonical
+// paths come from, each once: the chambers at and below them and, when
+// chambers inherit, those above that they consult. A chamber that cannot be
+// parsed has its Err set. A path above, or one of paths, may be yielded with
+// neither Chamber nor Err when no chamber is stored there, or none could be
+// (see KeyValidator). A failed read ends it with that error.
+func (c *Chambers) Affecting(ctx context.Context, paths []string) iter.Seq2[Layer, error] {
+	return func(yield func(Layer, error) bool) {
+		// a path below another is read with it
+		var roots []string
+		for _, p := range slices.Sorted(slices.Values(paths)) {
+			if n := len(roots); n == 0 || !strings.HasPrefix(p, roots[n-1]) {
+				roots = append(roots, p)
+			}
+		}
+		read := map[string]bool{}
+		for _, root := range roots {
+			if c.inheritable {
+				for _, a := range consultedAncestors(root) {
+					if read[a] {
+						continue
+					}
+					read[a] = true
+					layer := Layer{Path: a}
+					if validateKey(c.store, a) == nil {
+						var err error
+						if layer, err = c.Layer(ctx, a); err != nil {
+							yield(Layer{}, err)
+							return
+						}
+					}
+					if !yield(layer, nil) {
+						return
+					}
+				}
+			}
+			empty := true
+			if validateKey(c.store, root) == nil {
+				for entry, err := range Entries(ctx, c.store, root) {
+					if err != nil {
+						yield(Layer{}, err)
+						return
+					}
+					empty = false
+					if !yield(ParseLayer(entry.Key, entry), nil) {
+						return
+					}
+				}
+			}
+			if empty && !yield(Layer{Path: root}, nil) {
+				return
+			}
+		}
+	}
 }

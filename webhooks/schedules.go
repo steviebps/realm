@@ -3,12 +3,13 @@ package webhooks
 import (
 	"context"
 	"encoding/json"
+	"iter"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/internal/retry"
+	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 )
 
@@ -35,19 +36,19 @@ type progress struct {
 // the sender. The senders then find them as they find a write's.
 type schedules struct {
 	*Webhooks
-	store storage.Storage
 	// through is progress.Through, or later: it is stored only once a bound
 	// has passed. It is zero until it has been read.
 	through time.Time
-	// next holds the first bound after through of each chamber that some
-	// webhook hears and that has one.
-	next map[string]time.Time
+	// upcoming holds the chambers that some webhook hears and that have a
+	// bound after through, by path. They may be shared, so must not be
+	// modified (see storage.Chambers.Layer).
+	upcoming map[string]*realm.Chamber
 
 	failures retry.FailureLog
 }
 
 func (s *schedules) run(ctx context.Context) {
-	// what changed while another server was the sender was not remembered
+	// no chamber has been read yet
 	s.chamberChanges.wakeAll()
 	backoff := retry.NewBackoff(time.Second, time.Minute)
 	for ctx.Err() == nil {
@@ -67,8 +68,10 @@ func (s *schedules) run(ctx context.Context) {
 		}
 
 		wait := maxScheduleWait
-		for _, bound := range s.next {
-			wait = min(wait, time.Until(bound))
+		for _, c := range s.upcoming {
+			if bound := c.NextScheduleChange(s.through); !bound.IsZero() {
+				wait = min(wait, time.Until(bound))
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -93,8 +96,8 @@ func (s *schedules) pass(ctx context.Context) error {
 	// passes meanwhile leaves a note of its own, sent after the bound.
 	now := wallClock()
 	if s.through.After(now) {
-		// The clock was set back, and will pass again the bounds since now,
-		// which the chambers were read without.
+		// The clock was set back, and will pass again the bounds since now.
+		// Chambers with none after through are not in upcoming.
 		s.through = now
 		s.chamberChanges.wakeAll()
 	}
@@ -102,8 +105,8 @@ func (s *schedules) pass(ctx context.Context) error {
 		return err
 	}
 	var passed []string
-	for p, bound := range s.next {
-		if !bound.After(now) {
+	for p, c := range s.upcoming {
+		if bound := c.NextScheduleChange(s.through); !bound.IsZero() && !bound.After(now) {
 			passed = append(passed, p)
 		}
 	}
@@ -116,8 +119,10 @@ func (s *schedules) pass(ctx context.Context) error {
 		}
 	}
 	s.through = now
-	if len(passed) > 0 {
-		s.chamberChanges.wake(passed...) // to find each one's next bound
+	for _, p := range passed {
+		if s.upcoming[p].NextScheduleChange(now).IsZero() {
+			delete(s.upcoming, p)
+		}
 	}
 	return nil
 }
@@ -129,16 +134,15 @@ func (s *schedules) pass(ctx context.Context) error {
 func (s *schedules) resume(ctx context.Context) (time.Time, error) {
 	readCtx, cancel := context.WithTimeout(ctx, storageTimeout)
 	defer cancel()
-	entry, err := storage.GetOptional(readCtx, s.store, schedulesKey)
-	if err != nil {
+	var stored progress
+	found, err := storage.ReadJSON(readCtx, s.chambers.Store(), schedulesKey, &stored)
+	if err != nil && !found {
 		return time.Time{}, err
 	}
 	now := wallClock()
-	if entry != nil {
-		var stored progress
-		if json.Unmarshal(entry.Value, &stored) == nil && !stored.Through.IsZero() && !stored.Through.After(now) {
-			return stored.Through, nil
-		}
+	// an entry that is not progress (found, with an error) is replaced
+	if err == nil && !stored.Through.IsZero() && !stored.Through.After(now) {
+		return stored.Through, nil
 	}
 	return now, s.save(ctx, now)
 }
@@ -150,106 +154,45 @@ func (s *schedules) save(ctx context.Context, through time.Time) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, storageTimeout)
 	defer cancel()
-	return s.store.Put(ctx, storage.StorageEntry{Key: schedulesKey, Value: value})
+	return s.chambers.Store().Put(ctx, storage.StorageEntry{Key: schedulesKey, Value: value})
 }
 
-// refresh finds the next bound of each chamber that changed since it last
-// did.
+// refresh reads the chambers that changed since it last did.
 func (s *schedules) refresh(ctx context.Context) error {
-	paths, all := s.chamberChanges.take()
-	if all {
-		if err := s.readAll(ctx); err != nil {
-			s.chamberChanges.wakeAll()
-			return err
+	return s.chamberChanges.drain(func(path string) error {
+		ctx, cancel := context.WithTimeout(ctx, storageTimeout)
+		defer cancel()
+		layer, err := s.chambers.Layer(ctx, path)
+		if err == nil {
+			s.see(layer)
 		}
-		return nil
-	}
-	for i, p := range paths {
-		layer, err := s.read(ctx, p)
-		if err != nil {
-			s.chamberChanges.wake(paths[i:]...)
-			return err
+		return err
+	}, func() error {
+		var paths []string
+		for _, h := range s.hooks {
+			paths = append(paths, h.paths...)
 		}
-		delete(s.next, p)
-		s.see(s.next, layer)
-	}
-	return nil
-}
-
-func (s *schedules) read(ctx context.Context, path string) (storage.Layer, error) {
-	ctx, cancel := context.WithTimeout(ctx, storageTimeout)
-	defer cancel()
-	return s.chambers.Layer(ctx, path)
-}
-
-// storable reports whether the storage could hold a chamber at path. A
-// webhook may name a path that it could not, whose values are then those of
-// the chambers above.
-func (s *schedules) storable(path string) bool {
-	v, ok := s.store.(storage.KeyValidator)
-	return !ok || v.ValidateKey(path) == nil
-}
-
-// readAll reads every chamber that some webhook hears.
-func (s *schedules) readAll(ctx context.Context) error {
-	next := map[string]time.Time{}
-	above := map[string]storage.Layer{}
-	for _, root := range s.roots() {
-		// the chambers above, which the root's lineage reads, if any
-		_, err := s.chambers.LineageFrom(ctx, func(ctx context.Context, p string) (storage.Layer, error) {
-			if layer, ok := above[p]; ok {
-				return layer, nil
-			}
-			if !s.storable(p) {
-				return storage.Layer{Path: p}, nil
-			}
-			layer, err := s.read(ctx, p)
-			if err == nil {
-				above[p] = layer
-				s.see(next, layer)
-			}
-			return layer, err
-		}, root)
-		if err != nil {
-			return err
-		}
-		if !s.storable(root) {
-			continue
-		}
-		for entry, err := range entries(ctx, s.store, root) {
+		s.upcoming = map[string]*realm.Chamber{}
+		for layer, err := range withIdleTimeout(ctx, func(ctx context.Context) iter.Seq2[storage.Layer, error] {
+			return s.chambers.Affecting(ctx, paths)
+		}) {
 			if err != nil {
 				return err
 			}
-			s.see(next, storage.ParseLayer(entry.Key, entry))
+			s.see(layer)
 		}
-	}
-	s.next = next
-	return nil
+		return nil
+	})
 }
 
-// roots returns the webhooks' paths, less those below another.
-func (s *schedules) roots() []string {
-	var paths []string
-	for _, h := range s.hooks {
-		paths = append(paths, h.paths...)
-	}
-	slices.Sort(paths)
-	var roots []string
-	for _, p := range paths {
-		if n := len(roots); n == 0 || !strings.HasPrefix(p, roots[n-1]) {
-			roots = append(roots, p)
-		}
-	}
-	return roots
-}
-
-// see adds the chamber's next bound, if it has one, to next.
-func (s *schedules) see(next map[string]time.Time, layer storage.Layer) {
-	if layer.Chamber == nil {
-		return // none is stored, or it cannot be parsed, and so not served
-	}
-	if bound := layer.Chamber.NextScheduleChange(s.through); !bound.IsZero() {
-		next[layer.Path] = bound
+// see takes in the chamber stored at the layer's path.
+func (s *schedules) see(layer storage.Layer) {
+	// without a Chamber, none is stored, or it cannot be parsed, and so is
+	// not served
+	if layer.Chamber != nil && !layer.Chamber.NextScheduleChange(s.through).IsZero() {
+		s.upcoming[layer.Path] = layer.Chamber
+	} else {
+		delete(s.upcoming, layer.Path)
 	}
 }
 
@@ -260,10 +203,10 @@ func (s *schedules) leaveNotes(ctx context.Context, paths []string, t time.Time)
 	for _, p := range paths {
 		keys = append(keys, s.Notes(p, false).Keys()...)
 	}
-	for chunk := range slices.Chunk(keys, batchSize(s.store)) {
+	for chunk := range slices.Chunk(keys, batchSize(s.chambers.Store())) {
 		notes := Notes{keys: chunk}
 		updateCtx, cancel := context.WithTimeout(ctx, storageTimeout)
-		err := storage.Update(updateCtx, s.store, chunk, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
+		err := storage.Update(updateCtx, s.chambers.Store(), chunk, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
 			return notes.Ops(cur, t)
 		})
 		cancel()

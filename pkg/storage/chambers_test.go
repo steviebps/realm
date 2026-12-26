@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -207,5 +208,57 @@ func TestLineageForUpdate(t *testing.T) {
 	lin, err = chambers.LineageForUpdate(ctx, "/b/")
 	if err != nil || lin.Stored() || len(lin.Layers) != 2 {
 		t.Errorf("a chamber not stored: %+v, %v; want its ancestors alone", lin, err)
+	}
+}
+
+// TestChambersAffecting verifies that Affecting yields each chamber that the
+// values at or below the paths come from, reading each once.
+func TestChambersAffecting(t *testing.T) {
+	const flag = `{"rules":{"f":{"type":"boolean","value":true}}}`
+	entries := map[string]string{
+		"/": flag, "/a/": flag, "/a/b/": flag, "/a/b/c/": "{", "/a/z/": flag, "/ab/": flag,
+		"/_realm/history/a/": flag,
+	}
+	for _, tt := range []struct {
+		name        string
+		inheritable bool
+		paths       []string
+		// want are the paths yielded with a chamber, or with why it cannot be
+		// parsed
+		want []string
+	}{
+		{"no paths", true, nil, nil},
+		{"with those above", true, []string{"/a/b/"}, []string{"/", "/a/", "/a/b/", "/a/b/c/"}},
+		{"without inheritance", false, []string{"/a/b/"}, []string{"/a/b/", "/a/b/c/"}},
+		{"everything", true, []string{"/"}, []string{"/", "/a/", "/a/b/", "/a/b/c/", "/a/z/", "/ab/"}},
+		{"paths that share parents, or are below another", true, []string{"/a/z/", "/a/b/c/", "/a/b/"}, []string{"/", "/a/", "/a/b/", "/a/b/c/", "/a/z/"}},
+		{"where nothing is stored", true, []string{"/a/n/o/"}, []string{"/", "/a/"}},
+	} {
+		listing := newListingStorage(entries)
+		for name, store := range map[string]Storage{"listing": listing, "scanning": &scanningStorage{listingStorage: newListingStorage(entries)}} {
+			t.Run(tt.name+"/"+name, func(t *testing.T) {
+				var got []string
+				for layer, err := range NewChambers(store, tt.inheritable).Affecting(t.Context(), tt.paths) {
+					if err != nil {
+						t.Fatal(err)
+					}
+					if (layer.Err != nil) != (layer.Path == "/a/b/c/") {
+						t.Errorf("%s: Err = %v", layer.Path, layer.Err)
+					}
+					if layer.Chamber != nil || layer.Err != nil {
+						got = append(got, layer.Path)
+					}
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, tt.want) {
+					t.Errorf("yielded %v, want %v", got, tt.want)
+				}
+			})
+		}
+		for p, n := range listing.reads {
+			if n != 1 {
+				t.Errorf("%s: %s was read %d times", tt.name, p, n)
+			}
+		}
 	}
 }

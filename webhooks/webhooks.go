@@ -71,7 +71,7 @@ func New(chambers *storage.Chambers, configs []Config) (*Webhooks, error) {
 	if err != nil || len(hooks) == 0 {
 		return nil, err
 	}
-	w := &Webhooks{chambers: chambers, hooks: hooks, chamberChanges: newChanges(), timing: defaultTiming, transport: http.DefaultTransport}
+	w := &Webhooks{chambers: chambers, hooks: hooks, chamberChanges: newChanges(maxChangedChambers), timing: defaultTiming, transport: http.DefaultTransport}
 	if _, shared := storage.ChangeFeed(chambers.Store()); shared {
 		w.lease = newLease(chambers.Store(), &w.timing)
 	}
@@ -134,7 +134,7 @@ func (w *Webhooks) Run(ctx context.Context) {
 // done.
 func (w *Webhooks) send(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Go(func() { (&schedules{Webhooks: w, store: w.chambers.Store()}).run(ctx) })
+	wg.Go(func() { (&schedules{Webhooks: w}).run(ctx) })
 	for _, h := range w.hooks {
 		wg.Go(func() { newSender(w, h).run(ctx) })
 	}
@@ -164,6 +164,15 @@ func (w *Webhooks) observe(_ context.Context, o metric.Observer) error {
 	}
 	return nil
 }
+
+const (
+	// maxChangedNotes is the changes.max of each webhook's notes, which are
+	// small, and few.
+	maxChangedNotes = 100
+	// maxChangedChambers is the changes.max of the chambers, of which there
+	// may be many, so that a burst of writes rarely has them all read.
+	maxChangedChambers = 1000
+)
 
 type hook struct {
 	name string

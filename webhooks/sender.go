@@ -97,7 +97,6 @@ func (s *sender) run(ctx context.Context) {
 	reads := retry.NewBackoff(time.Second, time.Minute)
 	for ctx.Err() == nil {
 		if err := s.refresh(ctx); err != nil {
-			s.wakeAll()
 			// a sender that was stopped is no failure of the storage
 			if ctx.Err() == nil {
 				if log, n := s.readFailures.Fail(time.Now()); log {
@@ -133,22 +132,18 @@ func (s *sender) run(ctx context.Context) {
 
 // refresh reads the notes that changed since it last did.
 func (s *sender) refresh(ctx context.Context) error {
-	paths, all := s.take()
-	if all {
-		return s.list(ctx)
-	}
-	for _, p := range paths {
-		entry, err := s.read(ctx, p)
+	return s.drain(func(path string) error {
+		entry, err := s.read(ctx, path)
 		if err != nil {
 			return err
 		}
 		if entry == nil {
-			delete(s.notes, p)
+			delete(s.notes, path)
 		} else {
-			s.see(p, entry)
+			s.see(path, entry)
 		}
-	}
-	return nil
+		return nil
+	}, func() error { return s.list(ctx) })
 }
 
 // read returns the note stored for path, or nil.
@@ -158,17 +153,17 @@ func (s *sender) read(ctx context.Context, path string) (*storage.StorageEntry, 
 	return storage.GetOptional(ctx, s.store, noteKey(s.name, path))
 }
 
-// entries is storage.Entries, ending with an error once it has waited
-// storageTimeout for the next entry: how long them all take depends on how
+// withIdleTimeout yields what read does, canceling its context once it has
+// waited storageTimeout for the next: how long them all take depends on how
 // many there are.
-func entries(ctx context.Context, s storage.Storage, prefix string) iter.Seq2[*storage.StorageEntry, error] {
-	return func(yield func(*storage.StorageEntry, error) bool) {
+func withIdleTimeout[T any](ctx context.Context, read func(context.Context) iter.Seq2[T, error]) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		timeout := time.AfterFunc(storageTimeout, cancel)
 		defer timeout.Stop()
-		for entry, err := range storage.Entries(ctx, s, prefix) {
-			if !yield(entry, err) {
+		for v, err := range read(ctx) {
+			if !yield(v, err) {
 				return
 			}
 			timeout.Reset(storageTimeout)
@@ -179,7 +174,9 @@ func entries(ctx context.Context, s storage.Storage, prefix string) iter.Seq2[*s
 // list reads every note afresh.
 func (s *sender) list(ctx context.Context) error {
 	stored := map[string]bool{}
-	for entry, err := range entries(ctx, s.store, notesKey(s.name)) {
+	for entry, err := range withIdleTimeout(ctx, func(ctx context.Context) iter.Seq2[*storage.StorageEntry, error] {
+		return storage.Entries(ctx, s.store, notesKey(s.name))
+	}) {
 		if err != nil {
 			return err
 		}

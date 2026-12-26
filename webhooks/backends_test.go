@@ -168,24 +168,17 @@ func TestSchedulesOnEveryBackend(t *testing.T) {
 			s.hooks.timing = shortTiming
 			return s.start()
 		}
-		// called waits for the call of a change made at from or later
+		// called waits for the call of a change of path made at from or
+		// later, which may name just a path above it that changed too
 		called := func(path string, from time.Time) {
 			t.Helper()
 			for {
 				c := receive(t, calls, "the call for "+path)
-				if !c.saved.Before(from) && slices.Contains(c.paths, path) {
+				if !c.saved.Before(from) && slices.ContainsFunc(c.paths, func(p string) bool { return strings.HasPrefix(path, p) }) {
 					return
 				}
 			}
 		}
-		put := func(path string, start time.Time) {
-			t.Helper()
-			// without a note, as if its write's call had been made
-			if err := store.Put(context.Background(), storage.StorageEntry{Key: path, Value: []byte(scheduled(start, time.Time{}))}); err != nil {
-				t.Fatal(err)
-			}
-		}
-
 		s := start()
 		starts := time.Now().Add(100 * time.Millisecond).Truncate(time.Millisecond)
 		s.write("/prod/a/", scheduled(starts, time.Time{}), time.Now())
@@ -194,7 +187,10 @@ func TestSchedulesOnEveryBackend(t *testing.T) {
 
 		// after the time that s got to
 		down := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
-		put("/prod/a/x/", down)
+		// without a note, as if its write's call had been made
+		if err := store.Put(context.Background(), storage.StorageEntry{Key: "/prod/a/x/", Value: []byte(scheduled(down, time.Time{}))}); err != nil {
+			t.Fatal(err)
+		}
 		s = start()
 		called("/prod/a/x/", down)
 

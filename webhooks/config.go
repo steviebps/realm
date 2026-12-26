@@ -83,7 +83,7 @@ func parseConfigs(configs []Config) ([]*hook, error) {
 		}
 		names[c.Name] = true
 
-		h := &hook{name: c.Name, changes: newChanges()}
+		h := &hook{name: c.Name, changes: newChanges(maxChangedNotes)}
 		var err error
 		if h.url, err = parseURL(c.URL); err != nil {
 			return nil, fail(err)

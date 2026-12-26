@@ -2,29 +2,25 @@ package webhooks
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 )
 
 // scheduled is a chamber with a rule in effect from start until end, either
 // of which may be zero.
 func scheduled(start, end time.Time) string {
-	window := ""
-	for name, t := range map[string]time.Time{"start": start, "end": end} {
-		if !t.IsZero() {
-			if window != "" {
-				window += ","
-			}
-			window += fmt.Sprintf("%q:%q", name, t.UTC().Format(time.RFC3339Nano))
-		}
+	schedule, err := json.Marshal(realm.Schedule{Start: start, End: end})
+	if err != nil {
+		panic(err)
 	}
 	return `{"rules":{"banner":{"type":"boolean","value":false,"targeting":[
-		{"clauses":[{"attribute":"location","op":"in","values":["a"]}],"value":true,"schedule":{` + window + `}}]}}}`
+		{"clauses":[{"attribute":"location","op":"in","values":["a"]}],"value":true,"schedule":` + string(schedule) + `}]}}}`
 }
 
 // checkCallTimes checks when the website was called, each time for /prod/a/
@@ -266,7 +262,7 @@ func TestScheduleProgress(t *testing.T) {
 func TestSchedulesAfterClockSetBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv := newServer(t, newMemory(), (&website{}).as("a"), "/prod/a/")
-		s := &schedules{Webhooks: srv.hooks, store: srv.store, through: time.Now().Add(time.Hour)}
+		s := &schedules{Webhooks: srv.hooks, upcoming: map[string]*realm.Chamber{}, through: time.Now().Add(time.Hour)}
 		pass := func() {
 			t.Helper()
 			if err := s.pass(t.Context()); err != nil {
@@ -278,13 +274,9 @@ func TestSchedulesAfterClockSetBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		pass()
-		if notes := srv.notes(); len(notes) != 0 {
-			t.Fatalf("notes of %v before the rule started", notes)
-		}
+		checkNotes(t, srv)
 		time.Sleep(30 * time.Minute)
 		pass()
-		if notes := srv.notes(); !slices.Equal(notes, []string{"/prod/a/"}) {
-			t.Errorf("notes of %v once the rule started, want one of /prod/a/", notes)
-		}
+		checkNotes(t, srv, "/prod/a/")
 	})
 }
