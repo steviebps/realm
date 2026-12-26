@@ -503,11 +503,11 @@ type etcdWatcher struct {
 }
 
 var (
-	etcdFeedRestarts, _ = otel.Meter("github.com/steviebps/realm").Int64Counter(
+	etcdFeedRestarts, _ = meter.Int64Counter(
 		"realm.etcd.feed.restarts",
 		metric.WithDescription("Times the etcd change feed's watch ended and was restarted."),
 		metric.WithUnit("{restart}"))
-	etcdFeedAgeGauge, _ = otel.Meter("github.com/steviebps/realm").Float64ObservableGauge(
+	etcdFeedAgeGauge, _ = meter.Float64ObservableGauge(
 		"realm.etcd.feed.age",
 		metric.WithDescription("Seconds since the etcd change feed was last found current; it grows while the feed cannot reach the cluster."),
 		metric.WithUnit("s"))

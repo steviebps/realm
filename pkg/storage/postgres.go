@@ -627,11 +627,11 @@ type watcher struct {
 }
 
 var (
-	feedReconnects, _ = otel.Meter("github.com/steviebps/realm").Int64Counter(
+	feedReconnects, _ = meter.Int64Counter(
 		"realm.postgres.feed.reconnects",
 		metric.WithDescription("Times the Postgres change feed lost its LISTEN connection."),
 		metric.WithUnit("{reconnect}"))
-	feedAgeGauge, _ = otel.Meter("github.com/steviebps/realm").Float64ObservableGauge(
+	feedAgeGauge, _ = meter.Float64ObservableGauge(
 		"realm.postgres.feed.age",
 		metric.WithDescription("Seconds since the Postgres change feed last caught up with the database; it grows while the feed cannot reach the database."),
 		metric.WithUnit("s"))

@@ -12,6 +12,12 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
+// meter makes the package's instruments. A gauge and the callback observing
+// it must both come from this one variable: once a provider is installed,
+// otel.Meter returns the provider's own meter, which refuses the instruments
+// of the global meter this one is.
+var meter = otel.Meter("github.com/steviebps/realm")
+
 // changeFeed runs the Watches (see Watchable) of a backend that several
 // servers share. It owns what every such backend's feed needs alike: the
 // running Watches, restarting a session that ends with backoff, when each
@@ -48,7 +54,8 @@ type feedConfig struct {
 	// staleAfter is how long a Watch may go without catching up before
 	// Health reports it.
 	staleAfter *time.Duration
-	// restarts counts sessions that ended; age observes the feed age.
+	// restarts counts sessions that ended; age, which must be a gauge of
+	// meter, observes the feed age.
 	restarts metric.Int64Counter
 	age      metric.Float64ObservableGauge
 }
@@ -92,13 +99,17 @@ func newChangeFeed(cfg feedConfig) *changeFeed {
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &changeFeed{cfg: cfg, ctx: ctx, cancel: cancel, watches: map[*feedWatch]struct{}{}}
 	if cfg.age != nil {
-		// without a working meter, the feed simply goes unmeasured
-		f.metrics, _ = otel.Meter("github.com/steviebps/realm").RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		var err error
+		f.metrics, err = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 			if age, ok := f.age(); ok {
 				o.ObserveFloat64(cfg.age, age.Seconds())
 			}
 			return nil
 		}, cfg.age)
+		if err != nil {
+			// the feed works without its metric, so it only reports this
+			otel.Handle(fmt.Errorf("could not measure the age of the %s change feed: %w", cfg.name, err))
+		}
 	}
 	return f
 }
