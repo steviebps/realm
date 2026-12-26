@@ -147,9 +147,58 @@ func TestChangesRaceCalls(t *testing.T) {
 		s.hooks.timing = shortTiming
 		s.start()
 		for i := range changes {
-			s.changeAt("/prod/a/", saved(i+1))
+			s.write("/prod/a/", `{"rules":{}}`, saved(i+1))
 		}
 		receive(t, last, "the call for the last change")
+	})
+}
+
+// TestSchedulesOnEveryBackend checks that a rule that starts while no server
+// runs, and one that starts while one does, each cause a call.
+func TestSchedulesOnEveryBackend(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, store storage.Storage) {
+		site, calls := &website{}, make(chan call, 100)
+		site.answer = func(n int, _ *http.Request) (*http.Response, error) {
+			calls <- site.received()[n-1]
+			return respond(204), nil
+		}
+		start := func() *server {
+			s := newServer(t, store, site.as("a"), "/prod/a/")
+			s.hooks.timing = shortTiming
+			return s.start()
+		}
+		// called waits for the call of a change made at from or later
+		called := func(path string, from time.Time) {
+			t.Helper()
+			for {
+				c := receive(t, calls, "the call for "+path)
+				if !c.saved.Before(from) && slices.Contains(c.paths, path) {
+					return
+				}
+			}
+		}
+		put := func(path string, start time.Time) {
+			t.Helper()
+			// without a note, as if its write's call had been made
+			if err := store.Put(context.Background(), storage.StorageEntry{Key: path, Value: []byte(scheduled(start, time.Time{}))}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		s := start()
+		s.change("/prod/a/")
+		called("/prod/a/", time.Time{})
+		s.halt()
+
+		down := time.Now().Truncate(time.Millisecond)
+		put("/prod/a/x/", down)
+		s = start()
+		called("/prod/a/x/", down)
+
+		up := time.Now().Add(300 * time.Millisecond).Truncate(time.Millisecond)
+		// above the webhook's path, which inherits it
+		s.write("/prod/", scheduled(up, time.Time{}), time.Now())
+		called("/prod/a/", up)
 	})
 }
 

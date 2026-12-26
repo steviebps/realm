@@ -648,8 +648,7 @@ server errors (5xx) get a log line of their own.
 | Postgres storage + multi-replica safety | ✅ Done | `pkg/storage/postgres.go`, `storage.Update` in `pkg/storage/txn.go` |
 | etcd storage (multi-replica) | ✅ Done | `pkg/storage/etcd.go`; shared contract tests in `pkg/storage/conformance_test.go` |
 | **Real-time streaming ("immediately sourced", SSE)** | ✅ Done | `http/broker.go`, `streamChamber` in `http/handler.go`, `Realm.stream` in `pkg/realm.go` |
-| Webhooks that tell a website to refresh, after writes | ✅ Done | `webhooks/`, `http/write.go`, `server.webhooks` ([design](design/webhooks.md)) |
-| Webhook calls when a scheduled rule starts or ends | ⬜ Next | `webhooks/` ([design](design/webhooks.md#schedules)) |
+| Webhooks that tell a website to refresh, after writes and when a scheduled rule starts or ends | ✅ Done | `webhooks/`, `http/write.go`, `server.webhooks` ([design](design/webhooks.md)) |
 | Cross-replica stream fanout (multi-instance) | ✅ Done | `Watchable` storage feeds the broker (`http/handler.go`) |
 | Subtree reads/watches; a chamber per request from a path template | ✅ Done | `http/subtree.go`, `pkg/storage/subtree.go`, `WithPathTemplate`, `pathTemplate` in `sdk/typescript` ([design](design/subtree.md)) |
 | Revisions on reads, stream event ids, and in the SDKs | ✅ Done | `Lineage.Revision`, `api.RevisionHeader`, `Realm.Revision`, `revision()` in `sdk/typescript` |

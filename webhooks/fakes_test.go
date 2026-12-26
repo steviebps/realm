@@ -294,19 +294,19 @@ func (s *server) halt() {
 // change changes the chamber at path, as chamberWriter.Write does.
 func (s *server) change(path string) {
 	s.t.Helper()
-	s.changeAt(path, time.Now())
+	s.write(path, `{"rules":{}}`, time.Now())
 }
 
-// changeAt is change, saying that the change is made at t.
-func (s *server) changeAt(path string, t time.Time) {
+// write writes a chamber at path, saying that the change is made at t.
+func (s *server) write(path, chamber string, t time.Time) {
 	s.t.Helper()
 	notes := s.hooks.Notes(path, false)
 	err := storage.Update(context.Background(), s.store, append(notes.Keys(), path), func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
 		ops, err := notes.Ops(cur, t)
-		return append(ops, storage.Op{Key: path, Value: []byte(`{"rules":{}}`)}), err
+		return append(ops, storage.Op{Key: path, Value: []byte(chamber)}), err
 	})
 	if _, shared := storage.ChangeFeed(s.store); !shared {
-		s.hooks.Wake(notes.Keys()...)
+		s.hooks.Wake(append(notes.Keys(), path)...)
 	}
 	if err != nil {
 		s.t.Errorf("changing %s: %v", path, err)

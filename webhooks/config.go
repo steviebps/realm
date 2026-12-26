@@ -83,7 +83,7 @@ func parseConfigs(configs []Config) ([]*hook, error) {
 		}
 		names[c.Name] = true
 
-		h := &hook{name: c.Name, signal: make(chan struct{}, 1), dirty: map[string]struct{}{}}
+		h := &hook{name: c.Name, changes: newChanges()}
 		var err error
 		if h.url, err = parseURL(c.URL); err != nil {
 			return nil, fail(err)

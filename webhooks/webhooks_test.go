@@ -141,25 +141,25 @@ func TestNotesMustBeRead(t *testing.T) {
 	}
 }
 
-// TestWakeIsBounded checks that a server that is not the sender remembers
-// only so many changed notes, and that the sender then lists them all.
-func TestWakeIsBounded(t *testing.T) {
-	h := &hook{name: "site", signal: make(chan struct{}, 1), dirty: map[string]struct{}{}}
-	h.wake("/a/")
-	h.wake("/a/")
-	if paths, all := h.take(); all || !slices.Equal(paths, []string{"/a/"}) {
+// TestChangesAreBounded checks that a server that is not the sender remembers
+// only so many changes, and that the sender then reads everything.
+func TestChangesAreBounded(t *testing.T) {
+	c := newChanges()
+	c.wake("/a/")
+	c.wake("/a/")
+	if paths, all := c.take(); all || !slices.Equal(paths, []string{"/a/"}) {
 		t.Errorf("took %v, all %v", paths, all)
 	}
 	for i := range 10 * maxDirty {
-		h.wake("/" + strings.Repeat("a", i+1) + "/")
+		c.wake("/" + strings.Repeat("a", i+1) + "/")
 	}
-	if len(h.dirty) > maxDirty {
-		t.Errorf("%d paths are remembered", len(h.dirty))
+	if len(c.dirty) > maxDirty {
+		t.Errorf("%d paths are remembered", len(c.dirty))
 	}
-	if _, all := h.take(); !all {
-		t.Error("the sender would not list every note")
+	if _, all := c.take(); !all {
+		t.Error("the sender would not read everything")
 	}
-	if paths, all := h.take(); all || len(paths) != 0 {
+	if paths, all := c.take(); all || len(paths) != 0 {
 		t.Errorf("took %v, all %v after taking everything", paths, all)
 	}
 }
