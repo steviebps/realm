@@ -2,10 +2,10 @@
 // The Node types are for the tests only; the app itself runs in the browser.
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import type { Me, PathRole, Role } from '../models/response.ts';
+import type { Me, PathRole, Principal, Role } from '../models/response.ts';
 import { canEditAt, describeRoles, editorPathsBeneath, roleAt } from './access.ts';
 
-const signedIn = (role: Role, paths?: PathRole[]): Me => ({
+const signedIn = (role: Role, paths?: PathRole[]): Me & { user: Principal } => ({
   authEnabled: true,
   user: { kind: 'user', id: 'someone@example.com', role, paths },
   canEdit: role === 'editor' || role === 'admin',
@@ -59,8 +59,8 @@ test('the paths beneath a chamber where a user may edit', () => {
 });
 
 test("a user's roles in words", () => {
-  const support = signedIn('viewer', [{ path: '/prod/tenants/', role: 'editor' }]).user!;
+  const support = signedIn('viewer', [{ path: '/prod/tenants/', role: 'editor' }]).user;
   assert.equal(describeRoles(support), 'viewer of every chamber, editor of /prod/tenants/');
-  const compliance = signedIn('none', [{ path: '/prod/regions/', role: 'editor' }]).user!;
+  const compliance = signedIn('none', [{ path: '/prod/regions/', role: 'editor' }]).user;
   assert.equal(describeRoles(compliance), 'editor of /prod/regions/');
 });
