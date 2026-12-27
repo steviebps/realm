@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -89,19 +90,21 @@ type chamberServer struct {
 
 func newChamberServer(t *testing.T, value string, watch http.HandlerFunc) *chamberServer {
 	s := &chamberServer{value: value, watch: watch}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("watch") == "true" {
-			s.mu.Lock()
-			watch := s.watch
-			s.mu.Unlock()
-			watch(w, r)
-			return
-		}
-		s.gets.Add(1)
-		fmt.Fprintf(w, `{"data":%s}`, chamberJSON(s.get()))
-	}))
+	s.Server = httptest.NewServer(s)
 	t.Cleanup(s.Close)
 	return s
+}
+
+func (s *chamberServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("watch") == "true" {
+		s.mu.Lock()
+		watch := s.watch
+		s.mu.Unlock()
+		watch(w, r)
+		return
+	}
+	s.gets.Add(1)
+	fmt.Fprintf(w, `{"data":%s}`, chamberJSON(s.get()))
 }
 
 func (s *chamberServer) get() string {
@@ -153,26 +156,28 @@ func TestStreamPollsWhileDown(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			shortTimings(t)
-			srv := newChamberServer(t, "one", tt.watch)
-			rlm := testRealm(t, srv.URL, nil, WithStreaming(true))
-			if err := rlm.Start(); err != nil {
-				t.Fatal(err)
-			}
-			srv.set("two")
-			if !eventually(5*time.Second, func() bool { return msg(rlm) == "two" }) {
-				t.Fatalf("a change was not polled while the stream was down; msg = %q", msg(rlm))
-			}
+			synctest.Test(t, func(t *testing.T) {
+				shortTimings(t)
+				srv := &chamberServer{value: "one", watch: tt.watch}
+				rlm := testRealm(t, inMemoryAddress, nil, inMemory(t, srv), WithStreaming(true))
+				if err := rlm.Start(); err != nil {
+					t.Fatal(err)
+				}
+				srv.set("two")
+				if !eventually(5*time.Second, func() bool { return msg(rlm) == "two" }) {
+					t.Fatalf("a change was not polled while the stream was down; msg = %q", msg(rlm))
+				}
 
-			srv.setWatch(streamOf("streamed"))
-			if !eventually(5*time.Second, func() bool { return msg(rlm) == "streamed" }) {
-				t.Fatalf("the stream did not recover; msg = %q", msg(rlm))
-			}
-			gets := srv.gets.Load()
-			time.Sleep(2500 * time.Millisecond)
-			if n := srv.gets.Load(); n != gets {
-				t.Errorf("polled %d more times after the stream was back", n-gets)
-			}
+				srv.setWatch(streamOf("streamed"))
+				if !eventually(5*time.Second, func() bool { return msg(rlm) == "streamed" }) {
+					t.Fatalf("the stream did not recover; msg = %q", msg(rlm))
+				}
+				gets := srv.gets.Load()
+				time.Sleep(2500 * time.Millisecond)
+				if n := srv.gets.Load(); n != gets {
+					t.Errorf("polled %d more times after the stream was back", n-gets)
+				}
+			})
 		})
 	}
 }
@@ -231,25 +236,27 @@ func TestStreamFallsBackOnlyForChambers(t *testing.T) {
 	})
 
 	t.Run("a sign-in page", func(t *testing.T) {
-		shortTimings(t)
-		var watches atomic.Int32
-		srv := newChamberServer(t, "one", func(w http.ResponseWriter, r *http.Request) {
-			watches.Add(1)
-			w.Header().Set("Content-Type", "text/html")
-			fmt.Fprint(w, "<html>sign in</html>")
+		synctest.Test(t, func(t *testing.T) {
+			shortTimings(t)
+			var watches atomic.Int32
+			srv := &chamberServer{value: "one", watch: func(w http.ResponseWriter, r *http.Request) {
+				watches.Add(1)
+				w.Header().Set("Content-Type", "text/html")
+				fmt.Fprint(w, "<html>sign in</html>")
+			}}
+			rlm := testRealm(t, inMemoryAddress, nil, inMemory(t, srv), WithStreaming(true))
+			if err := rlm.Start(); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+			// streamRetryAfterFallback (1s here) would allow one or two attempts
+			if n := watches.Load(); n < 4 {
+				t.Errorf("only %d stream attempts in a second: the page was taken for a server that does not stream", n)
+			}
+			if got := msg(rlm); got != "one" {
+				t.Errorf("msg = %q, want the loaded chamber kept", got)
+			}
 		})
-		rlm := testRealm(t, srv.URL, nil, WithStreaming(true))
-		if err := rlm.Start(); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(time.Second)
-		// streamRetryAfterFallback (1s here) would allow one or two attempts
-		if n := watches.Load(); n < 4 {
-			t.Errorf("only %d stream attempts in a second: the page was taken for a server that does not stream", n)
-		}
-		if got := msg(rlm); got != "one" {
-			t.Errorf("msg = %q, want the loaded chamber kept", got)
-		}
 	})
 }
 
@@ -362,26 +369,27 @@ func TestLoadBoundsResponses(t *testing.T) {
 func TestRefusalsBackOffForMinutes(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		t.Run(fmt.Sprintf("streaming=%v", streaming), func(t *testing.T) {
-			shortTimings(t)
-			var requests atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
-				w.WriteHeader(http.StatusUnauthorized)
-				fmt.Fprint(w, `{"errors":["invalid API key"]}`)
-			}))
-			defer srv.Close()
-			rlm := testRealm(t, srv.URL, nil, WithStreaming(streaming))
-			if err := rlm.Start(); err == nil {
-				t.Fatal("Start succeeded with a refused key")
-			}
-			// Polling every second, or a stream down for a second (as here)
-			// and polled, would retry several times in two seconds.
-			time.Sleep(1500 * time.Millisecond)
-			before := requests.Load()
-			time.Sleep(2 * time.Second)
-			if n := requests.Load(); n != before {
-				t.Errorf("%d more requests in 2s after %d", n-before, before)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				shortTimings(t)
+				var requests atomic.Int32
+				srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					w.WriteHeader(http.StatusUnauthorized)
+					fmt.Fprint(w, `{"errors":["invalid API key"]}`)
+				})
+				rlm := testRealm(t, inMemoryAddress, nil, inMemory(t, srv), WithStreaming(streaming))
+				if err := rlm.Start(); err == nil {
+					t.Fatal("Start succeeded with a refused key")
+				}
+				// Polling every second, or a stream down for a second (as here)
+				// and polled, would retry several times in two seconds.
+				time.Sleep(1500 * time.Millisecond)
+				before := requests.Load()
+				time.Sleep(2 * time.Second)
+				if n := requests.Load(); n != before {
+					t.Errorf("%d more requests in 2s after %d", n-before, before)
+				}
+			})
 		})
 	}
 }
@@ -452,38 +460,39 @@ func TestDefaultLogger(t *testing.T) {
 func TestStopCancelsTheFirstLoad(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		t.Run(fmt.Sprintf("streaming=%v", streaming), func(t *testing.T) {
-			var gets atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("watch") == "true" {
-					<-r.Context().Done()
-					return
+			synctest.Test(t, func(t *testing.T) {
+				var gets atomic.Int32
+				srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("watch") == "true" {
+						<-r.Context().Done()
+						return
+					}
+					if gets.Add(1) == 1 {
+						<-r.Context().Done()
+						return
+					}
+					fmt.Fprintf(w, `{"data":%s}`, chamberJSON("restarted"))
+				})
+				rlm := testRealm(t, inMemoryAddress, nil, inMemory(t, srv), WithStreaming(streaming))
+				started := make(chan error, 1)
+				go func() { started <- rlm.Start() }()
+				synctest.Wait() // until the first load hangs
+				begin := time.Now()
+				rlm.Stop()
+				if took := time.Since(begin); took > time.Second {
+					t.Errorf("Stop took %v", took)
 				}
-				if gets.Add(1) == 1 {
-					<-r.Context().Done()
-					return
+				if err := <-started; err == nil {
+					t.Error("Start succeeded although Stop canceled its load")
 				}
-				fmt.Fprintf(w, `{"data":%s}`, chamberJSON("restarted"))
-			}))
-			defer srv.Close()
-			rlm := testRealm(t, srv.URL, nil, WithStreaming(streaming))
-			started := make(chan error, 1)
-			go func() { started <- rlm.Start() }()
-			time.Sleep(100 * time.Millisecond)
-			begin := time.Now()
-			rlm.Stop()
-			if took := time.Since(begin); took > time.Second {
-				t.Errorf("Stop took %v", took)
-			}
-			if err := <-started; err == nil {
-				t.Error("Start succeeded although Stop canceled its load")
-			}
-			if err := rlm.Start(); err != nil {
-				t.Fatalf("Start after Stop = %v, want a new first load", err)
-			}
-			defer rlm.Stop()
-			if got := msg(rlm); got != "restarted" || gets.Load() != 2 {
-				t.Errorf("msg = %q after %d loads, want the second load's", got, gets.Load())
-			}
+				if err := rlm.Start(); err != nil {
+					t.Fatalf("Start after Stop = %v, want a new first load", err)
+				}
+				defer rlm.Stop()
+				if got := msg(rlm); got != "restarted" || gets.Load() != 2 {
+					t.Errorf("msg = %q after %d loads, want the second load's", got, gets.Load())
+				}
+			})
 		})
 	}
 }

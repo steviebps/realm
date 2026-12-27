@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steviebps/realm/pkg/storage"
@@ -352,38 +353,41 @@ func (h *healthStorage) Health() error {
 // check per interval, and that a storage reporting itself unhealthy fails
 // readiness.
 func TestReadinessIsCachedAndHealthAware(t *testing.T) {
-	old := readyCacheFor
-	readyCacheFor = 200 * time.Millisecond
-	t.Cleanup(func() { readyCacheFor = old })
-
-	raw, err := storage.NewBigCacheStorage(map[string]string{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stg := &healthStorage{countingStorage: &countingStorage{Storage: raw}}
-	h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, false)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	probe := func() int {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-		return rec.Code
-	}
-	for range 20 {
-		if got := probe(); got != http.StatusOK {
-			t.Fatalf("ready = %d", got)
+	synctest.Test(t, func(t *testing.T) {
+		raw, err := storage.NewBigCacheStorage(map[string]string{})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if reads := stg.count("/"); reads != 1 {
-		t.Errorf("20 probes made %d storage reads, want 1", reads)
-	}
+		// the cache's cleanup goroutine must end before the bubble does
+		defer raw.Close(context.Background())
+		stg := &healthStorage{countingStorage: &countingStorage{Storage: raw}}
+		h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, false)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe := func() int {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+			return rec.Code
+		}
+		for range 20 {
+			if got := probe(); got != http.StatusOK {
+				t.Fatalf("ready = %d", got)
+			}
+		}
+		if reads := stg.count("/"); reads != 1 {
+			t.Errorf("20 probes made %d storage reads, want 1", reads)
+		}
 
-	stg.health.Store(errors.New("change feed stalled"))
-	time.Sleep(250 * time.Millisecond)
-	if got := probe(); got != http.StatusServiceUnavailable {
-		t.Errorf("unhealthy storage: ready = %d, want 503", got)
-	}
+		stg.health.Store(errors.New("change feed stalled"))
+		if got := probe(); got != http.StatusOK {
+			t.Errorf("within %v of a check: ready = %d, want the check's answer", readyCacheFor, got)
+		}
+		time.Sleep(readyCacheFor)
+		if got := probe(); got != http.StatusServiceUnavailable {
+			t.Errorf("unhealthy storage: ready = %d, want 503", got)
+		}
+	})
 }
 
 // TestPathsStorageRefusesAreBadRequests verifies that a path the storage

@@ -167,7 +167,7 @@ func TestSDKReportsRevision(t *testing.T) {
 			second := putRevision(t, base, "a/", "false")
 			deadline := time.Now().Add(5 * time.Second)
 			for rlm.Revision(ctx) != second && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
+				time.Sleep(10 * time.Millisecond) //sleepcheck:allow the SDK reports no event to wait on: a pause between polls, whose length decides nothing
 			}
 			if got := rlm.Revision(ctx); got != second {
 				t.Errorf("revision after a write = %d, want %d", got, second)

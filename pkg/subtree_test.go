@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -77,28 +78,30 @@ type subtreeServer struct {
 func newSubtreeServer(t *testing.T, body string, watch http.HandlerFunc) *subtreeServer {
 	t.Helper()
 	s := &subtreeServer{body: body, watch: watch}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		if r.URL.Path != "/v1/chambers/prod/tenants/" || q.Get("subtree") != "true" {
-			http.Error(w, `{"errors":["unexpected request"]}`, http.StatusBadRequest)
-			return
-		}
-		if q.Get("watch") == "true" {
-			s.watches.Add(1)
-			s.mu.Lock()
-			watch := s.watch
-			s.mu.Unlock()
-			watch(w, r)
-			return
-		}
-		s.gets.Add(1)
-		s.mu.Lock()
-		body := s.body
-		s.mu.Unlock()
-		fmt.Fprint(w, body)
-	}))
+	s.Server = httptest.NewServer(s)
 	t.Cleanup(s.Close)
 	return s
+}
+
+func (s *subtreeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if r.URL.Path != "/v1/chambers/prod/tenants/" || q.Get("subtree") != "true" {
+		http.Error(w, `{"errors":["unexpected request"]}`, http.StatusBadRequest)
+		return
+	}
+	if q.Get("watch") == "true" {
+		s.watches.Add(1)
+		s.mu.Lock()
+		watch := s.watch
+		s.mu.Unlock()
+		watch(w, r)
+		return
+	}
+	s.gets.Add(1)
+	s.mu.Lock()
+	body := s.body
+	s.mu.Unlock()
+	fmt.Fprint(w, body)
 }
 
 func (s *subtreeServer) set(body string) {
@@ -366,58 +369,60 @@ func TestBoundedReader(t *testing.T) {
 // TestSubtreeStreaming verifies a watched subtree is applied once synced,
 // then changed by each chamber and deleted event.
 func TestSubtreeStreaming(t *testing.T) {
-	live := make(chan string)
-	srv := newSubtreeServer(t, subtreeBody(tv{path: "/prod/tenants/", msg: "polled"}), scripted(script{
-		events: []string{chamberEvent(rootView), chamberEvent(tenantView)},
-		live:   live,
-	}))
-	logs := &syncBuffer{}
-	rlm := subtreeRealm(t, srv.URL, logs, WithStreaming(true), WithPollingInterval(time.Hour))
-	if err := rlm.Start(); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(200 * time.Millisecond)
-	if got := msgAt(rlm, "t-1", ""); got != "polled" {
-		t.Fatalf("msg = %q before the stream synced, want the loaded snapshot", got)
-	}
-
-	live <- syncedEvent(2)
-	if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "") == "tenant" }) {
-		t.Fatalf("msg = %q, want the streamed snapshot", msgAt(rlm, "t-1", ""))
-	}
-	if _, _, rev := at(rlm, "t-1", ""); rev != 57 {
-		t.Errorf("revision = %d, want the event's id", rev)
-	}
-
-	steps := []struct {
-		event            string
-		tenant, location string
-		msg, path        string
-	}{
-		{chamberEvent(locView), "t-1", "loc-1", "location", "/prod/tenants/t-1/loc-1/"},
-		{deletedEvent("/prod/tenants/t-1/"), "t-1", "", "root", "/prod/tenants/"},
-		// a deeper view still applies though the one between is gone
-		{"event: revision\ndata: " + tv{path: "/prod/tenants/t-1/loc-1/", msg: "ignored"}.json(), "t-1", "loc-1", "location", "/prod/tenants/t-1/loc-1/"},
-		{"data: " + tv{path: "/prod/tenants/t-1/loc-1/", msg: "unnamed"}.json(), "t-1", "loc-1", "location", "/prod/tenants/t-1/loc-1/"},
-		{"event: chamber\ndata: {\"path\":", "t-1", "loc-1", "location", "/prod/tenants/t-1/loc-1/"},
-		{chamberEvent(tv{path: "/prod/tenants/t-2/", msg: "tenant 2", rev: 70}), "t-2", "", "tenant 2", "/prod/tenants/t-2/"},
-	}
-	for i, s := range steps {
-		live <- s.event
-		if !eventually(5*time.Second, func() bool {
-			msg, path, _ := at(rlm, s.tenant, s.location)
-			return msg == s.msg && path == s.path
-		}) {
-			msg, path, _ := at(rlm, s.tenant, s.location)
-			t.Fatalf("step %d: got %q at %s, want %q at %s", i, msg, path, s.msg, s.path)
+	synctest.Test(t, func(t *testing.T) {
+		live := make(chan string)
+		srv := &subtreeServer{body: subtreeBody(tv{path: "/prod/tenants/", msg: "polled"}), watch: scripted(script{
+			events: []string{chamberEvent(rootView), chamberEvent(tenantView)},
+			live:   live,
+		})}
+		logs := &syncBuffer{}
+		rlm := subtreeRealm(t, inMemoryAddress, logs, inMemory(t, srv), WithStreaming(true), WithPollingInterval(time.Hour))
+		if err := rlm.Start(); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if n := srv.gets.Load(); n != 1 {
-		t.Errorf("%d subtree reads while the stream was up, want only the first load", n)
-	}
-	if n := logs.count("skipped a streamed chamber"); n != 1 {
-		t.Errorf("%d lines for the event that could not be read, want 1", n)
-	}
+		synctest.Wait() // until the stream's events are read
+		if got := msgAt(rlm, "t-1", ""); got != "polled" {
+			t.Fatalf("msg = %q before the stream synced, want the loaded snapshot", got)
+		}
+
+		live <- syncedEvent(2)
+		if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "") == "tenant" }) {
+			t.Fatalf("msg = %q, want the streamed snapshot", msgAt(rlm, "t-1", ""))
+		}
+		if _, _, rev := at(rlm, "t-1", ""); rev != 57 {
+			t.Errorf("revision = %d, want the event's id", rev)
+		}
+
+		steps := []struct {
+			event            string
+			tenant, location string
+			msg, path        string
+		}{
+			{chamberEvent(locView), "t-1", "loc-1", "location", "/prod/tenants/t-1/loc-1/"},
+			{deletedEvent("/prod/tenants/t-1/"), "t-1", "", "root", "/prod/tenants/"},
+			// a deeper view still applies though the one between is gone
+			{"event: revision\ndata: " + tv{path: "/prod/tenants/t-1/loc-1/", msg: "ignored"}.json(), "t-1", "loc-1", "location", "/prod/tenants/t-1/loc-1/"},
+			{"data: " + tv{path: "/prod/tenants/t-1/loc-1/", msg: "unnamed"}.json(), "t-1", "loc-1", "location", "/prod/tenants/t-1/loc-1/"},
+			{"event: chamber\ndata: {\"path\":", "t-1", "loc-1", "location", "/prod/tenants/t-1/loc-1/"},
+			{chamberEvent(tv{path: "/prod/tenants/t-2/", msg: "tenant 2", rev: 70}), "t-2", "", "tenant 2", "/prod/tenants/t-2/"},
+		}
+		for i, s := range steps {
+			live <- s.event
+			if !eventually(5*time.Second, func() bool {
+				msg, path, _ := at(rlm, s.tenant, s.location)
+				return msg == s.msg && path == s.path
+			}) {
+				msg, path, _ := at(rlm, s.tenant, s.location)
+				t.Fatalf("step %d: got %q at %s, want %q at %s", i, msg, path, s.msg, s.path)
+			}
+		}
+		if n := srv.gets.Load(); n != 1 {
+			t.Errorf("%d subtree reads while the stream was up, want only the first load", n)
+		}
+		if n := logs.count("skipped a streamed chamber"); n != 1 {
+			t.Errorf("%d lines for the event that could not be read, want 1", n)
+		}
+	})
 }
 
 // TestSubtreeResyncs verifies the paths a stream does not send again, on a
@@ -532,24 +537,26 @@ func TestSubtreeStreamRejectsNonSubtrees(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			shortTimings(t)
-			srv := newSubtreeServer(t, subtreeBody(rootView, tenantView), tt.watch)
-			logs := &syncBuffer{}
-			rlm := subtreeRealm(t, srv.URL, logs, WithStreaming(true))
-			if err := rlm.Start(); err != nil {
-				t.Fatal(err)
-			}
-			if !eventually(5*time.Second, func() bool { return logs.count("something other than a subtree") > 0 }) {
-				t.Fatalf("not logged: %s", logs.String())
-			}
-			// realm waits minutes before asking again
-			time.Sleep(300 * time.Millisecond)
-			if n := srv.watches.Load(); n != 1 {
-				t.Errorf("%d watches, want 1", n)
-			}
-			if got := msgAt(rlm, "t-1", ""); got != "tenant" {
-				t.Errorf("msg = %q, want the loaded snapshot kept", got)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				shortTimings(t)
+				srv := &subtreeServer{body: subtreeBody(rootView, tenantView), watch: tt.watch}
+				logs := &syncBuffer{}
+				rlm := subtreeRealm(t, inMemoryAddress, logs, inMemory(t, srv), WithStreaming(true))
+				if err := rlm.Start(); err != nil {
+					t.Fatal(err)
+				}
+				if !eventually(5*time.Second, func() bool { return logs.count("something other than a subtree") > 0 }) {
+					t.Fatalf("not logged: %s", logs.String())
+				}
+				// realm waits minutes before asking again
+				time.Sleep(300 * time.Millisecond)
+				if n := srv.watches.Load(); n != 1 {
+					t.Errorf("%d watches, want 1", n)
+				}
+				if got := msgAt(rlm, "t-1", ""); got != "tenant" {
+					t.Errorf("msg = %q, want the loaded snapshot kept", got)
+				}
+			})
 		})
 	}
 }

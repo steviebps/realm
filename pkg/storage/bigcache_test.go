@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steviebps/realm/helper/logging"
@@ -67,41 +68,41 @@ func TestBigCacheConfig(t *testing.T) {
 // default options and with a one-second life_window, and checks that only
 // the latter loses its entries, however often they are read.
 func TestBigCachePrimaryKeepsEntries(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits for entries to expire")
-	}
-	ctx := context.Background()
-	keep, err := NewBigCacheStorage(map[string]string{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer keep.Close(ctx)
-	expire, err := NewBigCacheStorage(map[string]string{"life_window": "1s", "clean_window": "1s"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer expire.Close(ctx)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		keep, err := NewBigCacheStorage(map[string]string{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer keep.Close(ctx)
+		expire, err := NewBigCacheStorage(map[string]string{"life_window": "1s", "clean_window": "1s"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer expire.Close(ctx)
 
-	keys := []string{"/", "/_realm/keys/"}
-	for _, s := range []Storage{keep, expire} {
-		for _, k := range keys {
-			if err := s.Put(ctx, StorageEntry{Key: k, Value: json.RawMessage(`{}`)}); err != nil {
-				t.Fatal(err)
+		keys := []string{"/", "/_realm/keys/"}
+		for _, s := range []Storage{keep, expire} {
+			for _, k := range keys {
+				if err := s.Put(ctx, StorageEntry{Key: k, Value: json.RawMessage(`{}`)}); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
-	}
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		_, _ = keep.Get(ctx, "/")
-		_, _ = expire.Get(ctx, "/")
-	}
-	for _, k := range keys {
-		if _, err := keep.Get(ctx, k); err != nil {
-			t.Errorf("default primary storage lost %s: %v", k, err)
+		for range 30 {
+			time.Sleep(100 * time.Millisecond)
+			_, _ = keep.Get(ctx, "/")
+			_, _ = expire.Get(ctx, "/")
 		}
-		if _, err := expire.Get(ctx, k); !isNotFound(err) {
-			t.Errorf("storage with a 1s life_window kept %s (%v)", k, err)
+		for _, k := range keys {
+			if _, err := keep.Get(ctx, k); err != nil {
+				t.Errorf("default primary storage lost %s: %v", k, err)
+			}
+			if _, err := expire.Get(ctx, k); !isNotFound(err) {
+				t.Errorf("storage with a 1s life_window kept %s (%v)", k, err)
+			}
 		}
-	}
+	})
 }
 
 // TestBigCacheWarnsOnce checks that primary bigcache storage with a

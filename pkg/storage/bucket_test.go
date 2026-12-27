@@ -102,7 +102,7 @@ func newMemBucket(prefix string) *memBucket {
 
 func (b *memBucket) call() {
 	b.calls.Add(1)
-	time.Sleep(b.delay)
+	time.Sleep(b.delay) //sleepcheck:allow the latency of a slow bucket
 }
 
 // keys returns the bucket's object keys, sorted.

@@ -578,7 +578,7 @@ const readyTimeout = 2 * time.Second
 
 // readyCacheFor is how long a storage check answers GET /readyz: the route is
 // public, so frequent probes (or anyone else) must not each reach storage.
-var readyCacheFor = time.Second
+const readyCacheFor = time.Second
 
 // handleReady reports whether this server should receive traffic: it is not
 // draining for shutdown, its storage answers a read of the root chamber, and

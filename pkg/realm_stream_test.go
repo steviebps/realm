@@ -22,7 +22,7 @@ func eventually(d time.Duration, cond func() bool) bool {
 		if cond() {
 			return true
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //sleepcheck:allow a Realm reports no event to wait on: a pause between polls, whose length decides nothing
 	}
 	return cond()
 }

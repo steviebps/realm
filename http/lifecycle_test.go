@@ -359,7 +359,7 @@ func (c *countingStorage) Get(ctx context.Context, key string) (*storage.Storage
 	if c.fail.Load() {
 		return nil, errors.New("storage unavailable")
 	}
-	time.Sleep(c.delay)
+	time.Sleep(c.delay) //sleepcheck:allow the latency of slow storage
 	return c.Storage.Get(ctx, key)
 }
 
@@ -418,16 +418,18 @@ func TestStreamsShareReads(t *testing.T) {
 }
 
 // gatedStorage blocks its first read until release is closed, returning the
-// value stored when the read began.
+// value stored when the read began. It closes began once that read has its
+// value.
 type gatedStorage struct {
 	storage.Storage
-	calls   atomic.Int32
-	release chan struct{}
+	calls          atomic.Int32
+	began, release chan struct{}
 }
 
 func (g *gatedStorage) Get(ctx context.Context, key string) (*storage.StorageEntry, error) {
 	e, err := g.Storage.Get(ctx, key)
 	if g.calls.Add(1) == 1 {
+		close(g.began)
 		<-g.release
 	}
 	return e, err
@@ -444,7 +446,7 @@ func TestSharedReadsNeverServeAReadBegunBeforeAChange(t *testing.T) {
 	if err := raw.Put(ctx, storage.StorageEntry{Key: "/a/", Value: chamber("old")}); err != nil {
 		t.Fatal(err)
 	}
-	gated := &gatedStorage{Storage: raw, release: make(chan struct{})}
+	gated := &gatedStorage{Storage: raw, began: make(chan struct{}), release: make(chan struct{})}
 	brk := newBroker(0)
 	reader := newChamberReader(storage.NewChambers(gated, false), brk, 5*time.Second)
 
@@ -457,9 +459,7 @@ func TestSharedReadsNeverServeAReadBegunBeforeAChange(t *testing.T) {
 		}
 		before <- string(c.data)
 	}()
-	for gated.calls.Load() == 0 { // let the first read begin and block
-		time.Sleep(time.Millisecond)
-	}
+	<-gated.began
 
 	if err := raw.Put(ctx, storage.StorageEntry{Key: "/a/", Value: chamber("new")}); err != nil {
 		t.Fatal(err)
@@ -514,11 +514,16 @@ func TestSharedReadsAreBounded(t *testing.T) {
 func TestStreamsSurviveStorageFailures(t *testing.T) {
 	brk := newBroker(0)
 	var failing atomic.Bool
+	failed := make(chan struct{}, 1)
 	var value atomic.Value
 	value.Store("one")
 	srv := httptest.NewServer(withLifecycle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		streamEvents(w, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
 			if failing.Load() {
+				select {
+				case failed <- struct{}{}:
+				default:
+				}
 				return streamPayload{}, errors.New("storage unavailable")
 			}
 			return streamPayload{data: []byte(value.Load().(string))}, nil
@@ -539,7 +544,11 @@ func TestStreamsSurviveStorageFailures(t *testing.T) {
 	failing.Store(true)
 	value.Store("two")
 	brk.Notify("/a/")
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-failed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream did not read the change it was told of")
+	}
 	failing.Store(false)
 	// no further change is announced: the stream retries on its own
 	if got := waitData(t, events, 5*time.Second); got != "two" {

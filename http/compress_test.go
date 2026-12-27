@@ -428,17 +428,31 @@ func TestSubtreeStreamGzipEndsCleanly(t *testing.T) {
 	base := subtreeTestServer(t, newBigCache(t), nil)
 	seedSubtree(t, base)
 	_, body := getEncoded(t, rawClient(t), base+"/v1/chambers/prod/?subtree=true&watch=true", "gzip")
-	done := make(chan error, 1)
-	var text bytes.Buffer
+	synced, done := make(chan struct{}), make(chan error, 1)
+	var text bytes.Buffer // the reader's until done
 	go func() {
-		_, err := io.Copy(&text, body)
+		r := bufio.NewReader(io.TeeReader(body, &text))
+		for {
+			line, err := r.ReadString('\n')
+			if strings.HasPrefix(line, "event: synced") {
+				close(synced)
+				break
+			}
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+		_, err := io.Copy(io.Discard, r)
 		done <- err
 	}()
-	go func() {
-		// a change while the stream is open
-		time.Sleep(50 * time.Millisecond)
-		putChamber(t, base, "prod/tenants/t-2", `{"rules":{}}`)
-	}()
+	select {
+	case <-synced:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream did not sync")
+	}
+	// a change while the stream is open
+	putChamber(t, base, "prod/tenants/t-2", `{"rules":{}}`)
 	select {
 	case err := <-done:
 		if err != nil {

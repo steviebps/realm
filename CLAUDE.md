@@ -249,7 +249,7 @@ make build-ui     # build React UI, then go build -tags=ui (UI embedded)
 make test         # go test ./...
 make test-race    # go test -race -count=1 ./...   (CI's gate)
 make stress       # repeat one package's tests: PKG=./http RUN=TestName
-make lint         # golangci-lint run
+make lint         # golangci-lint run, then scripts/sleepcheck
 make fmt          # gofmt -w
 make vet          # go vet ./...
 make vuln         # govulncheck ./...   (CI runs it; Go fixes land via go.mod's toolchain line)
@@ -442,7 +442,20 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   never asserts how much real time passed: under `-race` on a shared CI
   runner, a sleep overshoots by more than any margin. It waits on a
   channel, an event, or `synctest.Wait`; a timeout that only ends a test
-  that would otherwise hang is fine.
+  that would otherwise hang is fine. `make lint` and CI's `lint` job run
+  `scripts/sleepcheck`, which refuses a `time.Sleep` or a bare
+  `<-time.After` on the real clock unless a `//sleepcheck:allow <reason>`
+  comment on its line, or the line above, says why it must be there: a
+  fake's latency, a real backend's own clock, or the pause between polls
+  of something that reports no event (the deadline decides, never the
+  pause). A helper's sleep is reported once, at the helper, so an allow
+  there speaks for every caller: a new test waits on an event before it
+  reaches for a poll helper. The check reads syntax: it takes a sleep in
+  a method to be on the real clock, and does not see a timer or a
+  `select` with a `time.After` case. A test of the Go SDK that
+  needs time to pass runs its Realm in a bubble against `inMemory`
+  (`pkg/inmemory_test.go`), since a goroutine waiting on a socket keeps a
+  bubble's clock from moving.
 - **Wait for the last thing you check.** Before asserting, a test waits for
   the event that comes after everything its assertions read (the stream's
   `synced` event, the log line, the writer's result), never for an earlier

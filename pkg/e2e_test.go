@@ -51,15 +51,7 @@ func TestE2EStreamingAgainstServer(t *testing.T) {
 	}
 
 	put(`{"rules":{"msg":{"type":"string","value":"two"}}}`)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		got, _ := rlm.String(context.Background(), "msg", "")
-		if got == "two" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("streamed change not applied; msg = %q", got)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !eventually(5*time.Second, func() bool { return msg(rlm) == "two" }) {
+		t.Fatalf("streamed change not applied; msg = %q", msg(rlm))
 	}
 }

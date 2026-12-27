@@ -32,8 +32,9 @@ type stallProxy struct {
 }
 
 type proxyConn struct {
-	stalled, closed atomic.Bool
-	client, server  net.Conn
+	stalled        atomic.Bool
+	closed         chan struct{} // closed when resume closes the stalled connection
+	client, server net.Conn
 }
 
 func newStallProxy(t *testing.T, target string) *stallProxy {
@@ -62,7 +63,7 @@ func (p *stallProxy) serve() {
 			_ = client.Close()
 			continue
 		}
-		c := &proxyConn{client: client, server: server}
+		c := &proxyConn{closed: make(chan struct{}), client: client, server: server}
 		p.mu.Lock()
 		c.stalled.Store(p.stallNew)
 		p.conns = append(p.conns, c)
@@ -76,11 +77,10 @@ func (c *proxyConn) pipe(dst, src net.Conn) {
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := src.Read(buf)
-		for n > 0 && c.stalled.Load() {
-			if c.closed.Load() {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
+		if n > 0 && c.stalled.Load() {
+			// a stalled connection forwards nothing more
+			<-c.closed
+			return
 		}
 		if n > 0 {
 			if _, werr := dst.Write(buf[:n]); werr != nil {
@@ -117,7 +117,7 @@ func (p *stallProxy) resume() {
 			open = append(open, c)
 			continue
 		}
-		c.closed.Store(true)
+		close(c.closed)
 		_ = c.client.Close()
 		_ = c.server.Close()
 	}
@@ -157,6 +157,7 @@ func fastFeed(t *testing.T) {
 
 func eventually(t *testing.T, within time.Duration, what string, cond func() bool) {
 	t.Helper()
+	//sleepcheck:allow a backend's health reports no event to wait on: a pause between polls, whose length decides nothing
 	for deadline := time.Now().Add(within); !cond(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("not %s within %v", what, within)

@@ -221,6 +221,9 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15
+      # the rest of make lint
+      - name: Tests do not sleep on the real clock
+        run: go run ./scripts/sleepcheck
 
   # Known vulnerabilities in the standard library and the modules realm
   # requires, reported only where the code reaches them. The Go it scans is
