@@ -2,7 +2,8 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { screen, within } from '@testing-library/react';
 import type { Catalog, Flag, Lineage, Rules } from '../models/response.ts';
-import { renderWithApp } from '../test/render.tsx';
+import { defined } from '../test/defined.ts';
+import { controlledBy, renderWithApp } from '../test/render.tsx';
 import { get, provenance } from '../utils/provenance.ts';
 import { ChamberRef, PathLink } from './ChamberName.tsx';
 import { FlagRow, FlagTable } from './FlagTable.tsx';
@@ -56,7 +57,7 @@ const detailsButton = (name: string) =>
 
 /** The row of the flag name, and its cells: the flag, what it serves, and its actions. */
 const rowOf = (name: string) => {
-  const row = detailsButton(name).closest<HTMLElement>('[role="row"]')!;
+  const row = defined(detailsButton(name).closest<HTMLElement>('[role="row"]'));
   const [flag, serves, actions] = within(row).getAllByRole('cell');
   return { row: within(row), flag, serves, actions };
 };
@@ -65,7 +66,7 @@ const rowOf = (name: string) => {
 const open = async (user: ReturnType<typeof renderOwn>['user'], name: string) => {
   const button = detailsButton(name);
   await user.click(button);
-  return within(document.getElementById(button.getAttribute('aria-controls')!)!);
+  return within(controlledBy(button));
 };
 
 test('the table has a column per part of a flag', () => {
@@ -128,7 +129,7 @@ test('a flag’s details say what it serves, with catalog labels', async () => {
   const { user } = renderOwn(lineageOf(['/', { beta: flag }]), { tenantId: { t1: 'Acme' } });
   const button = detailsButton('beta');
   assert.equal(button.getAttribute('aria-expanded'), 'false');
-  assert.equal(document.getElementById(button.getAttribute('aria-controls')!)?.hidden, true);
+  assert.equal(controlledBy(button).hidden, true);
 
   const details = await open(user, 'beta');
   assert.equal(button.getAttribute('aria-expanded'), 'true');
@@ -281,7 +282,7 @@ test('a sealed flag served below lists the definitions its seal hides', async ()
     sealedBy: { beta: '/' },
     hidden: { beta: ['/prod/eu/', '/prod/'] },
   };
-  const served = provenance(lineage).inherited!.beta;
+  const served = defined(provenance(lineage).inherited).beta;
   const { user } = renderWithApp(
     <FlagTable label="Inherited">
       <FlagRow name="beta" flag={served.flag} served={served} here="/prod/eu/" catalog={{}} />
@@ -290,12 +291,12 @@ test('a sealed flag served below lists the definitions its seal hides', async ()
   assert.equal(rowOf('beta').row.getByText(/^Sealed/).textContent, 'Sealed by /, so it can’t be overridden here');
   const details = await open(user, 'beta');
   assert.ok(details.getByText(/^Its seal hides the definitions these chambers saved before it/));
-  const hidden = details.getByText(/^Its seal hides/).nextElementSibling!;
+  const hidden = defined(details.getByText(/^Its seal hides/).nextElementSibling);
   assert.deepEqual(
     within(hidden as HTMLElement)
       .getAllByRole('listitem')
       // each line of a definition is an element of its own
-      .map((li) => Array.from(li.lastElementChild!.children, (line) => line.textContent)),
+      .map((li) => Array.from(defined(li.lastElementChild).children, (line) => line.textContent)),
     [
       ['No targeting: every context gets true.'],
       ['Default: "x"', 'Rule 1: If everyone → serve "y"', 'Type differs: string.'],

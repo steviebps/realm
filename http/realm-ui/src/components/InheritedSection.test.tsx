@@ -2,7 +2,7 @@ import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { screen, waitFor, within } from '@testing-library/react';
 import type { Flag, Lineage } from '../models/response.ts';
-import { renderWithApp } from '../test/render.tsx';
+import { controlledBy, renderWithApp } from '../test/render.tsx';
 import { provenance } from '../utils/provenance.ts';
 import { InheritedSection } from './InheritedSection.tsx';
 
@@ -48,7 +48,7 @@ const others = (name = 'Parents that serve nothing here') =>
 const openDetails = async (user: ReturnType<typeof renderSection>['user'], name: string) => {
   const button = screen.getByRole('button', { name: (n) => n.replace(/\s/g, '') === `${name}details` });
   await user.click(button);
-  return within(document.getElementById(button.getAttribute('aria-controls')!)!);
+  return within(controlledBy(button));
 };
 
 const lineage: Lineage = {

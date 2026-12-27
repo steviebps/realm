@@ -43,20 +43,20 @@ export const GrantsSection = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {grants.data.map((grant, i) => (
-                <tr key={grant.id ?? `config-${i}`}>
+              {grants.data.map(({ id, ...grant }, i) => (
+                <tr key={id ?? `config-${i}`}>
                   <td className="px-3 py-2 align-top">{grant.role}</td>
                   <td className="px-3 py-2 align-top break-words">{describeGrant(grant)}</td>
                   <td className="px-3 py-2 align-top text-slate">{sourceOf(grant)}</td>
                   <td className="px-3 py-2 text-right align-top">
-                    {grant.source === 'stored' && grant.id && (
+                    {grant.source === 'stored' && id && (
                       <Button
                         size="xs"
                         color="failure"
                         disabled={remove.isPending}
                         onClick={() => {
                           const described = `the ${grant.role} grant to ${describeGrant(grant)}`;
-                          if (window.confirm(`Remove ${described}?`)) remove.mutate(grant.id!);
+                          if (window.confirm(`Remove ${described}?`)) remove.mutate(id);
                         }}
                       >
                         Remove

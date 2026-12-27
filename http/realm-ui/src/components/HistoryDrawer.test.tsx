@@ -2,6 +2,7 @@ import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { useState } from 'react';
 import { screen, within } from '@testing-library/react';
+import { defined } from '../test/defined.ts';
 import { FakeRealm, failure } from '../test/server.ts';
 import { renderWithApp } from '../test/render.tsx';
 import { HistoryDrawer } from './HistoryDrawer.tsx';
@@ -13,7 +14,7 @@ const withHistory = () => {
     .seed({ '/prod/': { rules: { beta: { type: 'boolean', value: true } } } })
     .seed({ '/prod/': { rules: { beta: { type: 'boolean', value: false } } } })
     .install();
-  const revisions = server.history.get('/prod/')!;
+  const revisions = defined(server.history.get('/prod/'));
   revisions[1] = { ...revisions[1], actor: 'key:backend (k1)', onBehalfOf: 'alex@example.com' };
   revisions.push({ revision: 4, time: '2026-01-01T00:04:00.000Z', actor: 'sam@example.com', operation: 'delete' });
   revisions.push({ revision: 5, time: '2026-01-01T00:05:00.000Z', actor: 'sam@example.com', operation: 'patch' });
@@ -44,7 +45,7 @@ test('the history lists revisions newest first, with who made each and the curre
 test('the history says that the user a delegate key names is its claim, not verified', async () => {
   withHistory();
   renderWithApp(<HistoryDrawer path="/prod/" open onClose={() => undefined} />);
-  const item = (await screen.findByText(/#2 saved/)).closest('li')!;
+  const item = defined((await screen.findByText(/#2 saved/)).closest('li'));
   assert.ok(within(item).getByText('named by the key, not verified by realm'));
   assert.equal(screen.getAllByText('named by the key, not verified by realm').length, 1);
 });
@@ -60,7 +61,9 @@ test('the history offers to restore earlier revisions, but not the current one o
     .map((item) => item.querySelector('.font-medium')?.textContent?.split(' ')[0]);
   assert.deepEqual(restorable, ['#3', '#2', '#1']);
 
-  await user.click(within(screen.getByText(/#2 saved/).closest('li')!).getByRole('button', { name: 'Restore…' }));
+  await user.click(
+    within(defined(screen.getByText(/#2 saved/).closest('li'))).getByRole('button', { name: 'Restore…' })
+  );
   assert.deepEqual(onRestore.mock.calls, [[2]]);
 });
 
