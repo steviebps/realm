@@ -1,5 +1,5 @@
 {
-  "description": "Evaluation cases shared by the Go SDK (pkg/conformance_test.go) and the TypeScript SDK. Every implementation must produce exactly these results. A context's \"rules\", when present, names the targeting rule that serves each flag, as realm.flag.evaluations reports it. Every implementation must also refuse to read each chamber in \"refused\", as the Go SDK's json.Unmarshal into a Chamber does: one flag it cannot read refuses the whole chamber. \"scaled\" gives the bucket of the leading 60 bits of a hash, in 15 hex digits, for values no known key hashes to.",
+  "description": "Evaluation cases shared by the Go SDK (pkg/conformance_test.go) and the TypeScript SDK. Every implementation must produce exactly these results. A context's \"rules\", when present, names the targeting rule that serves each flag, as realm.flag.evaluations reports it. Its \"nextChange\", when present, is the first time after \"now\" at which a schedule in the chamber starts or ends, whether or not its rule matches the context, or null when none does: what validUntil reports. Every implementation must also refuse to read each chamber in \"refused\", as the Go SDK's json.Unmarshal into a Chamber does: one flag it cannot read refuses the whole chamber. \"scaled\" gives the bucket of the leading 60 bits of a hash, in 15 hex digits, for values no known key hashes to.",
   "buckets": [
     {
       "seed": "beta",
@@ -779,6 +779,7 @@
       "contexts": [
         {
           "now": "2026-11-04T18:59:59.999Z",
+          "nextChange": "2026-11-04T19:00:00Z",
           "context": {
             "attributes": {
               "tenantId": "acme"
@@ -793,6 +794,7 @@
         },
         {
           "now": "2026-11-04T19:00:00Z",
+          "nextChange": "2026-11-04T19:00:00.25Z",
           "context": {
             "attributes": {
               "tenantId": "acme"
@@ -807,6 +809,7 @@
         },
         {
           "now": "2026-11-04T14:00:00-05:00",
+          "nextChange": "2026-11-04T19:00:00.25Z",
           "context": {
             "attributes": {
               "tenantId": "globex"
@@ -821,6 +824,7 @@
         },
         {
           "now": "2026-11-04T21:59:59.999Z",
+          "nextChange": "2026-11-04T22:00:00Z",
           "context": {
             "attributes": {
               "tenantId": "acme"
@@ -835,6 +839,7 @@
         },
         {
           "now": "2026-11-04T22:00:00Z",
+          "nextChange": null,
           "context": {
             "attributes": {
               "tenantId": "acme"
@@ -849,6 +854,7 @@
         },
         {
           "now": "2026-11-04T16:59:59.999Z",
+          "nextChange": "2026-11-04T17:00:00Z",
           "context": {},
           "expect": {
             "window": false,
@@ -943,7 +949,20 @@
       },
       "contexts": [
         {
+          "now": "2026-11-04T13:00:00Z",
+          "nextChange": null,
+          "context": {},
+          "expect": {
+            "paused": false,
+            "paused-rollout": "default",
+            "paused-schedule": false,
+            "on": false,
+            "both": "targeting"
+          }
+        },
+        {
           "now": "2026-11-04T15:00:00Z",
+          "nextChange": null,
           "context": {
             "key": "user-1",
             "attributes": {
@@ -1197,6 +1216,7 @@
       "contexts": [
         {
           "now": "2025-06-01T00:00:00Z",
+          "nextChange": "2026-01-01T00:00:00Z",
           "context": {
             "key": "user-1",
             "attributes": {
@@ -1218,6 +1238,7 @@
         },
         {
           "now": "2026-06-01T00:00:00Z",
+          "nextChange": null,
           "context": {
             "key": "user-1",
             "attributes": {

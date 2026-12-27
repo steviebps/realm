@@ -3,9 +3,8 @@
 Status: built ([#141](https://github.com/steviebps/realm/issues/141)):
 `webhooks/`, and the notes in `http/write.go`. To set one up, follow
 [Refresh cached pages](../../README.md#refresh-cached-pages) in the README.
-Not built yet: [`validUntil`](#schedules). Until it is, realm also calls the
-website when a schedule starts or ends ([Build order](#build-order), steps 4
-and 5).
+Not done yet: realm still calls the website when a schedule starts or ends
+too, until step 5 of the [Build order](#build-order).
 
 A website that caches the pages it builds from flag values keeps showing the
 old value after someone changes a flag, or after a scheduled rule starts or
@@ -278,7 +277,7 @@ the application how long its values hold:
 
 **What it returns.** The next time a schedule starts or ends in the chamber
 that the context gets, parents' flags included. This is what
-`Chamber.NextScheduleChange` finds, which evaluation streams use already.
+`Chamber.NextScheduleChange` finds, which evaluation streams use too.
 Paused rules don't count, since they are never evaluated.
 
 **It covers the whole chamber**, not only the flags the page reads or the
@@ -289,9 +288,9 @@ values change, and be rebuilt as it was. It never outlives a value it shows.
 before 5:00, and asked for the time just after. It would hold the old values
 and be told that nothing else is scheduled, so it would keep them.
 
-- `pin` looks up the time when it pins the chamber, so any later order is
-  safe. This is why `validUntil` exists only there, and not on the
-  `ServerClient`.
+- `pin` notes when it was called, and `validUntil` looks for the next change
+  after that, so any later order is safe. This is why `validUntil` exists only
+  there, and not on the `ServerClient`.
 - In Go, call `ValidUntil` before reading flags. A context pins a chamber but
   no time, since a long-lived one must still see schedules start and end.
 
