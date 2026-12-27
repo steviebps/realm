@@ -41,10 +41,12 @@ A backend's own behavior, and several servers sharing one, are what
 
 ## 3. Drive it
 
-Use the binary the script printed, with its config, so that the CLI reads
-no other config on the machine:
+Use the binary the script printed, with its config, and clear the two
+variables that would override it, so that the CLI reaches this server and
+no other:
 
 ```bash
+unset REALM_ADDRESS REALM_TOKEN
 export REALM_CONFIG=<dir>/client.json
 echo '{"rules":{"new-checkout":{"type":"boolean","value":false,"sealed":true}}}' |
   <dir>/realm client put /prod/ -f -

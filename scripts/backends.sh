@@ -46,9 +46,11 @@ as_postgres() {
 
 cleanup() {
   [ -n "$cmd_pid" ] && kill "$cmd_pid" 2>/dev/null && wait "$cmd_pid" 2>/dev/null || true
-  [ -n "$etcd_pid" ] && kill "$etcd_pid" 2>/dev/null || true
+  # waited for, so that it writes nothing more into the directory removed below
+  [ -n "$etcd_pid" ] && kill "$etcd_pid" 2>/dev/null && wait "$etcd_pid" 2>/dev/null || true
   [ -n "$pg_data" ] && as_postgres "$pg_bin/pg_ctl" -D "$pg_data" -m immediate -w stop >/dev/null 2>&1 || true
-  [ -n "$work" ] && rm -rf "$work"
+  # the command's status is the script's, whatever is left to remove
+  [ -n "$work" ] && rm -rf "$work" || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT

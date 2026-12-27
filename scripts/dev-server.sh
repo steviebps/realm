@@ -11,7 +11,8 @@
 #
 #   pid: <this script's>         stop the server by stopping this
 #   binary: <dir>/realm          the same build, for `realm client`
-#   config: <dir>/client.json    as REALM_CONFIG, sends `realm client` here
+#   config: <dir>/client.json    as REALM_CONFIG, sends `realm client` here,
+#                                unless REALM_ADDRESS names another server
 #   log: <dir>/server.log        every request: the server runs with --debug
 #   admin key: realm_admin_…     with --auth
 #   ready: http://127.0.0.1:<port>
