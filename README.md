@@ -875,12 +875,14 @@ ctx = rlm.NewContext(ctx)
 span.SetAttributes(attribute.String("realm.revision", strconv.FormatUint(rlm.Revision(ctx), 10)))
 ```
 
-If you cache what you build from flags, such as a page or a response, call
-`ValidUntil` first, and then read the flags. It returns the next time a
-schedule in the chamber starts or ends, or the zero time when none will. Drop
-what you built then, or at your usual maximum age if that is sooner:
+If you cache what you build from flags, such as a page or a response, pin the
+chamber, then call `ValidUntil`, then read the flags. `ValidUntil` returns
+the next time a schedule in the chamber starts or ends, or the zero time when
+none will. Drop what you built then, or at your usual maximum age if that is
+sooner:
 
 ```go
+ctx = rlm.NewContext(ctx) // or NewContextWithEvaluation
 expires := time.Now().Add(time.Hour)
 if t := rlm.ValidUntil(ctx); !t.IsZero() && t.Before(expires) {
 	expires = t
@@ -888,8 +890,9 @@ if t := rlm.ValidUntil(ctx); !t.IsZero() && t.Before(expires) {
 banner, _ := rlm.String(ctx, "banner", "")
 ```
 
-It cannot know that someone will change a flag sooner. For that, use a
-[webhook](#refresh-cached-pages).
+Before the first load, when flags return your fallbacks, it returns the
+current time, so that you don't keep them. It cannot know that someone will
+change a flag sooner. For that, use a [webhook](#refresh-cached-pages).
 
 The SDK reads flags written by newer realm servers: a targeting rule that uses
 an operator it does not know never applies, and a flag of a type it does not
@@ -1187,7 +1190,7 @@ website with a cache.
    // the lifetime of Next.js's 'hours', or until validUntil if that is sooner
    export function realmLife(validUntil: Date | undefined) {
      // at least a second, as validUntil may have passed since you asked
-     const left = validUntil ? Math.max(1, Math.ceil((validUntil.getTime() - Date.now()) / 1000)) : Infinity;
+     const left = validUntil ? Math.max(1, Math.floor((validUntil.getTime() - Date.now()) / 1000)) : Infinity;
      return { stale: Math.min(300, left), revalidate: Math.min(3600, left), expire: Math.min(86400, left) };
    }
    ```
@@ -1201,8 +1204,7 @@ website with a cache.
    export async function Banner({ tenantId, locationId }: { tenantId: string; locationId: string }) {
      'use cache';
      const flags = realm.pin({ attributes: { tenantId, locationId } });
-     // before the SDK's first load, flags are fallbacks: expire them at once
-     cacheLife(realmLife(realm.isReady() ? flags.validUntil() : new Date()));
+     cacheLife(realmLife(flags.validUntil()));
      cacheTag(...realmTags(`/prod/tenants/${tenantId}/${locationId}/`));
      return <p>{flags.string('banner', '')}</p>;
    }

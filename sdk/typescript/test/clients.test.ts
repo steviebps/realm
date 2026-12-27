@@ -171,12 +171,16 @@ describe('ServerClient', () => {
       expect(flags.validUntil()).toEqual(new Date('2026-11-04T17:00:00Z'));
     });
 
-    it('is undefined until the client has a chamber', async () => {
+    it('is when pin was called, before the first load, so that nobody keeps fallbacks', async () => {
       const client = await saleClient();
       const early = client.pin();
-      expect(early.validUntil()).toBeUndefined();
+      expect(early.string('banner', 'fallback')).toBe('fallback');
+      expect(early.validUntil()).toEqual(new Date('2026-11-04T13:00:00Z'));
       await client.start();
-      expect(early.validUntil()).toEqual(new Date('2026-11-04T14:00:00Z'));
+      at('2026-11-04T13:30:00Z');
+      // what was read before the load is no truer after it
+      expect(early.validUntil()).toEqual(new Date('2026-11-04T13:00:00Z'));
+      expect(client.pin().validUntil()).toEqual(new Date('2026-11-04T14:00:00Z'));
     });
   });
 
