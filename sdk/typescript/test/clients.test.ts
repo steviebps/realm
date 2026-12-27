@@ -119,11 +119,11 @@ describe('ServerClient', () => {
       realm.publish({ rules: { sale } });
       const client = new ServerClient({ address: realm.address, path: '/prod/web' });
       cleanup.push(() => client.stop());
-      return { client, realm };
+      return client;
     }
 
     it('says when a schedule of the pinned chamber next starts or ends', async () => {
-      const { client } = await saleClient();
+      const client = await saleClient();
       await client.start();
       expect(client.pin({ key: 'u1' }).validUntil()).toEqual(new Date('2026-11-04T14:00:00Z'));
       // whether or not the rule matches the context
@@ -135,7 +135,7 @@ describe('ServerClient', () => {
     });
 
     it('counts from when the chamber was pinned, so that a page never outlives what it read', async () => {
-      const { client } = await saleClient();
+      const client = await saleClient();
       await client.start();
       at('2026-11-04T16:59:59.999Z');
       const flags = client.pin({ key: 'u1' });
@@ -145,7 +145,7 @@ describe('ServerClient', () => {
     });
 
     it('is undefined until the client has a chamber', async () => {
-      const { client } = await saleClient();
+      const client = await saleClient();
       const early = client.pin();
       expect(early.validUntil()).toBeUndefined();
       await client.start();

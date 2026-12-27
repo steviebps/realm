@@ -499,11 +499,11 @@ func (rlm *Realm) Revision(ctx context.Context) uint64 {
 // change before it, when someone changes a flag. Before a chamber has loaded,
 // it is the zero time.
 func (rlm *Realm) ValidUntil(ctx context.Context) time.Time {
-	c, ec := rlm.read(ctx)
+	c := rlm.chamberFromContext(ctx)
 	if c == nil {
 		return time.Time{}
 	}
-	return nextScheduleChange(c.rules, ec.now())
+	return nextScheduleChange(c.rules, time.Now())
 }
 
 // NewContextWithEvaluation pins the current chamber snapshot (like NewContext)
