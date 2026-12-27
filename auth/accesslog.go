@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
 )
 
 // The access log records every change to who may do what: an API key
@@ -209,7 +209,7 @@ type AccessLog struct {
 	failures metric.Int64Counter
 
 	// mu lets one refresh or write at a time change view.
-	mu sync.Mutex
+	mu *semaphore.Weighted
 	// view is what this server knows; immutable once stored.
 	view atomic.Pointer[accessView]
 	// failed is the last read of refreshIfOlder that failed, so that it is
@@ -324,7 +324,7 @@ func (s *AccessSettings) hash() string {
 // newAccessLog returns the access log in strg, signed by signer and checked
 // with verifiers. It reads nothing until it is used.
 func newAccessLog(strg storage.Storage, signer *logSigner, verifiers map[string]*ecdsa.PublicKey) *AccessLog {
-	l := &AccessLog{strg: strg, signer: signer, verifiers: verifiers}
+	l := &AccessLog{strg: strg, signer: signer, verifiers: verifiers, mu: semaphore.NewWeighted(1)}
 	l.failures, _ = otel.Meter("github.com/steviebps/realm").Int64Counter("realm.access.log.failures",
 		metric.WithDescription("Entries of the access log that failed their checks, and rollbacks of it, by reason"),
 		metric.WithUnit("{failure}"))
@@ -414,9 +414,9 @@ func (l *AccessLog) storedGrants(ctx context.Context, signIn bool) []roleGrant {
 }
 
 // refreshIfOlder returns this server's view, read again from storage first
-// when it is older than maxAge. With wait, it waits for a read or write in
-// progress, and reads unless that one left a view young enough; without,
-// it returns the view as it is while another is in progress.
+// when it is older than maxAge. With wait, it waits (until ctx is done) for a
+// read or write in progress, and reads unless that one left a view young
+// enough; without, it returns the view as it is while another is in progress.
 //
 // A read that fails while it waits fails it too, so that requests waiting
 // on failing storage do not each read it in turn. The read ends after
@@ -433,12 +433,17 @@ func (l *AccessLog) refreshAsked(ctx context.Context, asked time.Time, maxAge ti
 	if v := l.view.Load(); time.Since(v.loadedAt) < maxAge {
 		return v, nil
 	}
-	if wait {
-		l.mu.Lock()
-	} else if !l.mu.TryLock() {
-		return l.view.Load(), nil
+	// TryAcquire first: Acquire refuses even a free lock once ctx is done, and
+	// this read must not depend on ctx (see refreshIfOlder)
+	if !l.mu.TryAcquire(1) {
+		if !wait {
+			return l.view.Load(), nil
+		}
+		if err := l.lock(ctx); err != nil {
+			return nil, err
+		}
 	}
-	defer l.mu.Unlock()
+	defer l.mu.Release(1)
 	if v := l.view.Load(); time.Since(v.loadedAt) < maxAge {
 		return v, nil
 	}
@@ -456,9 +461,19 @@ func (l *AccessLog) refreshAsked(ctx context.Context, asked time.Time, maxAge ti
 
 // refresh brings this server's view up to date with storage.
 func (l *AccessLog) refresh(ctx context.Context) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	if err := l.lock(ctx); err != nil {
+		return err
+	}
+	defer l.mu.Release(1)
 	return l.refreshLocked(ctx)
+}
+
+// lock takes l.mu, or returns an error when ctx is done first.
+func (l *AccessLog) lock(ctx context.Context) error {
+	if err := l.mu.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("could not wait for another read or write of the access log: %w", err)
+	}
+	return nil
 }
 
 // refreshLocked is refresh, for callers that hold l.mu.
@@ -712,8 +727,10 @@ func (l *AccessLog) store(ctx context.Context, v *accessView) {
 // makes the view after them this server's. build returns no entries to
 // write nothing, or an error to refuse.
 func (l *AccessLog) write(ctx context.Context, load func(context.Context, *logHead) (*accessView, error), build func(*accessView, *logHead) ([]*Entry, error)) ([]*Entry, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	if err := l.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer l.mu.Release(1)
 	var loaded, sealed *accessView
 	var written []*Entry
 	err := storage.Update(ctx, l.strg, []string{accessKey}, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {

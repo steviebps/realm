@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/semaphore"
 )
 
 // FileStorage keeps each entry in its own file beneath a directory. Writes
@@ -28,7 +29,7 @@ type FileStorage struct {
 	sync.RWMutex
 	// updateMu queues this process's Updates before they take the lock file,
 	// so they wait on each other without polling it.
-	updateMu sync.Mutex
+	updateMu *semaphore.Weighted
 	path     string
 	tracer   trace.Tracer
 }
@@ -67,8 +68,9 @@ func NewFileStorage(conf map[string]string) (Storage, error) {
 	}
 
 	return &FileStorage{
-		path:   conf["path"],
-		tracer: otel.Tracer("github.com/steviebps/realm"),
+		path:     conf["path"],
+		tracer:   otel.Tracer("github.com/steviebps/realm"),
+		updateMu: semaphore.NewWeighted(1),
 	}, nil
 }
 
@@ -431,15 +433,17 @@ func (f *FileStorage) Close(ctx context.Context) error {
 // it. Updates hold it while they read and write, so processes sharing the
 // directory cannot overwrite each other's changes.
 func (f *FileStorage) LockUpdate(ctx context.Context, _ []string) (func(), error) {
-	f.updateMu.Lock()
+	if err := f.updateMu.Acquire(ctx, 1); err != nil {
+		return nil, fmt.Errorf("could not wait for another update: %w", err)
+	}
 	unlock, err := f.lockFile(ctx)
 	if err != nil {
-		f.updateMu.Unlock()
+		f.updateMu.Release(1)
 		return nil, err
 	}
 	return func() {
 		unlock()
-		f.updateMu.Unlock()
+		f.updateMu.Release(1)
 	}, nil
 }
 
