@@ -77,7 +77,9 @@ make lint
 
 ## Code conventions
 
-These mirror `CLAUDE.md`, which has more detail and recipes:
+These mirror `CLAUDE.md` and the `CLAUDE.md` of each directory, which have
+more detail. Recipes (adding an operator, a constraint keyword, a storage
+backend, a route) are in `.claude/skills/`:
 
 - **Context-first logging.** Use `logging.Ctx(ctx)` / `logger.InfoCtx(ctx)` —
   never the bare `log` package. Logs are trace-correlated.
