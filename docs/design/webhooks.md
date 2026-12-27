@@ -341,19 +341,20 @@ seconds before it lets the site revalidate.
 **Let each page expire when its values do.** Use the sooner of the page's
 maximum age and `validUntil`, as `realmLife` does in the
 [guide](../../README.md#refresh-cached-pages). Tried against Next.js 16.5,
-this has six traps, which the guide covers:
+this has traps, which the guide covers:
 
-- **Put the cached component inside `<Suspense>`.** Next.js does not
-  prerender what expires within five minutes. Without `<Suspense>`, a change
-  that close fails `next build`, and a page dropped by a webhook then answers
-  `500` until the change has passed.
 - **Keep flag values out of the build.** `next build` saves the values that
   the prerendered pages read in the route's fallback page as well. When a page
   is purged or expires, Next.js answers the next visitor from that fallback,
   without checking the saved values' tags or age: the visitor sees the value
   from the build. Without `partialPrefetching`, every visitor does. The guide
-  doesn't start the SDK in a build, so `validUntil` says the present, and
-  nothing is saved.
+  doesn't start the SDK in a build, so `validUntil` is the present, the page
+  expires at once, and nothing is saved.
+- **Put the cached component inside `<Suspense>`.** Next.js does not
+  prerender what expires within five minutes. In a build without flag values
+  that is every such component. Without `<Suspense>`, `next build` fails, and a
+  page that a webhook drops within five minutes of a schedule's start or end
+  answers `500` until it has passed.
 - **Shorten `expire`, not only `revalidate`.** After `revalidate` alone, the
   first visitor still gets the old page while a new one is built.
 - **Never go below one second.** The time may have passed since the SDK was

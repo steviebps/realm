@@ -492,8 +492,8 @@ Use the `etcd` backend with an etcd v3 cluster (tested with etcd 3.7).
   and the `realm.etcd.feed.age` metric reports how long it has not been.
 - Turn on etcd's automatic compaction, for example with
   `--auto-compaction-retention=1h`. Without it, etcd keeps every old version
-  of every key. With webhooks, realm writes one small key every 10 seconds,
-  about 1.3 MB a day.
+  of every key, including the one that
+  [webhooks write every few seconds](docs/design/webhooks.md#what-it-costs).
 
 ### With Docker
 
@@ -1186,7 +1186,10 @@ any website with a cache.
    // next.config.ts
    import type { NextConfig } from 'next';
 
-   const config: NextConfig = { cacheComponents: true, partialPrefetching: true };
+   const config: NextConfig = {
+     cacheComponents: true, // turns on 'use cache'
+     partialPrefetching: true, // without it, visitors can get values that the build saved
+   };
    export default config;
    ```
 
@@ -1202,13 +1205,14 @@ any website with a cache.
 
    // not in `next build`, which must not save flag values
    if (process.env.NEXT_PHASE !== 'phase-production-build') {
-     await realm.start().catch(console.error); // if realm is down, the SDK keeps trying
+     await realm.start().catch(() => {}); // on failure, it retries; getters return fallbacks meanwhile
    }
    ```
 
    Next.js 16.5 can show a value that `next build` saved long after your
-   website dropped the page. Without a started SDK, the build has only
-   fallbacks, and `validUntil` keeps it from saving those.
+   website dropped the page. So the SDK doesn't start in the build: until it
+   does, `validUntil` is the present, and Next.js doesn't save what expires so
+   soon.
 
 4. Tag each cached page with the chamber path it reads and every path above
    it, so that a call for any of them drops the page. Let the page expire when
@@ -1252,8 +1256,8 @@ any website with a cache.
 
    Render the component inside `<Suspense>`, as in
    `<Suspense><Banner tenantId={…} locationId={…} /></Suspense>`. Next.js does
-   not prerender what expires within five minutes, which in the build is every
-   banner. Without `<Suspense>`, `next build` fails.
+   not prerender what expires within five minutes. In the build every banner
+   does, so without `<Suspense>`, `next build` fails.
 
 5. Handle the call. Check its signature, drop the pages, then answer `2xx`.
    realm's calls follow the
@@ -1339,10 +1343,10 @@ flags](#use-the-go-sdk)).
 
 If a page stays old after someone changes a flag, look at the server's log,
 which says when your website could not be reached or answered something other
-than `2xx`. It doesn't mention calls that worked. The metric
-`realm.webhook.calls` counts those too, once you turn on metrics with
-[`--traces`](#run-in-production). When there was no call at all, the change
-was outside the webhook's `paths`. For how realm sends calls, and how to replace the secret, refer to
+than `2xx`. To see the calls that worked too, turn on metrics with
+[`--traces`](#run-in-production) and read `realm.webhook.calls`. When there was
+no call at all, the change was outside the webhook's `paths`. For how realm
+sends calls, and how to replace the secret, refer to
 [docs/design/webhooks.md](docs/design/webhooks.md).
 
 ## Authentication
