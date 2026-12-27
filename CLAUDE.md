@@ -509,7 +509,8 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   (`assert.equal(screen.queryByText(…), null)`): on failure it describes the
   node by walking its whole document, which takes gigabytes. Assert
   `assert.ok(!screen.queryByText(…))`, `a === b`, or the node's text or
-  attributes instead.
+  attributes instead. The UI's lint refuses non-null assertions, as the SDK's
+  does: its tests use `defined(value)` (`src/test/defined.ts`).
 
 ## How a change is made
 

@@ -3,6 +3,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import type { Flag } from '../models/response.ts';
+import { defined } from '../test/defined.ts';
 import {
   newRuleId,
   rulesOf,
@@ -88,7 +89,7 @@ test('withoutNullFlags drops flags written as null, which serve nothing', () => 
 
 test('newRuleId gives a new rule an id no other rule of the flag has', () => {
   const draws = [0, 0, 0.5];
-  const random = () => draws.shift()!;
+  const random = () => defined(draws.shift());
   // 0 draws r-000000, which the paused rule has; 0.5 draws the next one
   const flag: Flag = { type: 'boolean', value: false, pausedTargeting: [{ id: 'r-000000', value: true }] };
   assert.equal(newRuleId(flag, random), 'r-i00000');

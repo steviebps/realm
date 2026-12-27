@@ -4,6 +4,7 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { defined } from '../test/defined.ts';
 
 // The shapes only the UI reads are declared in response.ts. These tests hold
 // each to its schema in sdk/schema/openapi.json, which the server's tests hold
@@ -27,10 +28,10 @@ const schemas = openapi.components.schemas;
 
 /** The schema at a path of property names and `items` below a component. */
 const schemaAt = (component: string, ...path: string[]): Schema => {
-  let s = schemas[component];
+  let s: Schema | undefined = schemas[component];
   for (const step of path) {
     assert.ok(s, `no schema for ${component} ${path.join('.')}`);
-    s = step === 'items' ? s.items! : s.properties![step];
+    s = step === 'items' ? s.items : s.properties?.[step];
   }
   assert.ok(s, `no schema for ${component} ${path.join('.')}`);
   return s;
@@ -50,9 +51,9 @@ for (const statement of source.statements) {
 
 /** The string literals a type is a union of, following aliases; undefined when it is not one. */
 const literals = (type: ts.TypeNode): string[] | undefined => {
-  if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && aliases.has(type.typeName.text)) {
-    return literals(aliases.get(type.typeName.text)!);
-  }
+  const alias =
+    ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) ? aliases.get(type.typeName.text) : undefined;
+  if (alias) return literals(alias);
   const members = ts.isUnionTypeNode(type) ? type.types : [type];
   const values = members.map((t) =>
     ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) ? t.literal.text : undefined
@@ -122,7 +123,7 @@ for (const [name, component, ...path] of objects) {
     const required = [...props].filter(([, p]) => !p.optional).map(([n]) => n);
     assert.deepEqual(required.sort(), [...(schema.required ?? [])].sort(), 'required properties');
     for (const [prop, { type }] of props) {
-      const wire = schema.properties![prop];
+      const wire = schemaAt(component, ...path, prop);
       // the values of an enum; else the UI may name values only of a string the schema enumerates
       if (wire.enum) assert.deepEqual(literals(type), [...wire.enum].sort(), `${name}.${prop}`);
       else assert.equal(literals(type), undefined, `${name}.${prop} names values its schema does not enumerate`);
@@ -142,7 +143,11 @@ test('the string enums the UI names match', () => {
     ['CheckpointReason', 'AccessLogEntry', 'reason'],
   ];
   for (const [name, component, ...path] of named) {
-    assert.deepEqual(literals(aliases.get(name)!), [...schemaAt(component, ...path).enum!].sort(), name);
+    assert.deepEqual(
+      literals(defined(aliases.get(name))),
+      [...defined(schemaAt(component, ...path).enum)].sort(),
+      name
+    );
   }
 });
 

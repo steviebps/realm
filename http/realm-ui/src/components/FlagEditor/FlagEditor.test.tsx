@@ -4,6 +4,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import type { Catalog, Flag } from '../../models/response.ts';
 import type { Bound } from '../../utils/constraints.ts';
+import { defined } from '../../test/defined.ts';
 import { renderWithApp } from '../../test/render.tsx';
 import { FlagEditor } from './FlagEditor.tsx';
 
@@ -58,6 +59,9 @@ const review = async (user: UserEvent, onReview: ReturnType<typeof vi.fn<(flag: 
   assert.equal(onReview.mock.calls.length, 1, 'Review changes should hand the flag on');
   return wire(onReview.mock.calls[0][0]);
 };
+
+/** Clicks Review changes, as review does, and returns the flag's first rule, which it must have. */
+const reviewRule = async (...args: Parameters<typeof review>) => defined((await review(...args)).targeting?.[0]);
 
 /** Clicks Review changes, which must not hand the flag on, and returns the problems it lists. */
 const refused = async (user: UserEvent, onReview: ReturnType<typeof vi.fn<(flag: Flag) => void>>) => {
@@ -182,7 +186,7 @@ test('a new rule matches everyone, serves the default, and gets an id of its own
   const flag = await review(user, onReview);
   assert.equal(flag.targeting?.length, 1);
   const [added] = flag.targeting;
-  assert.match(added.id!, RULE_ID);
+  assert.match(defined(added.id), RULE_ID);
   assert.deepEqual(added, { id: added.id, clauses: [], value: true });
 });
 
@@ -195,7 +199,7 @@ test('a rule serves its value to the contexts its conditions match', async () =>
   await user.type(rule(1).getByPlaceholderText('Type a value and press Enter'), 't1{Enter}t2{Enter}');
   await user.selectOptions(rule(1).getByLabelText('Operator'), 'is not one of');
   await user.click(rule(1).getByRole('switch', { name: 'Serve' }));
-  const [added] = (await review(user, onReview)).targeting!;
+  const added = await reviewRule(user, onReview);
   assert.deepEqual(added, {
     id: added.id,
     description: 'Pilot tenants',
@@ -324,9 +328,9 @@ test('a scheduled rule applies from its start until its end, read in the local t
   await user.click(rule(1).getByRole('switch', { name: 'Only during a window of time' }));
   fireEvent.change(rule(1).getByLabelText('Starts'), { target: { value: '2027-03-01T09:00' } });
   fireEvent.change(rule(1).getByLabelText('Ends'), { target: { value: '2027-03-02T17:30' } });
-  const { schedule } = (await review(user, onReview)).targeting![0];
-  assert.equal(Date.parse(schedule!.start!), new Date('2027-03-01T09:00').getTime());
-  assert.equal(Date.parse(schedule!.end!), new Date('2027-03-02T17:30').getTime());
+  const { schedule } = await reviewRule(user, onReview);
+  assert.equal(Date.parse(defined(schedule?.start)), new Date('2027-03-01T09:00').getTime());
+  assert.equal(Date.parse(defined(schedule?.end)), new Date('2027-03-02T17:30').getTime());
 });
 
 test('a schedule that ends before it starts, or has neither bound, blocks review', async () => {
@@ -344,8 +348,8 @@ test('a schedule that ends before it starts, or has neither bound, blocks review
   fireEvent.change(rule(1).getByLabelText('Ends'), { target: { value: '' } });
   assert.deepEqual(await refused(user, onReview), ['Rule 1: set a start or an end for the schedule.']);
   fireEvent.change(rule(1).getByLabelText('Ends'), { target: { value: '2027-03-01T09:00' } });
-  const { schedule } = (await review(user, onReview)).targeting![0];
-  assert.deepEqual(Object.keys(schedule!), ['end']);
+  const { schedule } = await reviewRule(user, onReview);
+  assert.deepEqual(Object.keys(defined(schedule)), ['end']);
 });
 
 test('turning targeting off keeps the rules, in pausedTargeting', async () => {
@@ -371,7 +375,7 @@ test('a rule added while targeting is off stays off, and turning targeting on ap
   assert.equal(flag.pausedTargeting, undefined);
   assert.deepEqual(
     flag.targeting?.map((r) => r.id),
-    ['r-a', flag.targeting![1].id]
+    ['r-a', flag.targeting?.[1].id]
   );
 });
 
@@ -523,9 +527,7 @@ test("a condition's values can be picked by their catalog label", async () => {
   await user.type(rule(1).getByPlaceholderText('Search tenantId…'), 'downtown{Enter}');
   assert.ok(rule(1).getByRole('button', { name: 'Remove Downtown' }));
   assert.ok(rule(1).getByRole('button', { name: /Serve true where tenantId is Downtown/ }));
-  assert.deepEqual((await review(user, onReview)).targeting![0].clauses, [
-    { attribute: 'tenantId', op: 'in', values: ['t1'] },
-  ]);
+  assert.deepEqual((await reviewRule(user, onReview)).clauses, [{ attribute: 'tenantId', op: 'in', values: ['t1'] }]);
 });
 
 test('an emptied number field is explained as empty, not by the constraints of the number it held', async () => {

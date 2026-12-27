@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { useState } from 'react';
 import { screen, waitFor, within } from '@testing-library/react';
 import type { ApiKey } from '../models/response.ts';
+import { defined } from '../test/defined.ts';
 import { FakeRealm, failure, signedIn } from '../test/server.ts';
 import { renderWithApp } from '../test/render.tsx';
 import { KeysDrawer } from './KeysDrawer.tsx';
@@ -38,10 +39,10 @@ const Keys = ({ initiallyOpen = true }: { initiallyOpen?: boolean }) => {
 const renderKeys = () => renderWithApp(<Keys />, { me: signedIn({ role: 'admin' }) });
 
 /** The key listed as name. */
-const listedKey = (name: string) => screen.getByText(name, { selector: 'span' }).closest('li')!;
+const listedKey = (name: string) => defined(screen.getByText(name, { selector: 'span' }).closest('li'));
 
 const createButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Create key' });
-const checkbox = (name: string) => screen.queryByRole<HTMLInputElement>('checkbox', { name });
+const checkbox = (name: string) => screen.getByRole<HTMLInputElement>('checkbox', { name });
 
 test('the drawer lists each key with its access, path, and what else it may do', async () => {
   realm([
@@ -118,8 +119,8 @@ test('an evaluate key may neither label the catalog nor name a user', async () =
   const server = realm();
   const { user } = renderKeys();
   await user.selectOptions(screen.getByLabelText('Access'), 'evaluate');
-  assert.equal(checkbox('May label catalog values'), null);
-  assert.equal(checkbox('May name the user it acts for'), null);
+  assert.ok(!screen.queryByRole('checkbox', { name: 'May label catalog values' }));
+  assert.ok(!screen.queryByRole('checkbox', { name: 'May name the user it acts for' }));
 
   await user.clear(screen.getByLabelText('Chamber path'));
   await user.type(screen.getByLabelText('Chamber path'), '/prod/eu/');
@@ -139,13 +140,14 @@ test('a read key may label the catalog, but only a write key may name a user', a
   realm();
   const { user } = renderKeys();
   assert.ok(checkbox('May label catalog values'));
-  assert.equal(checkbox('May name the user it acts for'), null);
+  assert.ok(!screen.queryByRole('checkbox', { name: 'May name the user it acts for' }));
   await user.selectOptions(screen.getByLabelText('Access'), 'write');
   assert.ok(checkbox('May label catalog values'));
-  const delegate = checkbox('May name the user it acts for')!;
-  assert.match(
-    document.getElementById(delegate.getAttribute('aria-describedby')!)?.textContent ?? '',
-    /realm records the name as the key's claim and doesn't verify it\./
+  assert.ok(
+    screen.getByRole('checkbox', {
+      name: 'May name the user it acts for',
+      description: /realm records the name as the key's claim and doesn't verify it\./,
+    })
   );
 });
 
@@ -153,8 +155,8 @@ test('creating a write key that labels the catalog and names users asks for both
   const server = realm();
   const { user } = renderKeys();
   await user.selectOptions(screen.getByLabelText('Access'), 'write');
-  await user.click(checkbox('May label catalog values')!);
-  await user.click(checkbox('May name the user it acts for')!);
+  await user.click(checkbox('May label catalog values'));
+  await user.click(checkbox('May name the user it acts for'));
   await user.type(screen.getByLabelText('Name'), 'importer');
   await user.click(createButton());
 
@@ -175,8 +177,8 @@ test('options checked for one access level are not sent for a level that cannot 
   const server = realm();
   const { user } = renderKeys();
   await user.selectOptions(screen.getByLabelText('Access'), 'write');
-  await user.click(checkbox('May label catalog values')!);
-  await user.click(checkbox('May name the user it acts for')!);
+  await user.click(checkbox('May label catalog values'));
+  await user.click(checkbox('May name the user it acts for'));
   await user.selectOptions(screen.getByLabelText('Access'), 'evaluate');
   await user.type(screen.getByLabelText('Name'), 'web');
   await user.click(createButton());
@@ -196,7 +198,7 @@ test('a new key’s token is not shown again once dismissed', async () => {
   const { user } = renderKeys();
   await user.type(screen.getByLabelText('Name'), 'web');
   await user.click(createButton());
-  const created = (await screen.findByLabelText('New API key token')).closest('[role="alert"]')!;
+  const created = defined((await screen.findByLabelText('New API key token')).closest('[role="alert"]'));
   await user.click(within(created as HTMLElement).getByRole('button', { name: 'Dismiss' }));
   assert.ok(!screen.queryByLabelText('New API key token'));
 });

@@ -9,6 +9,7 @@ import { RealmTheme } from '../components/RealmTheme.tsx';
 import type { Me } from '../models/response.ts';
 import { newQueryClient } from '../queryClient.ts';
 import { SessionContext } from '../session.ts';
+import { defined } from './defined.ts';
 import { anonymous } from './server.ts';
 
 /** Renders the whole UI at url, a path below /ui (such as /prod/), as the browser would open it. */
@@ -37,3 +38,7 @@ export const renderWithApp = (ui: ReactNode, { me = anonymous, url = '/' }: { me
   );
   return { user, ...render(ui, { wrapper }) };
 };
+
+/** The element control shows and hides: the one its aria-controls names, which must be on the page. */
+export const controlledBy = (control: HTMLElement) =>
+  defined(document.getElementById(control.getAttribute('aria-controls') ?? ''));

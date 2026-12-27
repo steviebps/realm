@@ -13,6 +13,7 @@ import {
   request,
   saveChamber,
 } from './api.ts';
+import { defined } from './test/defined.ts';
 
 // What the UI sends realm's API, and what it makes of each answer, against a
 // fake fetch.
@@ -127,7 +128,7 @@ test('getChamber loads a chamber and its lineage from one read', async () => {
   const got = await getChamber('/a/');
   assert.equal(calls.length, 1);
   assert.equal(got.etag, '"e1"');
-  assert.deepEqual(Object.keys(got.own!.rules), ['x'], 'flags written as null are left out');
+  assert.deepEqual(Object.keys(defined(got.own).rules), ['x'], 'flags written as null are left out');
   assert.deepEqual(
     got.nullFlags.map((f) => f.name),
     ['gone']
@@ -157,7 +158,7 @@ test('getChamber reads the chamber alone when a server sends no lineage', async 
       : json(200, { data: { rules: {} } }, { ETag: '"e3"' });
   const got = await getChamber('/a/');
   assert.equal(calls.length, 2);
-  assert.match(got.lineageError!.message, /doesn't report where inherited flags come from/);
+  assert.match(defined(got.lineageError).message, /doesn't report where inherited flags come from/);
   assert.equal(got.etag, '"e3"');
   assert.deepEqual(got.own, { rules: {} });
 });

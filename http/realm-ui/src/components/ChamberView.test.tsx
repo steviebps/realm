@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import type { Flag, Lineage } from '../models/response.ts';
+import { defined } from '../test/defined.ts';
 import { FakeRealm, failure, reply, signedIn } from '../test/server.ts';
 import { renderWithApp } from '../test/render.tsx';
 import { ChamberView } from './ChamberView.tsx';
@@ -390,7 +391,7 @@ test('restoring a revision from history saves the chamber as it was', async () =
     .seed({ '/': { rules: {} }, '/prod/': { rules: { beta: off } } })
     .seed({ '/prod/': { rules: { gamma: off } } })
     .install();
-  const [first] = server.history.get('/prod/')!;
+  const [first] = defined(server.history.get('/prod/'));
   const { user } = await renderProd(server);
 
   await user.click(screen.getByRole('button', { name: 'History' }));
@@ -411,7 +412,7 @@ test('a revision that cannot be loaded says why', async () => {
     .seed({ '/prod/': { rules: {} } })
     .on((call) => (call.query.has('revision') ? failure(500, 'storage unavailable') : undefined))
     .install();
-  const [first] = server.history.get('/prod/')!;
+  const [first] = defined(server.history.get('/prod/'));
   const { user } = await renderProd(server);
   await user.click(screen.getByRole('button', { name: 'History' }));
   const history = await historyDrawer();

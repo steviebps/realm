@@ -2,6 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { screen, waitFor, within } from '@testing-library/react';
 import type { AccessLogEntry, ApiKey } from '../models/response.ts';
+import { defined } from '../test/defined.ts';
 import { FakeRealm, failure, signedIn } from '../test/server.ts';
 import { renderApp } from '../test/render.tsx';
 
@@ -121,7 +122,7 @@ test('the page lists each entry, newest first, with who changed what, and when',
   const loaded = row(2);
   assert.ok(loaded.getByText('Loaded a config with new access settings'));
   assert.ok(loaded.getByText('config'));
-  const settings = loaded.getByText('Access settings').closest('details')!;
+  const settings = defined(loaded.getByText('Access settings').closest('details'));
   assert.match(settings.textContent ?? '', /Admins\s*sam@example\.com, on every chamber/);
   assert.match(settings.textContent ?? '', /Editors\s*group example:eng, on \/prod\//);
   assert.match(settings.textContent ?? '', /example \(oidc\), issuer https:\/\/id\.example\.com, groups claim groups/);

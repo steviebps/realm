@@ -23,6 +23,7 @@ import type {
   StoredGrant,
   WireChamber,
 } from '../models/response.ts';
+import { defined } from './defined.ts';
 
 /** A request the UI sent. */
 export type Call = {
@@ -229,7 +230,7 @@ export class FakeRealm {
     }
     const own = this.chambers.get(path);
     if (own === undefined) return failure(404, 'not found');
-    const etag = { ETag: this.etagOf(path)! };
+    const etag = { ETag: defined(this.etagOf(path)) };
     if (query.get('inherit') === 'false') return reply(200, own, etag);
     if (query.get('inherit') === 'layers') return reply(200, this.lineage(path), etag);
     return failure(400, 'the fake realm serves chambers with inherit=false or inherit=layers only');
@@ -278,12 +279,13 @@ export class FakeRealm {
       return failure(412, 'precondition failed');
     }
     const actor = call.headers['x-realm-actor'] || this.me.user?.id || 'anonymous';
-    this.store(path, call.body as WireChamber, actor);
-    return reply(201, undefined, { ETag: this.etagOf(path)! });
+    return reply(201, undefined, { ETag: this.store(path, call.body as WireChamber, actor) });
   }
 
+  /** Saves chamber at path with a revision in its history, returning its new ETag. */
   private store(path: string, chamber: WireChamber, actor: string) {
     const revision = ++this.revision;
+    const etag = `"${revision}"`;
     this.chambers.set(path, structuredClone(chamber));
     this.versions.set(path, revision);
     const revisions = this.history.get(path) ?? [];
@@ -292,10 +294,11 @@ export class FakeRealm {
       time: new Date(Date.UTC(2026, 0, 1, 0, revision)).toISOString(),
       actor,
       operation: 'put',
-      etag: `"${revision}"`,
+      etag,
       chamber: structuredClone(chamber) as Revision['chamber'],
     });
     this.history.set(path, revisions);
+    return etag;
   }
 
   private readHistory(path: string, query: URLSearchParams): Response {

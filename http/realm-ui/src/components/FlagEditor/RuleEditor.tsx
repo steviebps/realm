@@ -58,6 +58,7 @@ export const RuleEditor = ({
   onValidityChange,
 }: Props) => {
   const attrListId = useId();
+  const { rollout, schedule } = rule;
   const clauses = rule.clauses ?? [];
 
   const setClause = (i: number, clause: Clause) =>
@@ -184,25 +185,23 @@ export const RuleEditor = ({
 
           <div className="flex flex-col gap-2">
             <ToggleSwitch
-              checked={!!rule.rollout}
+              checked={!!rollout}
               label="Gradual rollout"
               onChange={(on) => onChange({ ...rule, rollout: on ? { percentage: 10 } : undefined })}
             />
-            {rule.rollout && (
+            {rollout && (
               <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[2fr_1fr_1fr]">
                 <div>
                   <Label htmlFor={`${attrListId}-pct`}>
-                    {rule.rollout.percentage}% of matching {rule.rollout.bucketBy || 'key'}s
+                    {rollout.percentage}% of matching {rollout.bucketBy || 'key'}s
                   </Label>
                   <RangeSlider
                     id={`${attrListId}-pct`}
                     min={0}
                     max={100}
                     step={1}
-                    value={rule.rollout.percentage}
-                    onChange={(e) =>
-                      onChange({ ...rule, rollout: { ...rule.rollout!, percentage: Number(e.target.value) } })
-                    }
+                    value={rollout.percentage}
+                    onChange={(e) => onChange({ ...rule, rollout: { ...rollout, percentage: Number(e.target.value) } })}
                   />
                 </div>
                 <div>
@@ -212,9 +211,9 @@ export const RuleEditor = ({
                     sizing="sm"
                     list={attrListId}
                     placeholder="key"
-                    value={rule.rollout.bucketBy ?? ''}
+                    value={rollout.bucketBy ?? ''}
                     onChange={(e) =>
-                      onChange({ ...rule, rollout: { ...rule.rollout!, bucketBy: e.target.value || undefined } })
+                      onChange({ ...rule, rollout: { ...rollout, bucketBy: e.target.value || undefined } })
                     }
                   />
                 </div>
@@ -225,10 +224,8 @@ export const RuleEditor = ({
                     sizing="sm"
                     list={`${attrListId}-seeds`}
                     placeholder="flag key"
-                    value={rule.rollout.seed ?? ''}
-                    onChange={(e) =>
-                      onChange({ ...rule, rollout: { ...rule.rollout!, seed: e.target.value || undefined } })
-                    }
+                    value={rollout.seed ?? ''}
+                    onChange={(e) => onChange({ ...rule, rollout: { ...rollout, seed: e.target.value || undefined } })}
                   />
                   <datalist id={`${attrListId}-seeds`}>
                     {seeds.map((s) => (
@@ -237,8 +234,8 @@ export const RuleEditor = ({
                   </datalist>
                 </div>
                 <p className="text-sm text-slate sm:col-span-3">
-                  Without a seed, each flag picks its own {rule.rollout.bucketBy || 'key'}s. Rollouts that share a seed
-                  reach the same ones, and changing the seed picks new ones.
+                  Without a seed, each flag picks its own {rollout.bucketBy || 'key'}s. Rollouts that share a seed reach
+                  the same ones, and changing the seed picks new ones.
                 </p>
               </div>
             )}
@@ -246,11 +243,11 @@ export const RuleEditor = ({
 
           <div className="flex flex-col gap-2">
             <ToggleSwitch
-              checked={!!rule.schedule}
+              checked={!!schedule}
               label="Only during a window of time"
               onChange={(on) => onChange({ ...rule, schedule: on ? nextHour() : undefined })}
             />
-            {rule.schedule && (
+            {schedule && (
               <>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {(['start', 'end'] as const).map((bound) => (
@@ -260,9 +257,9 @@ export const RuleEditor = ({
                         id={`${attrListId}-${bound}`}
                         type="datetime-local"
                         sizing="sm"
-                        value={toLocalInput(rule.schedule![bound])}
+                        value={toLocalInput(schedule[bound])}
                         onChange={(e) =>
-                          onChange({ ...rule, schedule: { ...rule.schedule, [bound]: fromLocalInput(e.target.value) } })
+                          onChange({ ...rule, schedule: { ...schedule, [bound]: fromLocalInput(e.target.value) } })
                         }
                       />
                     </div>
