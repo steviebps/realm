@@ -22,6 +22,17 @@ function entries(items: Map<string, string>): string[] {
   return [...items].filter(([key]) => !key.endsWith(':recent')).map(([, value]) => value);
 }
 
+// openAppDb opens the application's own database, shared, at version (its
+// current one, if undefined), with the store app in a new one.
+function openAppDb(version?: number): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('shared', version);
+    req.onupgradeneeded = () => req.result.createObjectStore('app');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('could not open the database shared'));
+  });
+}
+
 // asyncStorage answers reads only when release is called, like IndexedDB on a
 // busy device. release settles once the client has handled every answer.
 function asyncStorage(items: Map<string, string>) {
@@ -564,37 +575,21 @@ describe('indexedDbAdapter', () => {
 
   it('adds its store to a database the app already uses, keeping the app\'s', async () => {
     stubIndexedDb(new IDBFactory());
-    const app = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open('shared', 3);
-      req.onupgradeneeded = () => req.result.createObjectStore('app');
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error!);
-    });
+    const app = await openAppDb(3);
     // The app keeps its connection open; the adapter's upgrade asks it to close.
     app.onversionchange = () => app.close();
     const adapter = indexedDbAdapter({ dbName: 'shared', storeName: 'realm-flags' });
     await adapter.setItem('a', '1');
     expect(await adapter.getItem('a')).toBe('1');
-    const names = await new Promise<string[]>((resolve, reject) => {
-      const req = indexedDB.open('shared');
-      req.onsuccess = () => {
-        resolve(Array.from(req.result.objectStoreNames));
-        req.result.close();
-      };
-      req.onerror = () => reject(req.error!);
-    });
-    expect(names).toEqual(['app', 'realm-flags']);
+    const upgraded = await openAppDb();
+    cleanup.push(() => upgraded.close());
+    expect(Array.from(upgraded.objectStoreNames)).toEqual(['app', 'realm-flags']);
   });
 
   it('rejects while another connection blocks adding its store, and works once it closes', async () => {
     stubIndexedDb(new IDBFactory());
     // An app connection that ignores version changes, and so blocks them.
-    const app = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open('shared', 1);
-      req.onupgradeneeded = () => req.result.createObjectStore('app');
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error!);
-    });
+    const app = await openAppDb(1);
     const adapter = indexedDbAdapter({ dbName: 'shared' });
     await expect(adapter.setItem('a', '1')).rejects.toThrow(/blocks adding store flags/);
     app.close();
