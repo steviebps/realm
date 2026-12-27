@@ -34,12 +34,11 @@ make benchstat-tool >/dev/null 2>&1 \
 
 # Best-effort UI build so binaries built with '-tags=ui' compile. The React
 # build is slow and network-dependent, so failures never fail the session.
-# 'npm ci' installs exactly what package-lock.json lists and never rewrites
-# it; 'npm install' with an older npm drops lockfile fields and leaves the
-# tree dirty at every session start.
+# The quick target reinstalls the modules only when the lockfile changed, so
+# a resumed session does not install them again.
 if [ -d http/realm-ui ]; then
   echo "[session-start] building web UI (best-effort)..."
-  ( cd http/realm-ui && npm ci && npm run build ) \
+  make ui-quick \
     || echo "[session-start] warning: UI build failed; backend-only work is unaffected"
 fi
 

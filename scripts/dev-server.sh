@@ -3,10 +3,10 @@
 #
 #   ./scripts/dev-server.sh [--auth] [--port N] dir
 #
-# It builds the UI in the working tree (http/realm-ui/dist, which the binary
-# embeds; so one run at a time in a checkout) and the binary into dir,
-# starts the server on port 18100 and in-memory storage with inheritance
-# on, and prints these lines, the last once /readyz answers:
+# It builds the UI in the working tree and the binary into dir
+# (`make build-ui-quick`; so one run at a time in a checkout), starts the
+# server on port 18100 and in-memory storage with inheritance on, and prints
+# these lines, the last once /readyz answers:
 #
 #   pid: <this script's>         stop the server by stopping this
 #   binary: <dir>/realm          the same build, for `realm client`
@@ -74,14 +74,7 @@ if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
 fi
 echo "pid: $$"
 
-(
-  cd "$root/http/realm-ui"
-  # only when the lockfile changed since the last install: `npm ci` replaces
-  # node_modules, which fails a lint or a test reading them meanwhile
-  [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci
-  npm run build
-) >"$dir/ui-build.log" 2>&1 || fail "the UI did not build: see $dir/ui-build.log"
-(cd "$root" && go build -tags=ui -o "$bin" .) || fail "the server did not build"
+make -C "$root" build-ui-quick BINARY="$bin" >"$dir/build.log" 2>&1 || fail "the build failed: see $dir/build.log"
 echo "binary: $bin"
 # a config of its own, so that `realm client` reads no other on the machine
 echo "{\"client\":{\"address\":\"$addr\"}}" >"$dir/client.json"

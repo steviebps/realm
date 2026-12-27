@@ -20,8 +20,17 @@ build: ## Build the binary (UI not embedded)
 	go build -o $(BINARY) .
 
 .PHONY: ui
-ui: ## Build the React UI (produces $(UI_DIR)/dist)
+ui: ## Build the React UI (produces $(UI_DIR)/dist) after a clean install of its modules
 	cd $(UI_DIR) && npm ci && npm run build
+
+# The quick targets keep the installed modules unless the lockfile changed
+# since they were installed, and then install them cleanly too: `npm ci`
+# never edits the lockfile, as `npm install` can. A clean install replaces
+# node_modules, which takes seconds and fails a lint or a test reading them
+# meanwhile.
+.PHONY: ui-quick
+ui-quick: ## Build the React UI, reinstalling its modules only when the lockfile changed
+	cd $(UI_DIR) && { [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci; } && npm run build
 
 .PHONY: ui-test
 ui-test: ## Lint and test the React UI
@@ -29,6 +38,10 @@ ui-test: ## Lint and test the React UI
 
 .PHONY: build-ui
 build-ui: ui ## Build the UI, then the binary with the UI embedded
+	go build -ldflags "-s -w" -tags=ui -o $(BINARY) .
+
+.PHONY: build-ui-quick
+build-ui-quick: ui-quick ## The same, reinstalling the UI's modules only when the lockfile changed
 	go build -ldflags "-s -w" -tags=ui -o $(BINARY) .
 
 .PHONY: run

@@ -83,6 +83,7 @@ Prefer the `Makefile` targets:
 ```bash
 make build        # go build (no UI)
 make build-ui     # build React UI, then go build -tags=ui (UI embedded)
+make build-ui-quick # the same, reinstalling the UI's modules only when the lockfile changed
 make test         # go test ./...
 make test-race    # go test -race -count=1 ./...   (CI's gate)
 make stress       # repeat one package's tests: PKG=./http RUN=TestName
