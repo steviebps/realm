@@ -86,6 +86,7 @@ make build-ui     # build React UI, then go build -tags=ui (UI embedded)
 make test         # go test ./...
 make test-race    # go test -race -count=1 ./...   (CI's gate)
 make stress       # repeat one package's tests: PKG=./http RUN=TestName
+make test-backends # what CI's postgres and etcd jobs run, against servers it starts
 make lint         # golangci-lint run, then scripts/sleepcheck
 make fmt          # gofmt -w -s .
 make vet          # go vet ./...
@@ -95,6 +96,7 @@ make tidy         # go mod tidy
 make sdk-test     # lint, typecheck, test, and build the TypeScript SDK
 make ui-test      # lint and test the React UI
 make e2e          # build, then scripts/e2e.sh against a real server
+make benchstat    # compare two benchmark runs: OLD=base.txt NEW=head.txt
 ```
 
 The server needs a config unless in dev mode: `realm server --config ./configs/realm.json`,
@@ -225,7 +227,8 @@ the places the change must reach.
   environment variables are set (`pkg/storage/CLAUDE.md`), as CI's jobs set
   them: the backends' own, the replica tests in `http/`, and the webhooks'
   backend tests. Without the variables they skip, so a pass says nothing
-  about them.
+  about them. `make test-backends` runs them against a Postgres and an etcd
+  it starts; the S3 and GCS tests run only in CI.
 - Test data is inlined as literals; there is no `testdata/` fixture convention.
 - More, where it applies: benchmarks and allocation-free evaluation in
   `pkg/CLAUDE.md`, the TypeScript SDK's tests in `sdk/typescript/CLAUDE.md`,
@@ -295,18 +298,22 @@ reason.
    `make stress PKG=… RUN=…` for each package whose tests it adds or edits;
    `make sdk-test` or `make ui-test` when the change reaches the TypeScript
    SDK or the UI;
+   `make test-backends` for a change in `pkg/storage/`, `http/`, or
+   `webhooks/`;
    `make e2e` for a change to evaluation, the HTTP API, the CLI, or an
    SDK, and when it does not exercise the new behavior, exercise that by
-   hand against `make run`. Run the checks that apply in two groups, side
-   by side within a group except where noted:
+   hand with the `verify-realm` skill. Run the checks that apply in two
+   groups, side by side within a group except where noted:
    - `make test-race` and `make lint`, to completion: they walk every
      directory, and fail if an `npm ci` is replacing a `node_modules`
      meanwhile;
-   - then `make ui-test`; the `make stress` runs, one after another; and
-     `make sdk-test`, then `make e2e` (in that order, because both reinstall
-     `sdk/typescript`'s modules).
+   - then `make ui-test`; `make test-backends` and the `make stress` runs,
+     one after another; and `make sdk-test`, then `make e2e` (in that order,
+     because both reinstall `sdk/typescript`'s modules).
 
    After a hot-path change, run the `alloc-guard` agent last, on its own.
-7. **Describe the PR**: what changed and how it was verified; each existing
-   test or contract case it changed, and why; and, for a medium or large
-   change, *Changed from the plan*: each amendment with its evidence.
+7. **Describe the PR** under the headings of
+   `.github/pull_request_template.md`: what changed and how it was verified,
+   with what was not run and why; each existing test or contract case it
+   changed, and why; and, for a medium or large change, *Changed from the
+   plan*: each amendment with its evidence.

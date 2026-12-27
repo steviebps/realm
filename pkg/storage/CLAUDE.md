@@ -61,3 +61,7 @@ skill.
   (`http/replicas_test.go`) run against whichever of the two is set. The
   webhooks' tests (`webhooks/backends_test.go`) run on every backend the
   variables above name.
+- `make test-backends` runs what CI's `postgres` and `etcd` jobs run:
+  `scripts/backends.sh` starts a throwaway PostgreSQL (the one installed,
+  whatever its version) and the etcd CI runs, sets both variables, and
+  fails when it cannot start one. Nothing here starts an S3 or a GCS.

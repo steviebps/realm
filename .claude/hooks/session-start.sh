@@ -25,6 +25,16 @@ echo "[session-start] building golangci-lint..."
 make lint-tool >/dev/null 2>&1 \
   || echo "[session-start] warning: could not build golangci-lint; 'make lint' will try again"
 
+# Build the benchstat that 'make benchstat' runs, and fetch the etcd and try
+# the PostgreSQL that 'make test-backends' starts, so that a session learns
+# here, not at verification, that one of them is missing. Best-effort: both
+# targets try again themselves.
+echo "[session-start] preparing benchstat and the test backends..."
+make benchstat-tool >/dev/null 2>&1 \
+  || echo "[session-start] warning: could not build benchstat; 'make benchstat' will try again"
+./scripts/backends.sh true >/dev/null 2>&1 \
+  || echo "[session-start] warning: could not start PostgreSQL and etcd; 'make test-backends' will say why"
+
 # Best-effort UI build so binaries built with '-tags=ui' compile. The React
 # build is slow and network-dependent, so failures never fail the session.
 # 'npm ci' installs exactly what package-lock.json lists and never rewrites

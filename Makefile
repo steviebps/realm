@@ -49,6 +49,10 @@ stress: ## Repeat tests to find flakes: make stress PKG=./http RUN=TestName
 	@test -n "$(PKG)" && test -n "$(RUN)" || { echo "usage: make stress PKG=<one package> RUN=<test pattern>"; exit 2; }
 	go test -race -count=50 -cpu=1,4 -p 1 -shuffle=on -timeout=30m -run '$(value RUN)' $(PKG)
 
+.PHONY: test-backends
+test-backends: ## Run what CI's postgres and etcd jobs run, against servers scripts/backends.sh starts
+	./scripts/backends.sh go test -race -count=1 ./pkg/storage/... ./http/... ./webhooks/...
+
 .PHONY: sdk-test
 sdk-test: ## Lint, typecheck, and test the TypeScript SDK
 	cd sdk/typescript && npm ci && npm run lint && npm run typecheck && npm test && npm run build
@@ -62,6 +66,25 @@ e2e: ## Run scripts/e2e.sh against a freshly built server
 .PHONY: bench
 bench: ## Run benchmarks
 	go test -run '^$$' -bench . -benchmem ./...
+
+# benchstat's version, pinned so two comparisons agree; bump it by hand
+# (Dependabot does not see a `go install` version). It is built once into
+# .bin/, under a name that holds its version, so a new version builds a new
+# one.
+BENCHSTAT = .bin/benchstat-v0.0.0-20261209194708-331cfee220ce
+
+.bin/benchstat-%:
+	GOBIN=$(CURDIR)/.bin go install golang.org/x/perf/cmd/benchstat@$*
+	mv .bin/benchstat $@
+
+.PHONY: benchstat-tool
+benchstat-tool: ## Build the benchstat that make benchstat runs
+	@$(MAKE) -s --no-print-directory $(BENCHSTAT)
+
+.PHONY: benchstat
+benchstat: benchstat-tool ## Compare two benchmark runs: OLD=base.txt NEW=head.txt
+	@test -n "$(OLD)" && test -n "$(NEW)" || { echo "usage: make benchstat OLD=<base run> NEW=<head run>"; exit 2; }
+	@$(BENCHSTAT) $(OLD) $(NEW)
 
 .PHONY: docker
 docker: ## Build the Docker image (UI embedded) as realm:dev
