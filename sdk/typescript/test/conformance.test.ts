@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { bucket, clauseMatches, evaluateChamber, ruleName, scaleBucket, servingRule } from '../src/evaluate.js';
+import { bucket, clauseMatches, evaluateChamber, nextScheduleChange, ruleName, scaleBucket, servingRule } from '../src/evaluate.js';
 import { RealmError } from '../src/transport.js';
 import type { Chamber, EvaluationContext, Operator } from '../src/types.js';
 
@@ -19,6 +19,8 @@ const conformance = JSON.parse(readFileSync(new URL('../../conformance/evaluatio
       expect: Record<string, unknown>;
       // the rule that serves each flag, when present
       rules?: Record<string, string>;
+      // when a schedule next starts or ends after now, when present; null for never
+      nextChange?: string | null;
     }[];
   }[];
   // chambers every SDK refuses to read
@@ -61,6 +63,11 @@ describe('conformance', () => {
         }),
       );
       expect(rules).toEqual(cc.rules ?? {});
+
+      if (cc.nextChange !== undefined) {
+        const next = cc.nextChange === null ? undefined : Date.parse(cc.nextChange);
+        expect(nextScheduleChange(c.chamber, now!)).toBe(next);
+      }
     });
   });
 });

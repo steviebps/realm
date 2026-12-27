@@ -3,6 +3,7 @@ import {
   copyValue,
   evaluateChamber,
   hasType,
+  nextScheduleChange,
   normalizeContext,
   ruleValue,
   servingRule,
@@ -90,6 +91,18 @@ export interface PinnedClient {
   revision(): number | undefined;
   /** The path of the pinned chamber (see ServerClient.chamberPath). */
   chamberPath(): string | undefined;
+  /**
+   * The first time after pin was called at which a schedule in the pinned
+   * chamber starts or ends, or undefined when none does, so that an
+   * application can cache what it builds from these reads until then. It is
+   * in the past when that time came since pin was called.
+   *
+   * It counts every flag of the chamber, also those whose rules do not match
+   * the context, so values may be the same after it. They may also change
+   * before it, when someone changes a flag. Before the client has a chamber
+   * for the context, it is undefined.
+   */
+  validUntil(): Date | undefined;
 }
 
 /**
@@ -260,6 +273,7 @@ export class ServerClient {
    */
   pin(context?: EvaluationContext): PinnedClient {
     const pinned = this.#target(context);
+    const pinnedAt = Date.now();
     const target = () => pinned ?? this.#target(context);
     return {
       bool: (flag, fallback) => this.#typed(target(), flag, context, 'boolean', fallback),
@@ -269,6 +283,11 @@ export class ServerClient {
       allFlags: () => this.#all(target(), context),
       revision: () => target()?.revision,
       chamberPath: () => target()?.path,
+      validUntil: () => {
+        const chamber = target()?.chamber;
+        const next = chamber && nextScheduleChange(chamber, pinnedAt);
+        return next === undefined ? undefined : new Date(next);
+      },
     };
   }
 

@@ -8,6 +8,8 @@ import (
 	"os"
 	"strconv"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/steviebps/realm/client"
@@ -244,6 +246,58 @@ func TestSubtreeContexts(t *testing.T) {
 	})
 }
 
+// TestValidUntil verifies that ValidUntil reports the next change of the
+// chamber a context gets, as the clock passes the changes.
+func TestValidUntil(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		scheduled := func(from, to time.Duration) *Chamber {
+			return &Chamber{Rules: map[string]*Flag{"sale": {
+				Rule: &Rule{Type: "boolean", Value: false},
+				Targeting: []*TargetingRule{{
+					Clauses:  []*Clause{{Attribute: "tenantId", Op: OpIn, Values: []string{"another"}}},
+					Value:    true,
+					Schedule: &Schedule{Start: start.Add(from), End: start.Add(to)},
+				}},
+			}}}
+		}
+		rlm := templateRealm(t, "/prod/tenants/{tenantId}/", nil)
+		tenant := func(id string) context.Context {
+			return rlm.NewContextWithEvaluation(context.Background(), EvaluationContext{Attributes: map[string]string{"tenantId": id}})
+		}
+		if got := rlm.ValidUntil(tenant("t-1")); !got.IsZero() {
+			t.Errorf("before the first load: ValidUntil = %v, want the zero time", got)
+		}
+
+		views := map[string]*ChamberEntry{}
+		for path, c := range map[string]*Chamber{
+			"/prod/tenants/":     {Rules: map[string]*Flag{}},
+			"/prod/tenants/t-1/": scheduled(time.Hour, 3*time.Hour),
+			"/prod/tenants/t-2/": scheduled(2*time.Hour, 4*time.Hour),
+		} {
+			views[path] = rlm.newView(path, c, 0)
+		}
+		holdViews(rlm, views)
+		contexts := map[string]context.Context{"t-1": tenant("t-1"), "t-2": tenant("t-2"), "t-3": tenant("t-3")}
+
+		const none = 0
+		for _, step := range []struct{ after, t1, t2 time.Duration }{
+			{0, time.Hour, 2 * time.Hour},
+			{time.Hour, 3 * time.Hour, 2 * time.Hour},
+			{3 * time.Hour, none, 4 * time.Hour},
+			{4 * time.Hour, none, none},
+		} {
+			time.Sleep(time.Until(start.Add(step.after)))
+			for id, want := range map[string]time.Duration{"t-1": step.t1, "t-2": step.t2, "t-3": none} {
+				got := rlm.ValidUntil(contexts[id])
+				if want == none && !got.IsZero() || want != none && !got.Equal(start.Add(want)) {
+					t.Errorf("%v on, for %s: ValidUntil = %v, want %v on (0: the zero time)", step.after, id, got.Sub(start), want)
+				}
+			}
+		}
+	})
+}
+
 func TestSingleChamberPath(t *testing.T) {
 	c, err := client.NewHttpClient(&client.HttpClientConfig{Address: "http://127.0.0.1:1"})
 	if err != nil {
@@ -278,6 +332,7 @@ func TestSubtreeReadsDoNotAllocate(t *testing.T) {
 		{"Float64", func() { _, _ = rlm.Float64(pinned, "rate", 0) }},
 		{"Revision", func() { _ = rlm.Revision(pinned) }},
 		{"ChamberPath", func() { _ = rlm.ChamberPath(pinned) }},
+		{"ValidUntil", func() { _ = rlm.ValidUntil(pinned) }},
 		{"unpinned Bool", func() { _, _ = rlm.Bool(unpinned, "on", false) }},
 	}
 	for _, tt := range tests {

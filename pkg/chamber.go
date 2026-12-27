@@ -85,8 +85,12 @@ func (c *Chamber) Evaluate(ec EvaluationContext) (map[string]EvaluatedFlag, time
 // the chamber starts or ends, or the zero time when none does. Rules of paused
 // targeting, which are never evaluated, do not count.
 func (c *Chamber) NextScheduleChange(t time.Time) time.Time {
+	return nextScheduleChange(c.Rules, t)
+}
+
+func nextScheduleChange(flags map[string]*Flag, t time.Time) time.Time {
 	var next time.Time
-	for _, f := range c.Rules {
+	for _, f := range flags {
 		if f == nil {
 			continue
 		}

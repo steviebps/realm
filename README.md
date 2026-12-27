@@ -875,6 +875,22 @@ ctx = rlm.NewContext(ctx)
 span.SetAttributes(attribute.String("realm.revision", strconv.FormatUint(rlm.Revision(ctx), 10)))
 ```
 
+If you cache what you build from flags, such as a page or a response, call
+`ValidUntil` first, and then read the flags. It returns the next time a
+schedule in the chamber starts or ends, or the zero time when none will. Drop
+what you built then, or at your usual maximum age if that is sooner:
+
+```go
+expires := time.Now().Add(time.Hour)
+if t := rlm.ValidUntil(ctx); !t.IsZero() && t.Before(expires) {
+	expires = t
+}
+banner, _ := rlm.String(ctx, "banner", "")
+```
+
+It cannot know that someone will change a flag sooner. For that, use a
+[webhook](#refresh-cached-pages).
+
 The SDK reads flags written by newer realm servers: a targeting rule that uses
 an operator it does not know never applies, and a flag of a type it does not
 know returns your fallback with an error. The server refuses both in writes it

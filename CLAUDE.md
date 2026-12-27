@@ -164,7 +164,9 @@ model.
   WithPathTemplate, WithVersion, WithAttributes, WithPollingInterval,
   WithStreaming, WithLogger)`; `Start`/`Stop`;
   `Bool`/`String`/`Float64`/`CustomValue`; `NewContext` /
-  `NewContextWithEvaluation`; `Revision` / `ChamberPath`). With
+  `NewContextWithEvaluation`; `Revision` / `ChamberPath`; `ValidUntil`, when
+  a schedule of the chamber next starts or ends, for an application that
+  caches what it builds). With
   `WithPathTemplate` it holds a view per path of the subtree at the
   template's root (`pkg/subtree.go`), and `NewContextWithEvaluation` pins the
   view the context resolves to (`pkg/template.go`): the deepest candidate

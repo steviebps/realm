@@ -97,6 +97,62 @@ describe('ServerClient', () => {
     expect(client.pin({ key: 'u1' }).revision()).toBe(4);
   });
 
+  describe('validUntil', () => {
+    const at = (iso: string) => vi.setSystemTime(new Date(iso));
+    const sale = {
+      type: 'boolean',
+      value: false,
+      targeting: [
+        {
+          clauses: [{ attribute: 'key', op: 'in', values: ['u1'] }],
+          value: true,
+          schedule: { start: '2026-11-04T14:00:00Z', end: '2026-11-04T17:00:00Z' },
+        },
+      ],
+    };
+    // only the clock is fake: the client's requests need real timers
+    async function saleClient() {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      cleanup.push(() => vi.useRealTimers());
+      at('2026-11-04T13:00:00Z');
+      const realm = await setup();
+      realm.publish({ rules: { sale } });
+      const client = new ServerClient({ address: realm.address, path: '/prod/web' });
+      cleanup.push(() => client.stop());
+      return client;
+    }
+
+    it('says when a schedule of the pinned chamber next starts or ends', async () => {
+      const client = await saleClient();
+      await client.start();
+      expect(client.pin({ key: 'u1' }).validUntil()).toEqual(new Date('2026-11-04T14:00:00Z'));
+      // whether or not the rule matches the context
+      expect(client.pin({ key: 'u2' }).validUntil()).toEqual(new Date('2026-11-04T14:00:00Z'));
+      at('2026-11-04T14:00:00Z');
+      expect(client.pin().validUntil()).toEqual(new Date('2026-11-04T17:00:00Z'));
+      at('2026-11-04T17:00:00Z');
+      expect(client.pin().validUntil()).toBeUndefined();
+    });
+
+    it('counts from when the chamber was pinned, so that a page never outlives what it read', async () => {
+      const client = await saleClient();
+      await client.start();
+      at('2026-11-04T16:59:59.999Z');
+      const flags = client.pin({ key: 'u1' });
+      expect(flags.bool('sale', false)).toBe(true);
+      at('2026-11-04T17:00:00Z');
+      expect(flags.validUntil()).toEqual(new Date('2026-11-04T17:00:00Z'));
+    });
+
+    it('is undefined until the client has a chamber', async () => {
+      const client = await saleClient();
+      const early = client.pin();
+      expect(early.validUntil()).toBeUndefined();
+      await client.start();
+      expect(early.validUntil()).toEqual(new Date('2026-11-04T14:00:00Z'));
+    });
+  });
+
   it('reports the flags it cannot serve once each, as the Go SDK logs them', async () => {
     const realm = await setup();
     const future = { type: 'future', value: 1 };
