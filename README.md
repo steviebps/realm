@@ -1158,8 +1158,8 @@ website with a cache.
    ```ts
    // app/realm-tags.ts
    export function realmTags(path: string): string[] {
-     const names = path.split('/').filter(Boolean);
-     return ['/', ...names.map((_, i) => `/${names.slice(0, i + 1).join('/')}/`)].map((p) => `realm:${p}`);
+     const names = path.split('/').slice(0, -1); // path ends with a slash
+     return names.map((_, i) => `realm:${names.slice(0, i + 1).join('/')}/`);
    }
    ```
 
