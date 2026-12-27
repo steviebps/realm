@@ -107,13 +107,17 @@ func validateKey(s Storage, key string) error {
 	return nil
 }
 
+// UpdateGrace is how long an Update may go on applying its ops once its
+// context is done, on a backend that is not Transactional.
+const UpdateGrace = 5 * time.Second
+
 // maxUpdateAttempts bounds the retries of an Update that keeps conflicting.
 const maxUpdateAttempts = 10
 
-// Update atomically reads the entries at keys, passes them to fn (a missing
-// entry is nil), and applies the ops fn returns. fn may run more than once, so
-// it must not have side effects; an error from fn aborts the update and is
-// returned as is.
+// Update reads the entries at keys, passes them to fn (a missing entry is
+// nil), and applies the ops fn returns, with no other Update of those keys in
+// between. fn may run more than once, so it must not have side effects; an
+// error from fn aborts the update and is returned as is.
 //
 // Update works on the entries as stored (see Chambers.Store). It holds a process-wide lock on the keys, so Updates in
 // one process take turns rather than conflict. On a Transactional backend each
@@ -121,8 +125,15 @@ const maxUpdateAttempts = 10
 // retried when a writer in another process got there first; after repeated
 // conflicts Update returns ErrConflict. On other backends Update also takes
 // the backend's own lock when it is a Locker (which extends the guarantee to
-// other processes on the same machine), and applies the ops one at a time.
-// Either way it reads through UpdateReader when the storage implements it,
+// other processes on the same machine).
+//
+// On a Transactional backend the ops land together or not at all. On other
+// backends they are applied one at a time, in order. When ctx is done before
+// the first, none is; after that they have UpdateGrace to finish. When that
+// runs out, the storage fails an op, or the process stops, the ops before it
+// stay applied: order them so that this does the least harm.
+//
+// On every backend Update reads through UpdateReader when the storage implements it,
 // and checks every op's key with KeyValidator before applying any.
 func Update(ctx context.Context, s Storage, keys []string, fn func(map[string]*StorageEntry) ([]Op, error)) error {
 	unlock := localLocks.lock(keys)
@@ -148,11 +159,21 @@ func Update(ctx context.Context, s Storage, keys []string, fn func(map[string]*S
 	if err := validateKeys(s, ops); err != nil {
 		return err
 	}
+	return applyOps(ctx, s, ops)
+}
+
+// applyOps applies ops one at a time, as Update describes. Stopping as soon as
+// ctx is done would leave a change half applied whenever a client disconnects.
+func applyOps(ctx context.Context, s Storage, ops []Op) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := outlive(ctx, UpdateGrace)
+	defer cancel()
 	for _, op := range ops {
+		var err error
 		if op.Value == nil {
-			err = s.Delete(ctx, op.Key)
-			var nf *NotFoundError
-			if errors.As(err, &nf) {
+			if err = s.Delete(ctx, op.Key); isNotFoundErr(err) {
 				err = nil
 			}
 		} else {
@@ -163,6 +184,17 @@ func Update(ctx context.Context, s Storage, keys []string, fn func(map[string]*S
 		}
 	}
 	return nil
+}
+
+// outlive returns a context with ctx's values that is done grace after ctx
+// is, or once the returned function is called, which the caller must do.
+func outlive(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	longer, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(grace, cancel) })
+	return longer, func() {
+		stop()
+		cancel()
+	}
 }
 
 func updateTransactional(ctx context.Context, t Transactional, keys []string, fn func(map[string]*StorageEntry) ([]Op, error)) error {
@@ -266,9 +298,9 @@ func (l *stripedLocks) lock(keys []string) func() {
 	}
 }
 
-// UpdateJSON atomically applies fn to the JSON value stored at key (the zero
-// value when it does not exist), stores the result, and returns it. Like
-// Update, fn may run more than once and must not have side effects.
+// UpdateJSON applies fn to the JSON value stored at key (the zero value when
+// it does not exist), stores the result, and returns it, in one Update. Like
+// Update's, fn may run more than once and must not have side effects.
 func UpdateJSON[T any](ctx context.Context, s Storage, key string, fn func(*T) error) (T, error) {
 	var out T
 	err := Update(ctx, s, []string{key}, func(cur map[string]*StorageEntry) ([]Op, error) {

@@ -32,7 +32,8 @@ const (
 	// deleteBatch is the most notes deleted in one transaction, well below
 	// the changes etcd allows (--max-txn-ops, 128 by default).
 	deleteBatch = 50
-	// storageTimeout bounds each request to the storage. A sender that waited
+	// storageTimeout bounds each request to the storage (a delete has
+	// storage.UpdateGrace more on some backends). A sender that waited
 	// for one that is never answered would make no more calls, and hold up
 	// the writes that change the notes it is deleting.
 	storageTimeout = 30 * time.Second
