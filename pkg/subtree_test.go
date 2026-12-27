@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"github.com/steviebps/realm/client"
 )
 
 const testTemplate = "/prod/tenants/{tenantId}/{locationId}/"
@@ -72,15 +70,6 @@ type subtreeServer struct {
 	watch   http.HandlerFunc
 	gets    atomic.Int32
 	watches atomic.Int32
-	*httptest.Server
-}
-
-func newSubtreeServer(t *testing.T, body string, watch http.HandlerFunc) *subtreeServer {
-	t.Helper()
-	s := &subtreeServer{body: body, watch: watch}
-	s.Server = httptest.NewServer(s)
-	t.Cleanup(s.Close)
-	return s
 }
 
 func (s *subtreeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -154,18 +143,15 @@ func scripted(scripts ...script) http.HandlerFunc {
 	}
 }
 
-// subtreeRealm returns a Realm for testTemplate at address.
-func subtreeRealm(t *testing.T, address string, logs *syncBuffer, options ...RealmOption) *Realm {
+// subtreeRealm returns a Realm for testTemplate that reads from server, in
+// memory (see inMemory).
+func subtreeRealm(t *testing.T, server http.Handler, logs *syncBuffer, options ...RealmOption) *Realm {
 	t.Helper()
-	c, err := client.NewHttpClient(&client.HttpClientConfig{Address: address})
-	if err != nil {
-		t.Fatal(err)
-	}
 	logger := zerolog.Nop()
 	if logs != nil {
 		logger = zerolog.New(logs).Level(zerolog.InfoLevel)
 	}
-	rlm, err := NewRealm(append([]RealmOption{WithHttpClient(c), WithPathTemplate(testTemplate), WithLogger(logger), WithPollingInterval(time.Second), WithStreaming(false)}, options...)...)
+	rlm, err := NewRealm(append([]RealmOption{inMemory(t, server), WithPathTemplate(testTemplate), WithLogger(logger), WithPollingInterval(time.Second), WithStreaming(false)}, options...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,44 +190,46 @@ var (
 // TestSubtreePolling verifies a polled subtree is read whole and replaced
 // whole, and how requests resolve against it.
 func TestSubtreePolling(t *testing.T) {
-	srv := newSubtreeServer(t, subtreeBody(rootView, tenantView, locView), nil)
-	rlm := subtreeRealm(t, srv.URL, nil)
-	if err := rlm.Start(); err != nil {
-		t.Fatal(err)
-	}
-
-	tests := []struct {
-		tenant, location string
-		msg, path        string
-		rev              uint64
-	}{
-		{"t-1", "loc-1", "location", "/prod/tenants/t-1/loc-1/", 58},
-		{"t-1", "loc-2", "tenant", "/prod/tenants/t-1/", 57},
-		{"t-2", "loc-1", "root", "/prod/tenants/", 41},
-		{"", "", "root", "/prod/tenants/", 41},
-	}
-	for _, tt := range tests {
-		msg, path, rev := at(rlm, tt.tenant, tt.location)
-		if msg != tt.msg || path != tt.path || rev != tt.rev {
-			t.Errorf("%s/%s: got %q at %s (revision %d), want %q at %s (revision %d)", tt.tenant, tt.location, msg, path, rev, tt.msg, tt.path, tt.rev)
+	synctest.Test(t, func(t *testing.T) {
+		srv := &subtreeServer{body: subtreeBody(rootView, tenantView, locView)}
+		rlm := subtreeRealm(t, srv, nil)
+		if err := rlm.Start(); err != nil {
+			t.Fatal(err)
 		}
-	}
 
-	// the location is deleted, and the tenant changed
-	srv.set(subtreeBody(rootView, tv{path: "/prod/tenants/t-1/", msg: "tenant 2", rev: 60}))
-	if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "loc-1") == "tenant 2" }) {
-		msg, path, _ := at(rlm, "t-1", "loc-1")
-		t.Fatalf("got %q at %s after a poll, want the changed tenant's", msg, path)
-	}
+		tests := []struct {
+			tenant, location string
+			msg, path        string
+			rev              uint64
+		}{
+			{"t-1", "loc-1", "location", "/prod/tenants/t-1/loc-1/", 58},
+			{"t-1", "loc-2", "tenant", "/prod/tenants/t-1/", 57},
+			{"t-2", "loc-1", "root", "/prod/tenants/", 41},
+			{"", "", "root", "/prod/tenants/", 41},
+		}
+		for _, tt := range tests {
+			msg, path, rev := at(rlm, tt.tenant, tt.location)
+			if msg != tt.msg || path != tt.path || rev != tt.rev {
+				t.Errorf("%s/%s: got %q at %s (revision %d), want %q at %s (revision %d)", tt.tenant, tt.location, msg, path, rev, tt.msg, tt.path, tt.rev)
+			}
+		}
+
+		// the location is deleted, and the tenant changed
+		srv.set(subtreeBody(rootView, tv{path: "/prod/tenants/t-1/", msg: "tenant 2", rev: 60}))
+		if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "loc-1") == "tenant 2" }) {
+			msg, path, _ := at(rlm, "t-1", "loc-1")
+			t.Fatalf("got %q at %s after a poll, want the changed tenant's", msg, path)
+		}
+	})
 }
 
 // TestSubtreeErrorsKeepViews verifies a view the server could not build
 // keeps the one realm already holds for its path, polled or streamed.
 func TestSubtreeErrorsKeepViews(t *testing.T) {
 	t.Run("polled", func(t *testing.T) {
-		srv := newSubtreeServer(t, subtreeBody(rootView, tenantView, locView), nil)
+		srv := &subtreeServer{body: subtreeBody(rootView, tenantView, locView)}
 		logs := &syncBuffer{}
-		rlm := subtreeRealm(t, srv.URL, logs)
+		rlm := subtreeRealm(t, srv, logs)
 		ctx := context.Background()
 		if err := rlm.load(ctx); err != nil {
 			t.Fatal(err)
@@ -270,26 +258,28 @@ func TestSubtreeErrorsKeepViews(t *testing.T) {
 	})
 
 	t.Run("streamed", func(t *testing.T) {
-		live := make(chan string)
-		srv := newSubtreeServer(t, subtreeBody(rootView), scripted(script{
-			events: []string{chamberEvent(rootView), chamberEvent(tenantView), syncedEvent(2)},
-			live:   live,
-		}))
-		rlm := subtreeRealm(t, srv.URL, nil, WithStreaming(true))
-		if err := rlm.Start(); err != nil {
-			t.Fatal(err)
-		}
-		if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "") == "tenant" }) {
-			t.Fatal("the stream was not applied")
-		}
-		live <- chamberEvent(tv{path: "/prod/tenants/t-1/", err: "could not parse chamber"})
-		live <- chamberEvent(tv{path: "/prod/tenants/", msg: "root 2"})
-		if !eventually(5*time.Second, func() bool { return msgAt(rlm, "", "") == "root 2" }) {
-			t.Fatal("the stream stopped")
-		}
-		if got := msgAt(rlm, "t-1", ""); got != "tenant" {
-			t.Errorf("msg = %q, want the last view kept", got)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			live := make(chan string)
+			srv := &subtreeServer{body: subtreeBody(rootView), watch: scripted(script{
+				events: []string{chamberEvent(rootView), chamberEvent(tenantView), syncedEvent(2)},
+				live:   live,
+			})}
+			rlm := subtreeRealm(t, srv, nil, WithStreaming(true))
+			if err := rlm.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "") == "tenant" }) {
+				t.Fatal("the stream was not applied")
+			}
+			live <- chamberEvent(tv{path: "/prod/tenants/t-1/", err: "could not parse chamber"})
+			live <- chamberEvent(tv{path: "/prod/tenants/", msg: "root 2"})
+			if !eventually(5*time.Second, func() bool { return msgAt(rlm, "", "") == "root 2" }) {
+				t.Fatal("the stream stopped")
+			}
+			if got := msgAt(rlm, "t-1", ""); got != "tenant" {
+				t.Errorf("msg = %q, want the last view kept", got)
+			}
+		})
 	})
 }
 
@@ -315,8 +305,8 @@ func TestSubtreeLoadRejectsNonSubtrees(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := newSubtreeServer(t, subtreeBody(rootView, tenantView), nil)
-			rlm := subtreeRealm(t, srv.URL, nil)
+			srv := &subtreeServer{body: subtreeBody(rootView, tenantView)}
+			rlm := subtreeRealm(t, srv, nil)
 			ctx := context.Background()
 			if err := rlm.load(ctx); err != nil {
 				t.Fatal(err)
@@ -336,8 +326,8 @@ func TestSubtreeLoadRejectsNonSubtrees(t *testing.T) {
 	}
 
 	t.Run("a lenient reader", func(t *testing.T) {
-		srv := newSubtreeServer(t, `{"Data":{"next":[1,{"a":null}],"CHAMBERS":[{"path":"prod/tenants","rules":{},"revision":"x","new":1}]},"extra":{"b":[]}}`, nil)
-		rlm := subtreeRealm(t, srv.URL, nil)
+		srv := &subtreeServer{body: `{"Data":{"next":[1,{"a":null}],"CHAMBERS":[{"path":"prod/tenants","rules":{},"revision":"x","new":1}]},"extra":{"b":[]}}`}
+		rlm := subtreeRealm(t, srv, nil)
 		if err := rlm.load(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -376,7 +366,7 @@ func TestSubtreeStreaming(t *testing.T) {
 			live:   live,
 		})}
 		logs := &syncBuffer{}
-		rlm := subtreeRealm(t, inMemoryAddress, logs, inMemory(t, srv), WithStreaming(true), WithPollingInterval(time.Hour))
+		rlm := subtreeRealm(t, srv, logs, WithStreaming(true), WithPollingInterval(time.Hour))
 		if err := rlm.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -433,65 +423,71 @@ func TestSubtreeResyncs(t *testing.T) {
 	first := []string{chamberEvent(rootView), chamberEvent(tenantView), chamberEvent(t2), syncedEvent(3)}
 
 	t.Run("a reconnect", func(t *testing.T) {
-		shortTimings(t)
-		srv := newSubtreeServer(t, subtreeBody(rootView), scripted(
-			script{events: first},
-			script{events: []string{chamberEvent(rootView), chamberEvent(tenantView), syncedEvent(2)}, hold: true},
-		))
-		rlm := subtreeRealm(t, srv.URL, nil, WithStreaming(true))
-		if err := rlm.Start(); err != nil {
-			t.Fatal(err)
-		}
-		if !eventually(5*time.Second, func() bool { return srv.watches.Load() >= 2 }) {
-			t.Fatal("no reconnect")
-		}
-		if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-2", "") == "root" }) {
-			t.Errorf("msg = %q, want the tenant deleted while disconnected dropped", msgAt(rlm, "t-2", ""))
-		}
-		if got := msgAt(rlm, "t-1", ""); got != "tenant" {
-			t.Errorf("msg = %q, want the tenant kept", got)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			shortTimings(t)
+			srv := &subtreeServer{body: subtreeBody(rootView), watch: scripted(
+				script{events: first},
+				script{events: []string{chamberEvent(rootView), chamberEvent(tenantView), syncedEvent(2)}, hold: true},
+			)}
+			rlm := subtreeRealm(t, srv, nil, WithStreaming(true))
+			if err := rlm.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if !eventually(5*time.Second, func() bool { return srv.watches.Load() >= 2 }) {
+				t.Fatal("no reconnect")
+			}
+			if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-2", "") == "root" }) {
+				t.Errorf("msg = %q, want the tenant deleted while disconnected dropped", msgAt(rlm, "t-2", ""))
+			}
+			if got := msgAt(rlm, "t-1", ""); got != "tenant" {
+				t.Errorf("msg = %q, want the tenant kept", got)
+			}
+		})
 	})
 
 	t.Run("a reconnect with views that could not be built", func(t *testing.T) {
-		shortTimings(t)
-		srv := newSubtreeServer(t, subtreeBody(rootView), scripted(
-			script{events: first},
-			script{events: []string{chamberEvent(tv{path: "/prod/tenants/", msg: "root 2"}), chamberEvent(tenantView), syncedEvent(3)}, hold: true},
-		))
-		rlm := subtreeRealm(t, srv.URL, nil, WithStreaming(true))
-		if err := rlm.Start(); err != nil {
-			t.Fatal(err)
-		}
-		if !eventually(5*time.Second, func() bool { return msgAt(rlm, "", "") == "root 2" }) {
-			t.Fatal("the second stream was not applied")
-		}
-		if got := msgAt(rlm, "t-2", ""); got != "tenant 2" {
-			t.Errorf("msg = %q, want the view not sent kept: the server counted one it could not build", got)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			shortTimings(t)
+			srv := &subtreeServer{body: subtreeBody(rootView), watch: scripted(
+				script{events: first},
+				script{events: []string{chamberEvent(tv{path: "/prod/tenants/", msg: "root 2"}), chamberEvent(tenantView), syncedEvent(3)}, hold: true},
+			)}
+			rlm := subtreeRealm(t, srv, nil, WithStreaming(true))
+			if err := rlm.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if !eventually(5*time.Second, func() bool { return msgAt(rlm, "", "") == "root 2" }) {
+				t.Fatal("the second stream was not applied")
+			}
+			if got := msgAt(rlm, "t-2", ""); got != "tenant 2" {
+				t.Errorf("msg = %q, want the view not sent kept: the server counted one it could not build", got)
+			}
+		})
 	})
 
 	t.Run("a resync", func(t *testing.T) {
-		live := make(chan string)
-		srv := newSubtreeServer(t, subtreeBody(rootView), scripted(script{events: first, live: live}))
-		rlm := subtreeRealm(t, srv.URL, nil, WithStreaming(true))
-		if err := rlm.Start(); err != nil {
-			t.Fatal(err)
-		}
-		if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-2", "") == "tenant 2" }) {
-			t.Fatal("the stream was not applied")
-		}
-		live <- chamberEvent(tv{path: "/prod/tenants/t-3/", msg: "tenant 3"})
-		live <- deletedEvent("/prod/tenants/t-3/")
-		live <- chamberEvent(rootView)
-		live <- chamberEvent(t2)
-		live <- syncedEvent(2)
-		if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "") == "root" }) {
-			t.Errorf("msg = %q, want the tenant the resync left out dropped", msgAt(rlm, "t-1", ""))
-		}
-		if got := msgAt(rlm, "t-2", ""); got != "tenant 2" {
-			t.Errorf("msg = %q, want the resent tenant kept", got)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			live := make(chan string)
+			srv := &subtreeServer{body: subtreeBody(rootView), watch: scripted(script{events: first, live: live})}
+			rlm := subtreeRealm(t, srv, nil, WithStreaming(true))
+			if err := rlm.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-2", "") == "tenant 2" }) {
+				t.Fatal("the stream was not applied")
+			}
+			live <- chamberEvent(tv{path: "/prod/tenants/t-3/", msg: "tenant 3"})
+			live <- deletedEvent("/prod/tenants/t-3/")
+			live <- chamberEvent(rootView)
+			live <- chamberEvent(t2)
+			live <- syncedEvent(2)
+			if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "") == "root" }) {
+				t.Errorf("msg = %q, want the tenant the resync left out dropped", msgAt(rlm, "t-1", ""))
+			}
+			if got := msgAt(rlm, "t-2", ""); got != "tenant 2" {
+				t.Errorf("msg = %q, want the resent tenant kept", got)
+			}
+		})
 	})
 }
 
@@ -499,26 +495,28 @@ func TestSubtreeResyncs(t *testing.T) {
 // server answers a subtree watch with the subtree (it does not stream), and
 // tries the stream again later.
 func TestSubtreeStreamFallsBack(t *testing.T) {
-	shortTimings(t)
-	srv := newSubtreeServer(t, subtreeBody(rootView, tenantView), nil)
-	srv.setWatch(func(w http.ResponseWriter, r *http.Request) {
-		srv.mu.Lock()
-		body := srv.body
-		srv.mu.Unlock()
-		fmt.Fprint(w, body)
+	synctest.Test(t, func(t *testing.T) {
+		shortTimings(t)
+		srv := &subtreeServer{body: subtreeBody(rootView, tenantView)}
+		srv.setWatch(func(w http.ResponseWriter, r *http.Request) {
+			srv.mu.Lock()
+			body := srv.body
+			srv.mu.Unlock()
+			fmt.Fprint(w, body)
+		})
+		rlm := subtreeRealm(t, srv, nil, WithStreaming(true))
+		if err := rlm.Start(); err != nil {
+			t.Fatal(err)
+		}
+		srv.set(subtreeBody(rootView, tv{path: "/prod/tenants/t-1/", msg: "polled"}))
+		if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "") == "polled" }) {
+			t.Fatalf("not polled; msg = %q", msgAt(rlm, "t-1", ""))
+		}
+		srv.setWatch(scripted(script{events: []string{chamberEvent(rootView), chamberEvent(tv{path: "/prod/tenants/t-1/", msg: "streamed"}), syncedEvent(2)}, hold: true}))
+		if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "") == "streamed" }) {
+			t.Fatalf("the stream was not tried again; msg = %q", msgAt(rlm, "t-1", ""))
+		}
 	})
-	rlm := subtreeRealm(t, srv.URL, nil, WithStreaming(true))
-	if err := rlm.Start(); err != nil {
-		t.Fatal(err)
-	}
-	srv.set(subtreeBody(rootView, tv{path: "/prod/tenants/t-1/", msg: "polled"}))
-	if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "") == "polled" }) {
-		t.Fatalf("not polled; msg = %q", msgAt(rlm, "t-1", ""))
-	}
-	srv.setWatch(scripted(script{events: []string{chamberEvent(rootView), chamberEvent(tv{path: "/prod/tenants/t-1/", msg: "streamed"}), syncedEvent(2)}, hold: true}))
-	if !eventually(5*time.Second, func() bool { return msgAt(rlm, "t-1", "") == "streamed" }) {
-		t.Fatalf("the stream was not tried again; msg = %q", msgAt(rlm, "t-1", ""))
-	}
 }
 
 // TestSubtreeStreamRejectsNonSubtrees verifies a server that answers a
@@ -541,7 +539,7 @@ func TestSubtreeStreamRejectsNonSubtrees(t *testing.T) {
 				shortTimings(t)
 				srv := &subtreeServer{body: subtreeBody(rootView, tenantView), watch: tt.watch}
 				logs := &syncBuffer{}
-				rlm := subtreeRealm(t, inMemoryAddress, logs, inMemory(t, srv), WithStreaming(true))
+				rlm := subtreeRealm(t, srv, logs, WithStreaming(true))
 				if err := rlm.Start(); err != nil {
 					t.Fatal(err)
 				}

@@ -157,7 +157,6 @@ func fastFeed(t *testing.T) {
 
 func eventually(t *testing.T, within time.Duration, what string, cond func() bool) {
 	t.Helper()
-	//sleepcheck:allow a backend's health reports no event to wait on: a pause between polls, whose length decides nothing
 	for deadline := time.Now().Add(within); !cond(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("not %s within %v", what, within)
@@ -223,13 +222,16 @@ func TestPostgresHealth(t *testing.T) {
 		for range changes {
 		}
 	}()
+	//sleepcheck:allow a real Postgres reports no event: the deadline decides, not the pause between polls
 	eventually(t, 5*time.Second, "healthy with a running watch", func() bool { return s.Health() == nil })
 
 	px.stall(true)
+	//sleepcheck:allow a real Postgres reports no event: the deadline decides, not the pause between polls
 	eventually(t, 10*time.Second, "unhealthy while the database does not answer", func() bool { return s.Health() != nil })
 	t.Logf("Health while stalled: %v", s.Health())
 
 	px.resume()
+	//sleepcheck:allow a real Postgres reports no event: the deadline decides, not the pause between polls
 	eventually(t, 10*time.Second, "healthy again", func() bool { return s.Health() == nil })
 }
 
