@@ -1,9 +1,8 @@
 # Webhooks: telling a website to refresh
 
-Status: calls after writes are built
-([#141](https://github.com/steviebps/realm/issues/141)): `webhooks/`, and the
-notes in `http/write.go`. Calls at [schedule bounds](#schedules) are not yet
-([build order](#build-order)).
+Status: built ([#141](https://github.com/steviebps/realm/issues/141)):
+`webhooks/`, and the notes in `http/write.go`. The guide for receivers in the
+README is still to come ([build order](#build-order)).
 
 A website that caches the pages it builds from flag values keeps showing the
 old value after someone changes a flag, or after a scheduled rule starts or
@@ -114,7 +113,8 @@ webhook-signature: v1,K5oZfzN95Z9UVu1EsfQmfVNQhnkZ2pj9o9NDN/H/pI4=
 - **`data.paths`**: values **at or below** each path may have changed. Paths
   are canonical and sorted, and none is below another. A call holds at most
   500; the rest follow in the next call.
-- **`timestamp`**: when the newest of the changes was saved.
+- **`timestamp`**: when realm saved the newest of the changes, or saw its
+  schedule start or end.
 - **`type`**: `chambers.changed`, for writes and schedules alike. A receiver
   answers `2xx` to a type it does not know, which a newer server may send.
 
@@ -266,11 +266,12 @@ sender leaves the notes for those moments:
 - When a bound passes, it leaves a note for the chamber that defines the
   rule. From there the note is like any other.
 - It then saves the time up to which it has handled bounds, at
-  `/_realm/webhooks/schedules/`. The next sender starts from that time, so
-  bounds that pass while no server is running still get their notes. If it
-  stops between the two steps, the next sender leaves the same notes again.
+  `/_realm/webhooks/schedules/`. The next sender starts from that time (or
+  from now, if that is earlier or no time is saved), so bounds that pass
+  while no server is running still get their notes. If it stops between the
+  two steps, the next sender leaves the same notes again.
 
-`Chamber.nextScheduleChange`, which evaluation streams already use, finds the
+`Chamber.NextScheduleChange`, which evaluation streams already use, finds the
 bound. Paused rules don't count, since they are never evaluated. Recurring
 schedules ([#140](https://github.com/steviebps/realm/issues/140)) will only
 change how the next bound is computed.

@@ -112,9 +112,9 @@ const scanReadAhead = 8 * scanFetchWindow
 // getInOrder yields the entry get reads at each of keys, in order. It keeps
 // scanFetchWindow reads in flight, starting each in key order as another
 // ends, up to scanReadAhead keys past the one it yields next. A key get does
-// not find is skipped (it was deleted after it was listed), and the first
-// other failure, in key order, ends it. When the caller stops early, it
-// cancels the reads in flight and waits for them.
+// not find is skipped (it was deleted after it was listed). The first other
+// failure, in key order, ends it, and so does the end of ctx. When the caller
+// stops early, it cancels the reads in flight and waits for them.
 func getInOrder(ctx context.Context, keys []string, get func(context.Context, string) (*StorageEntry, error)) iter.Seq2[*StorageEntry, error] {
 	return func(yield func(*StorageEntry, error) bool) {
 		if len(keys) == 0 {
@@ -160,7 +160,13 @@ func getInOrder(ctx context.Context, keys []string, get func(context.Context, st
 			}
 		})
 		for i := range keys {
-			r := <-slots[i%len(slots)]
+			var r result
+			select {
+			case r = <-slots[i%len(slots)]:
+			case <-ctx.Done(): // the read may never have started
+				yield(nil, ctx.Err())
+				return
+			}
 			free <- struct{}{}
 			if r.err != nil {
 				yield(nil, r.err)

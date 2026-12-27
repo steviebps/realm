@@ -407,6 +407,25 @@ func TestGetInOrder(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("a context that ends while reads are ahead of the caller ends it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			get := func(_ context.Context, key string) (*StorageEntry, error) { return &StorageEntry{Key: key}, nil }
+			var last error
+			for _, err := range getInOrder(ctx, slices.Repeat(keys, 10), get) {
+				if err == nil {
+					synctest.Wait() // until it has read as far ahead as it does
+					cancel()
+				}
+				last = err
+			}
+			if !errors.Is(last, context.Canceled) {
+				t.Errorf("ended with %v, want %v", last, context.Canceled)
+			}
+		})
+	})
 }
 
 // TestCacheableScansThroughItsCache verifies that cacheable is a Scanner

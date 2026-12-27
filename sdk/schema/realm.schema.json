@@ -282,7 +282,7 @@
       "type": "object",
       "properties": {
         "type": { "const": "chambers.changed" },
-        "timestamp": { "$ref": "#/$defs/Time", "description": "When the newest of the changes was saved." },
+        "timestamp": { "$ref": "#/$defs/Time", "description": "When realm saved the newest of the changes, or saw its schedule start or end." },
         "data": {
           "type": "object",
           "properties": {

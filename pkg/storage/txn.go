@@ -90,14 +90,19 @@ type KeyValidator interface {
 
 // validateKeys checks the key of every op, when s is a KeyValidator.
 func validateKeys(s Storage, ops []Op) error {
-	v, ok := s.(KeyValidator)
-	if !ok {
-		return nil
-	}
 	for _, op := range ops {
-		if err := v.ValidateKey(op.Key); err != nil {
+		if err := validateKey(s, op.Key); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// validateKey checks key when s is a KeyValidator; any other storage can hold
+// every key.
+func validateKey(s Storage, key string) error {
+	if v, ok := s.(KeyValidator); ok {
+		return v.ValidateKey(key)
 	}
 	return nil
 }

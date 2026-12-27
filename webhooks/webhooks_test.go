@@ -3,6 +3,7 @@ package webhooks
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -141,26 +142,71 @@ func TestNotesMustBeRead(t *testing.T) {
 	}
 }
 
-// TestWakeIsBounded checks that a server that is not the sender remembers
-// only so many changed notes, and that the sender then lists them all.
-func TestWakeIsBounded(t *testing.T) {
-	h := &hook{name: "site", signal: make(chan struct{}, 1), dirty: map[string]struct{}{}}
-	h.wake("/a/")
-	h.wake("/a/")
-	if paths, all := h.take(); all || !slices.Equal(paths, []string{"/a/"}) {
+// TestChangesAreBounded checks that a server that is not the sender remembers
+// only so many changes, and that the sender then reads everything.
+func TestChangesAreBounded(t *testing.T) {
+	c := newChanges(100)
+	c.wake("/a/")
+	c.wake("/a/")
+	if paths, all := c.take(); all || !slices.Equal(paths, []string{"/a/"}) {
 		t.Errorf("took %v, all %v", paths, all)
 	}
-	for i := range 10 * maxDirty {
-		h.wake("/" + strings.Repeat("a", i+1) + "/")
+	for i := range 10 * c.max {
+		c.wake("/" + strings.Repeat("a", i+1) + "/")
 	}
-	if len(h.dirty) > maxDirty {
-		t.Errorf("%d paths are remembered", len(h.dirty))
+	if len(c.dirty) > c.max {
+		t.Errorf("%d paths are remembered", len(c.dirty))
 	}
-	if _, all := h.take(); !all {
-		t.Error("the sender would not list every note")
+	if _, all := c.take(); !all {
+		t.Error("the sender would not read everything")
 	}
-	if paths, all := h.take(); all || len(paths) != 0 {
+	if paths, all := c.take(); all || len(paths) != 0 {
 		t.Errorf("took %v, all %v after taking everything", paths, all)
+	}
+}
+
+// TestChangesDrain checks that what a drain fails to read is read by the
+// next one, and nothing else is.
+func TestChangesDrain(t *testing.T) {
+	failure := errors.New("no storage")
+	for _, tt := range []struct {
+		name string
+		wake func(c *changes)
+		want []string
+	}{
+		{"nothing changed", func(*changes) {}, nil},
+		{"paths", func(c *changes) { c.wake("/a/", "/b/", "/c/") }, []string{"/a/", "/b/", "/c/"}},
+		{"everything", func(c *changes) { c.wake("/a/"); c.wakeAll() }, []string{"all"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newChanges(100)
+			tt.wake(c)
+			var read []string
+			drains := 0
+			for failing := true; failing; drains++ {
+				// each drain reads one thing, then fails
+				reads := 0
+				one := func(what string) error {
+					if reads++; reads > 1 {
+						return failure
+					}
+					read = append(read, what)
+					return nil
+				}
+				failing = c.drain(one, func() error { return one("all") }) != nil
+			}
+			slices.Sort(read)
+			if !slices.Equal(read, tt.want) || drains != max(1, len(tt.want)) {
+				t.Errorf("read %v in %d drains, want %v, one each", read, drains, tt.want)
+			}
+		})
+	}
+
+	c := newChanges(100)
+	c.wakeAll()
+	_ = c.drain(nil, func() error { return failure }) // the failure is the point
+	if _, all := c.take(); !all {
+		t.Error("everything was not read, and would not be again")
 	}
 }
 

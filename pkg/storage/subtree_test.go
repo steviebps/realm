@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/steviebps/realm/utils"
@@ -19,6 +20,7 @@ import (
 // reads of each key.
 type listingStorage struct {
 	mapStorage
+	mu    sync.Mutex
 	reads map[string]int
 }
 
@@ -27,7 +29,9 @@ func newListingStorage(entries map[string]string) *listingStorage {
 }
 
 func (l *listingStorage) Get(ctx context.Context, key string) (*StorageEntry, error) {
+	l.mu.Lock()
 	l.reads[key]++
+	l.mu.Unlock()
 	return l.mapStorage.Get(ctx, key)
 }
 

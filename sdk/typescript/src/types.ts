@@ -143,7 +143,7 @@ export type EvaluatedFlags = Record<string, EvaluatedFlag>;
 export interface WebhookMessage {
   /** Answer 2xx to a type you do not know: a newer server may send others. */
   type: 'chambers.changed';
-  /** When the newest of the changes was saved (RFC 3339). */
+  /** When realm saved the newest of the changes, or saw its schedule start or end (RFC 3339). */
   timestamp: string;
   data: {
     /** Sorted, none below another: values at or below each may have changed. */

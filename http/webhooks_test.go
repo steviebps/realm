@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -100,8 +101,8 @@ func TestWritesLeaveNotes(t *testing.T) {
 	}
 }
 
-// TestWebhookCalled checks that a change made through the API reaches a
-// website, on storage of one server and, made at either server, on storage
+// TestWebhookCalled checks that a change made through the API, and the start
+// of a rule in it, reach a website, on storage of one server and, made at either server, on storage
 // they share.
 func TestWebhookCalled(t *testing.T) {
 	// start starts a website, and n servers with a webhook that calls it
@@ -141,16 +142,26 @@ func TestWebhookCalled(t *testing.T) {
 		}
 		return urls, received
 	}
+	// check writes a chamber with a rule that starts in a second, and waits
+	// for the call for that
 	check := func(t *testing.T, url, chamber string, calls <-chan webhooks.Message) {
 		t.Helper()
-		putChamber(t, url, chamber, `{"rules":{}}`)
-		select {
-		case m := <-calls:
-			if m.Type != webhooks.ChambersChanged || !slices.Equal(m.Data.Paths, []string{"/" + chamber + "/"}) {
-				t.Errorf("the website was sent %+v, want a change of %s", m, chamber)
+		starts := time.Now().Add(time.Second).UTC().Truncate(time.Millisecond)
+		putChamber(t, url, chamber, fmt.Sprintf(`{"rules":{"banner":{"type":"boolean","value":false,"targeting":[
+			{"clauses":[{"attribute":"location","op":"in","values":["a"]}],"value":true,"schedule":{"start":%q}}]}}}`, starts.Format(time.RFC3339Nano)))
+		timeout := time.After(time.Minute)
+		for {
+			select {
+			case m := <-calls:
+				if m.Type != webhooks.ChambersChanged || !slices.Equal(m.Data.Paths, []string{"/" + chamber + "/"}) {
+					t.Errorf("the website was sent %+v, want a change of %s", m, chamber)
+				}
+				if !m.Timestamp.Before(starts) {
+					return // an earlier one is for the write alone
+				}
+			case <-timeout:
+				t.Fatalf("the website was not called for %s", chamber)
 			}
-		case <-time.After(time.Minute):
-			t.Fatalf("the website was not called for %s", chamber)
 		}
 	}
 
