@@ -517,6 +517,32 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   attributes instead. The UI's lint refuses non-null assertions, as the SDK's
   does: its tests use `defined(value)` (`src/test/defined.ts`).
 
+## What holds each rule
+
+A rule in this file with a row here fails a check when a change breaks it;
+the check's message names the fix. A rule without a row is held by review
+alone. When the same correction is made twice, give the rule a check and a
+row, and show the check fail on the mistake it is for.
+
+| Rule | Check | Runs in |
+|---|---|---|
+| A Go test does not wait on the real clock | `scripts/sleepcheck` | `make lint` |
+| A TypeScript SDK test does not sleep on a timer | ESLint, `sdk/typescript/eslint.config.js` | `make sdk-test` |
+| No bare `log`, `fmt.Print*`, or `print` | golangci-lint: depguard `logging`, forbidigo | `make lint` |
+| Tests use the standard library's `testing` only | golangci-lint: depguard `test-libraries` | `make lint` |
+| Every exported Go name and package has a doc comment that starts with the name (what it says is review's) | golangci-lint: revive `exported`, `package-comments` | `make lint` |
+| An exception to a check names the check and gives its reason, and one that excuses nothing is reported | nolintlint; sleepcheck; ESLint's `--report-unused-disable-directives` | `make lint`, `make sdk-test`, `make ui-test` |
+| In `http/`, only `errors.go`, `respond.go`, and `lifecycle.go` write a response's status | golangci-lint: forbidigo | `make lint` |
+| In `http/`, only `write.go` and `meta.go` call `storage.Update` | golangci-lint: forbidigo | `make lint` |
+| The UI sends API requests only through `request` | ESLint, `http/realm-ui/eslint.config.js` | `make ui-test` |
+| No non-null assertions in TypeScript | ESLint, both configs | `make sdk-test`, `make ui-test` |
+| Go types, `types.ts`, and the wire schema agree | `pkg/wireschema_test.go`, `sdk/typescript/test/schema.test.ts`, the UI's `models/response.test.ts` | `make test`, `make sdk-test`, `make ui-test` |
+| Every route, method, and public operation is in `openapi.json`, and responses match it | `http/contract_test.go`, `test/openapi.e2e.test.ts` | `make test`, `make e2e` |
+| The SDKs evaluate, resolve, and refresh alike | the cases of `sdk/conformance/`, run by both | `make test`, `make sdk-test` |
+| Flag reads do not allocate | `testing.AllocsPerRun` tests in `pkg` and `internal/evaluations`; the `alloc-guard` agent for benchmarks | `make test` |
+| Go code is gofmt'd, and `go.mod` is tidy | golangci-lint's formatter; `go mod tidy -diff` | `make lint`; CI's `lint` job |
+| Everyone lints with one golangci-lint | `.golangci-lint-version`, read by the `Makefile` and CI | `make lint` |
+
 ## How a change is made
 
 **The contract** is what realm promises: the documents in
