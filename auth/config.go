@@ -222,6 +222,7 @@ type ProviderConfig struct {
 	GroupsClaim string `json:"groupsClaim,omitempty"`
 }
 
+// The types of sign-in provider: the values of [ProviderConfig.Type].
 const (
 	ProviderOIDC   = "oidc"
 	ProviderGitHub = "github"

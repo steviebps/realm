@@ -12,7 +12,17 @@ linters:
     - depguard
     - forbidigo
     - nolintlint
+    - revive
   settings:
+    # Only the two rules on doc comments: every exported name and every
+    # package has one, and it starts with the name (CLAUDE.md, "Comment only
+    # what the code cannot say", which says what it should hold).
+    revive:
+      rules:
+        - name: exported
+          arguments:
+            - disableStutteringCheck
+        - name: package-comments
     # A //nolint names its linter and says why, and one that silences
     # nothing is reported.
     nolintlint:
@@ -59,10 +69,19 @@ linters:
   exclusions:
     generated: lax
     presets:
-      - comments
       - std-error-handling
     paths:
       - http/realm-ui
+      # an npm package that ships Go files
+      - node_modules
+    rules:
+      # A test's name says what it checks. Only this rule is excused: a
+      # package without a comment is reported at its first file, which may
+      # be a test.
+      - path: _test\.go
+        linters:
+          - revive
+        text: '^exported:'
 
 formatters:
   enable:

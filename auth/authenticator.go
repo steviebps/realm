@@ -25,10 +25,14 @@ const (
 	// loginTTL bounds how long a user may take at the provider.
 	loginTTL = 10 * time.Minute
 
-	// Routes served by the authenticator.
-	LoginPath    = "/v1/auth/login/"
+	// LoginPath is the route that starts a sign-in with the provider whose
+	// name follows it.
+	LoginPath = "/v1/auth/login/"
+	// CallbackPath is the route a provider sends the browser back to, which
+	// finishes the sign-in; the provider's name follows it.
 	CallbackPath = "/v1/auth/callback/"
-	LogoutPath   = "/v1/auth/logout"
+	// LogoutPath is the route that ends the session.
+	LogoutPath = "/v1/auth/logout"
 )
 
 // ErrCrossOrigin rejects cookie-authenticated writes from other sites.

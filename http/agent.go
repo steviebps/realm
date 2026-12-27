@@ -8,8 +8,12 @@ import (
 	"github.com/steviebps/realm/utils"
 )
 
+// Operation is what a request does to a chamber. History records the
+// operation of each change (see [Revision]).
 type Operation string
 
+// The operations. A POST is a [PutOperation]; a LIST, or a GET that asks for
+// a listing, is a [ListOperation].
 const (
 	PutOperation    Operation = "put"
 	PatchOperation  Operation = "patch"
@@ -18,6 +22,10 @@ const (
 	ListOperation   Operation = "list"
 )
 
+// AgentRequest is a request for a chamber (/v1/chambers/…) as the handler
+// reads it: Operation is what its method and query ask for, and Path the
+// canonical path of its chamber. ID is a new random UUID, not the request's
+// ID ([RequestIDHeader]).
 type AgentRequest struct {
 	*http.Request
 	ID        string

@@ -1,3 +1,6 @@
+// Package cmd holds the commands of the realm CLI: the server, the client
+// commands that read and change a server's chambers and API keys, and the
+// generation of secrets. [Execute] runs them.
 package cmd
 
 import (
@@ -88,8 +91,9 @@ func tracesMode(flags *pflag.FlagSet) (string, error) {
 	}
 }
 
-// Execute adds all child commands to the root command and sets flags appropriately.
-// This is called by main.main(). It only needs to happen once to the rootCmd.
+// Execute runs the command the process's arguments name, with a logger in
+// its context, then flushes telemetry. It exits the process with status 1
+// when the command fails.
 func Execute() {
 	zerolog.TimeFieldFormat = time.RFC3339Nano
 	logger := logging.NewTracedLogger()

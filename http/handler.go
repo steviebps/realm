@@ -1,3 +1,5 @@
+// Package http serves realm over HTTP: [NewHandler] returns the server's
+// handler, with the API below /v1/, the health probes, and the UI at /ui/.
 package http
 
 import (
@@ -32,6 +34,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// DefaultHandlerTimeout is the request timeout of a handler whose config
+// sets none (see [HandlerConfig]).
 const DefaultHandlerTimeout = 10 * time.Second
 
 var uiExists = true
@@ -43,6 +47,9 @@ var errorCounter, _ = meter.Int64Counter(
 	metric.WithDescription("Number of Error Responses."),
 	metric.WithUnit("{call}"))
 
+// HandlerConfig is what [NewHandler] builds the server's handler from. Only
+// Chambers is required. RequestTimeout bounds each request that is not a
+// watch stream; zero or less means [DefaultHandlerTimeout].
 type HandlerConfig struct {
 	// Chambers are the chambers the server serves (see storage.Open), and
 	// the storage that holds them, which also holds history, the catalog,
@@ -84,6 +91,9 @@ const DefaultMaxStreams = 10000
 // maxRequestBody bounds every request body (evaluation has a smaller limit).
 const maxRequestBody = 4 << 20
 
+// RealmHandler returns a handler that pins rlm's current chamber snapshot to
+// each request's context (see [realm.Realm.NewContext]) before h serves it,
+// so that every flag read with that context sees the same chamber.
 func RealmHandler(rlm *realm.Realm, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		req := r.WithContext(rlm.NewContext(r.Context()))
@@ -91,6 +101,14 @@ func RealmHandler(rlm *realm.Realm, h http.Handler) http.Handler {
 	})
 }
 
+// NewHandler returns the handler of a realm server: its routes, behind the
+// request lifecycle, tracing, and, when config.Auth is set, authentication.
+// It returns an error when config.Chambers is nil or [auth.New] fails for
+// config.Auth.
+//
+// The handler logs to the logger ctx carries. On storage that reports every
+// change (see [storage.ChangeFeed]), it watches the changes until ctx is
+// done.
 func NewHandler(ctx context.Context, config HandlerConfig) (http.Handler, error) {
 	if config.Chambers == nil {
 		return nil, fmt.Errorf("chambers cannot be nil")

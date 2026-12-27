@@ -1,3 +1,6 @@
+// Package utils holds helpers realm's packages share: reading and writing
+// JSON, canonical chamber paths, and the references a config gives its
+// secrets as ([ResolveRef]).
 package utils
 
 import (
@@ -24,6 +27,8 @@ func ParseURL(str string) (*url.URL, error) {
 	return u, nil
 }
 
+// WriteInterfaceWith writes v to w as JSON and a newline, indented by two
+// spaces when pretty.
 func WriteInterfaceWith(w io.Writer, v any, pretty bool) error {
 	enc := json.NewEncoder(w)
 	if pretty {
@@ -53,6 +58,8 @@ func ReadRequiredInterfaceWith(r io.Reader, v any) error {
 	return dec.Decode(v)
 }
 
+// OpenFile opens the file for reading. Its error names the file, says when
+// it does not exist, and wraps the cause. The caller closes the file.
 func OpenFile(fileName string) (io.ReadCloser, error) {
 	file, err := os.OpenFile(fileName, os.O_RDONLY, 0755)
 	if err != nil {

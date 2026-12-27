@@ -46,6 +46,8 @@ var checkpointEvery uint64 = 100
 // EntryKind says what an entry of the access log records.
 type EntryKind string
 
+// The kinds of entry. What each records is in the fields of [Entry] that
+// name it.
 const (
 	EntryKeyCreated   EntryKind = "keyCreated"
 	EntryKeyRevoked   EntryKind = "keyRevoked"

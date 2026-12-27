@@ -21,6 +21,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// BigCacheStorage keeps entries in memory, in a bigcache. They are lost when
+// the process stops, and expire where a life window is set (see
+// [NewBigCacheStorage]).
 type BigCacheStorage struct {
 	underlying *bigcache.BigCache
 	tracer     trace.Tracer
@@ -40,8 +43,10 @@ var (
 )
 
 const (
-	bigCacheEntryKey      string = "bc"
-	DefaultBigCacheShards int    = 1024
+	bigCacheEntryKey string = "bc"
+	// DefaultBigCacheShards is how many shards the cache has when shards is
+	// not set (see [NewBigCacheStorage]).
+	DefaultBigCacheShards int = 1024
 	// DefaultBigCacheLifeWindow is how long cacheable's bigcache cache keeps
 	// an entry when life_window is not set. Primary bigcache storage keeps
 	// entries until they are deleted.
@@ -187,6 +192,7 @@ func (f *BigCacheStorage) warn(ctx context.Context) {
 	})
 }
 
+// Get implements [Storage].
 func (f *BigCacheStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry, error) {
 	ctx, span := f.tracer.Start(ctx, "BigCacheStorage Get", trace.WithAttributes(attribute.String("realm.bigcache.logicalPath", logicalPath)))
 	defer span.End()
@@ -220,6 +226,7 @@ func (f *BigCacheStorage) Get(ctx context.Context, logicalPath string) (*Storage
 	return &StorageEntry{Key: logicalPath, Value: b}, nil
 }
 
+// Put implements [Storage].
 func (f *BigCacheStorage) Put(ctx context.Context, e StorageEntry) error {
 	ctx, span := f.tracer.Start(ctx, "BigCacheStorage Put", trace.WithAttributes(attribute.String("realm.bigcache.entry.key", e.Key)))
 	defer span.End()
@@ -244,6 +251,7 @@ func (f *BigCacheStorage) Put(ctx context.Context, e StorageEntry) error {
 	return f.underlying.Set(path.Join(dir, key), e.Value)
 }
 
+// Delete implements [Storage].
 func (f *BigCacheStorage) Delete(ctx context.Context, logicalPath string) error {
 	ctx, span := f.tracer.Start(ctx, "BigCacheStorage Delete", trace.WithAttributes(attribute.String("realm.bigcache.logicalPath", logicalPath)))
 	defer span.End()
@@ -276,6 +284,7 @@ func (f *BigCacheStorage) Delete(ctx context.Context, logicalPath string) error 
 	return nil
 }
 
+// List implements [Storage]. It reads every key the cache holds.
 func (f *BigCacheStorage) List(ctx context.Context, prefix string) ([]string, error) {
 	ctx, span := f.tracer.Start(ctx, "BigCacheStorage List", trace.WithAttributes(attribute.String("realm.bigcache.prefix", prefix)))
 	defer span.End()
@@ -328,6 +337,7 @@ func (f *BigCacheStorage) List(ctx context.Context, prefix string) ([]string, er
 	return names, nil
 }
 
+// Close implements [Storage]. A second call panics.
 func (f *BigCacheStorage) Close(ctx context.Context) error {
 	return f.underlying.Close()
 }

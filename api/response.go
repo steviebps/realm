@@ -1,15 +1,24 @@
+// Package api holds what realm's server and its clients share of the HTTP
+// API: the envelope of its responses, and the names of its headers.
 package api
 
 import "encoding/json"
 
+// HTTPErrorResponse is the envelope of a response to a request that failed,
+// for a client that reads only its errors.
 type HTTPErrorResponse struct {
 	Errors []string `json:"errors"`
 }
 
+// HTTPResponse is the envelope of a response to a request that succeeded,
+// for a client that reads only its data.
 type HTTPResponse struct {
 	Data json.RawMessage `json:"data"`
 }
 
+// HTTPErrorAndDataResponse is the envelope of an API response: Data holds
+// the result of a request that succeeded, and Errors says why one failed.
+// The server fills one of them, never both.
 type HTTPErrorAndDataResponse struct {
 	Data   json.RawMessage `json:"data,omitempty"`
 	Errors []string        `json:"errors,omitempty"`

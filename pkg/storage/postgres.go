@@ -291,6 +291,7 @@ func key(k string) string {
 	return utils.EnsureTrailingSlash(k)
 }
 
+// Get implements [Storage].
 func (p *PostgresStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry, error) {
 	ctx, span := p.tracer.Start(ctx, "PostgresStorage Get", trace.WithAttributes(attribute.String("realm.postgres.logicalPath", logicalPath)))
 	defer span.End()
@@ -314,6 +315,7 @@ func (p *PostgresStorage) Get(ctx context.Context, logicalPath string) (*Storage
 	return e, nil
 }
 
+// Put implements [Storage].
 func (p *PostgresStorage) Put(ctx context.Context, e StorageEntry) error {
 	ctx, span := p.tracer.Start(ctx, "PostgresStorage Put", trace.WithAttributes(attribute.String("realm.postgres.entry.key", e.Key)))
 	defer span.End()
@@ -336,6 +338,7 @@ func (p *PostgresStorage) Put(ctx context.Context, e StorageEntry) error {
 	return err
 }
 
+// Delete implements [Storage].
 func (p *PostgresStorage) Delete(ctx context.Context, logicalPath string) error {
 	ctx, span := p.tracer.Start(ctx, "PostgresStorage Delete", trace.WithAttributes(attribute.String("realm.postgres.logicalPath", logicalPath)))
 	defer span.End()

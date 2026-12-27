@@ -22,6 +22,8 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 )
 
+// The client credentials an [Issuer] accepts: it refuses a provider
+// configured with any other.
 const (
 	ClientID     = "realm-test"
 	ClientSecret = "realm-test-secret"

@@ -1,3 +1,11 @@
+// Package realm is realm's Go SDK, and the model of flags it shares with the
+// server. A [Realm] keeps a snapshot of a chamber's flags current, by
+// streaming or polling a realm server, and evaluates them in the process:
+// its getters ([Realm.Bool], [Realm.String], [Realm.Float64],
+// [Realm.CustomValue]) return the value a request's [EvaluationContext]
+// receives. The model is a [Chamber] of flags, each a [Flag]: a default
+// value (a [Rule]) with ordered targeting ([TargetingRule]). [ParseChamber]
+// decodes a chamber strictly, as the server does for writes.
 package realm
 
 import (
@@ -19,6 +27,11 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// Realm is the SDK's client. It holds a snapshot of the chamber at a path
+// (or, with [WithPathTemplate], of the chambers at and below one), keeps it
+// current in the background from [Realm.Start] until [Realm.Stop], and
+// serves flag values from it without calling the server. Make one with
+// [NewRealm]. It is safe for concurrent use.
 type Realm struct {
 	attributes map[string]string
 	// semver caches the canonical form of the "version" attribute for the
@@ -53,6 +66,8 @@ type Realm struct {
 	loadFailures, streamFailures, streamDown, badEvents, badViews retry.FailureLog
 }
 
+// RealmConfig holds the settings of a [Realm]. Only a [RealmOption] sets
+// them.
 type RealmConfig struct {
 	client             *client.HttpClient
 	path               string
@@ -99,6 +114,8 @@ var (
 	EvaluationContextKey = &contextKey{"realm-evaluation"}
 )
 
+// RealmOption is a setting of [NewRealm], made by one of the With
+// functions.
 type RealmOption interface {
 	apply(RealmConfig) RealmConfig
 }
@@ -109,6 +126,8 @@ func (fn realmOptionFunc) apply(cfg RealmConfig) RealmConfig {
 	return fn(cfg)
 }
 
+// WithHttpClient sets the client realm reads and watches chambers with.
+// [NewRealm] requires one.
 func WithHttpClient(c *client.HttpClient) RealmOption {
 	return realmOptionFunc(func(rc RealmConfig) RealmConfig {
 		rc.client = c
@@ -116,6 +135,9 @@ func WithHttpClient(c *client.HttpClient) RealmOption {
 	})
 }
 
+// WithPath sets the path of the chamber realm serves flags from, such as
+// "/prod/tenants/". [NewRealm] requires either it or [WithPathTemplate], and
+// refuses both.
 func WithPath(path string) RealmOption {
 	return realmOptionFunc(func(rc RealmConfig) RealmConfig {
 		rc.path = path
