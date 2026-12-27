@@ -11,9 +11,9 @@
 # when it cannot start one: a run that skipped a backend would pass having
 # tested nothing of it.
 #
-# PostgreSQL is the one installed here (initdb and pg_ctl), whatever its
-# version; CI's postgres job names the version releases are tested against.
-# etcd is the release CI's etcd job runs, downloaded once into .bin/.
+# PostgreSQL is the one installed here (initdb and pg_ctl); this says so
+# when CI's postgres job runs another major version. etcd is the release
+# CI's etcd job runs, downloaded once into .bin/.
 set -euo pipefail
 
 [ $# -gt 0 ] || {
@@ -22,10 +22,12 @@ set -euo pipefail
 }
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+ci="$root/.github/workflows/ci.yml"
 pg_port=${REALM_BACKENDS_POSTGRES_PORT:-15432}
 etcd_port=${REALM_BACKENDS_ETCD_PORT:-12379}
-etcd_peer_port=${REALM_BACKENDS_ETCD_PEER_PORT:-12380}
-work=
+work=$(mktemp -d)
+# PostgreSQL runs as another user when this runs as root
+chmod 755 "$work"
 pg_data=
 etcd_pid=
 cmd_pid=
@@ -50,17 +52,11 @@ cleanup() {
   [ -n "$etcd_pid" ] && kill "$etcd_pid" 2>/dev/null && wait "$etcd_pid" 2>/dev/null || true
   [ -n "$pg_data" ] && as_postgres "$pg_bin/pg_ctl" -D "$pg_data" -m immediate -w stop >/dev/null 2>&1 || true
   # the command's status is the script's, whatever is left to remove
-  [ -n "$work" ] && rm -rf "$work" || true
+  rm -rf "$work" || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-
-workdir() {
-  [ -n "$work" ] && return
-  work=$(mktemp -d)
-  chmod 755 "$work"
-}
 
 # Prints the directory of initdb and pg_ctl: Debian keeps them off PATH.
 find_pg_bin() {
@@ -68,10 +64,6 @@ find_pg_bin() {
   if command -v pg_ctl >/dev/null && command -v initdb >/dev/null; then
     dirname "$(command -v pg_ctl)"
     return
-  fi
-  if command -v pg_config >/dev/null; then
-    dir=$(pg_config --bindir)
-    [ -x "$dir/initdb" ] && echo "$dir" && return
   fi
   for dir in $(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -t/ -k5 -n -r); do
     [ -x "$dir/initdb" ] && echo "$dir" && return
@@ -81,16 +73,15 @@ find_pg_bin() {
 
 start_postgres() {
   pg_bin=$(find_pg_bin) || fail "no PostgreSQL here (initdb and pg_ctl): install one, or set REALM_POSTGRES_TEST_URL to a database the tests may create schemas in"
-  if [ "$(id -u)" = 0 ]; then
-    id postgres >/dev/null 2>&1 || fail "running as root without a postgres user to run PostgreSQL as"
-  fi
-  workdir
   # one directory the server's user owns: it writes all three
   local home="$work/postgres"
   local data="$home/data" log="$home/log" password="$home/password"
   mkdir "$home"
   echo realm >"$password"
-  if [ "$(id -u)" = 0 ]; then chown -R postgres "$home"; fi
+  if [ "$(id -u)" = 0 ]; then
+    id postgres >/dev/null 2>&1 || fail "running as root without a postgres user to run PostgreSQL as"
+    chown -R postgres "$home"
+  fi
   # as CI's service: realm is a superuser, with a password over TCP, which
   # realm takes from PGPASSWORD because it refuses a url that holds one
   as_postgres "$pg_bin/initdb" -D "$data" -U realm --pwfile="$password" \
@@ -104,6 +95,12 @@ start_postgres() {
   "$pg_bin/createdb" -h 127.0.0.1 -p "$pg_port" -U realm realm_test || fail "createdb failed"
   export REALM_POSTGRES_TEST_URL="postgres://realm@127.0.0.1:$pg_port/realm_test?sslmode=disable"
   echo "backends: started $("$pg_bin/postgres" --version) on port $pg_port" >&2
+  local here theirs
+  here=$("$pg_bin/postgres" --version | sed 's/[^0-9]*\([0-9]*\).*/\1/')
+  theirs=$(sed -n 's|.*image: postgres:\([0-9]*\).*|\1|p' "$ci")
+  if [ -n "$theirs" ] && [ "$here" != "$theirs" ]; then
+    echo "backends: CI's postgres job runs PostgreSQL $theirs: a pass here is a pass on $here" >&2
+  fi
 }
 
 sha256() {
@@ -114,7 +111,7 @@ sha256() {
 # does not hold it.
 etcd_bin() {
   local version os arch ext archive url bin sum
-  version=$(sed -n 's|.*image: gcr.io/etcd-development/etcd:\(v[0-9.]*\).*|\1|p' "$root/.github/workflows/ci.yml")
+  version=$(sed -n 's|.*image: gcr.io/etcd-development/etcd:\(v[^ ]*\)$|\1|p' "$ci")
   [ -n "$version" ] || fail "found no etcd version in .github/workflows/ci.yml"
   bin="$root/.bin/etcd-$version"
   if [ -x "$bin" ]; then
@@ -129,34 +126,32 @@ etcd_bin() {
   esac
   archive="etcd-$version-$os-$arch.$ext"
   url="https://github.com/etcd-io/etcd/releases/download/$version"
-  workdir
   echo "backends: downloading $archive" >&2
   curl -sSfL -o "$work/$archive" "$url/$archive" || fail "could not download $url/$archive"
   sum=$(curl -sSfL "$url/SHA256SUMS" | awk -v f="$archive" '$2 == f {print $1}')
   [ -n "$sum" ] && [ "$sum" = "$(sha256 "$work/$archive")" ] || fail "$archive does not match the release's SHA256SUMS"
-  mkdir "$work/etcd-release"
+  local member="etcd-$version-$os-$arch/etcd"
   if [ "$ext" = zip ]; then
-    unzip -q "$work/$archive" -d "$work/etcd-release"
+    unzip -q "$work/$archive" "$member" -d "$work"
   else
-    tar -xzf "$work/$archive" -C "$work/etcd-release"
+    tar -xzf "$work/$archive" -C "$work" "$member"
   fi
   mkdir -p "$root/.bin"
-  mv "$work/etcd-release/etcd-$version-$os-$arch/etcd" "$bin"
+  mv "$work/$member" "$bin"
   echo "$bin"
 }
 
 start_etcd() {
   local bin endpoint="http://127.0.0.1:$etcd_port"
   bin=$(etcd_bin)
-  workdir
   "$bin" --data-dir "$work/etcd" --listen-client-urls "$endpoint" --advertise-client-urls "$endpoint" \
-    --listen-peer-urls "http://127.0.0.1:$etcd_peer_port" >"$work/etcd.log" 2>&1 &
+    --listen-peer-urls "http://127.0.0.1:$((etcd_port + 1))" >"$work/etcd.log" 2>&1 &
   etcd_pid=$!
   for _ in $(seq 1 100); do
     sleep 0.1
     # before asking for its health: another etcd on the port would answer
     kill -0 "$etcd_pid" 2>/dev/null ||
-      fail "etcd exited at startup (set REALM_BACKENDS_ETCD_PORT and REALM_BACKENDS_ETCD_PEER_PORT to move it): $(grep -m1 '"level":"fatal"' "$work/etcd.log" || tail -5 "$work/etcd.log")"
+      fail "etcd exited at startup (it takes ports $etcd_port and $((etcd_port + 1)); set REALM_BACKENDS_ETCD_PORT to move it): $(grep -m1 '"level":"fatal"' "$work/etcd.log" || tail -5 "$work/etcd.log")"
     if curl -sf "$endpoint/health" >/dev/null; then
       export REALM_ETCD_TEST_ENDPOINTS=$endpoint
       echo "backends: started $("$bin" --version | head -1) on port $etcd_port" >&2

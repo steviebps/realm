@@ -20,4 +20,4 @@ Then what you did not run or exercise, and why.
 
 ## Changed from the plan
 
-<!-- For a medium or large change: each amendment to its plan or design doc, with the evidence. Otherwise delete this heading. -->
+<!-- For a medium or large change (CLAUDE.md, "How a change is made"): each amendment to its plan or design doc, with the evidence. Otherwise delete this heading. -->

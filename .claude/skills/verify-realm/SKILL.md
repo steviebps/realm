@@ -26,18 +26,17 @@ the change fixes a bug, the first line is the bug's own steps.
 
 Run it in the background and wait for its `ready:` line, about a minute:
 it builds the UI and the binary from the working tree, so the server shows
-the change. It prints its `pid:`, the `binary:`, a `config:` for the CLI,
-the `log:`, and with `--auth` an admin key made for this run. It says so
-at once when its port (18100) is taken; `--port` moves it.
+the change. Its header says what each line it prints is for, and what
+`--auth` gives; it says so at once when its port is taken (`--port` moves
+it).
 
 Give each run a new `<dir>` of your own (in a cloud session, under the
-scratchpad): the binary and `server.log` go there, and so should everything
-you save. The UI is built in the working tree (`http/realm-ui/dist`), so
-run one at a time in a checkout.
+scratchpad), and save everything there. Run one at a time in a checkout:
+the UI is built in the working tree.
 
-Storage is in memory, with inheritance on, and gone when the server stops.
-A backend's own behavior, and several servers sharing one, are what
-`make test-backends` checks; this script does not start them.
+Storage is in memory and gone when the server stops. A backend's own
+behavior, and several servers sharing one, are what `make test-backends`
+checks; this script does not start them.
 
 ## 3. Drive it
 
@@ -121,7 +120,6 @@ other server: it stops its own server with it. `<dir>` is kept.
 
 ## 6. Report
 
-In the PR's Verification section, for each line of step 1: what you did,
-and the line of output that shows it. Then say what you did not exercise,
-and why. Send the user the screenshots; a pull request made through the API
-cannot hold them.
+Put step 4's evidence in the PR's Verification section, a line of step 1
+at a time, then what you did not exercise, and why. Send the user the
+screenshots; a pull request made through the API cannot hold them.

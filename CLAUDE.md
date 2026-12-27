@@ -227,8 +227,7 @@ the places the change must reach.
   environment variables are set (`pkg/storage/CLAUDE.md`), as CI's jobs set
   them: the backends' own, the replica tests in `http/`, and the webhooks'
   backend tests. Without the variables they skip, so a pass says nothing
-  about them. `make test-backends` runs them against a Postgres and an etcd
-  it starts; the S3 and GCS tests run only in CI.
+  about them.
 - Test data is inlined as literals; there is no `testdata/` fixture convention.
 - More, where it applies: benchmarks and allocation-free evaluation in
   `pkg/CLAUDE.md`, the TypeScript SDK's tests in `sdk/typescript/CLAUDE.md`,
@@ -313,7 +312,4 @@ reason.
 
    After a hot-path change, run the `alloc-guard` agent last, on its own.
 7. **Describe the PR** under the headings of
-   `.github/pull_request_template.md`: what changed and how it was verified,
-   with what was not run and why; each existing test or contract case it
-   changed, and why; and, for a medium or large change, *Changed from the
-   plan*: each amendment with its evidence.
+   `.github/pull_request_template.md`, which says what each holds.

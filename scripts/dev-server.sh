@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # Runs a throwaway realm server with the UI, to try a change by hand:
 #
-#   ./scripts/dev-server.sh [--auth] [--port N] [dir]
+#   ./scripts/dev-server.sh [--auth] [--port N] dir
 #
 # It builds the UI in the working tree (http/realm-ui/dist, which the binary
-# embeds; so one run at a time in a checkout) and the binary into dir (a new
-# temporary directory by default), starts the server on in-memory storage
-# with inheritance on, and prints these lines, the last once /readyz
-# answers:
+# embeds; so one run at a time in a checkout) and the binary into dir,
+# starts the server on port 18100 and in-memory storage with inheritance
+# on, and prints these lines, the last once /readyz answers:
 #
 #   pid: <this script's>         stop the server by stopping this
 #   binary: <dir>/realm          the same build, for `realm client`
@@ -27,6 +26,11 @@
 # can sign in to the UI.
 set -euo pipefail
 
+usage() {
+  echo "usage: $0 [--auth] [--port N] dir" >&2
+  exit 2
+}
+
 auth=
 port=18100
 dir=
@@ -37,21 +41,15 @@ while [ $# -gt 0 ]; do
     port=${2:?--port needs a number}
     shift
     ;;
-  -*)
-    echo "usage: $0 [--auth] [--port N] [dir]" >&2
-    exit 2
-    ;;
+  -*) usage ;;
   *) dir=$1 ;;
   esac
   shift
 done
+[ -n "$dir" ] || usage
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-if [ -n "$dir" ]; then
-  mkdir -p "$dir"
-else
-  dir=$(mktemp -d)
-fi
+mkdir -p "$dir"
 dir=$(cd "$dir" && pwd)
 bin="$dir/realm"
 log="$dir/server.log"
@@ -78,7 +76,9 @@ echo "pid: $$"
 
 (
   cd "$root/http/realm-ui"
-  [ -d node_modules ] || npm ci
+  # only when the lockfile changed since the last install: `npm ci` replaces
+  # node_modules, which fails a lint or a test reading them meanwhile
+  [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci
   npm run build
 ) >"$dir/ui-build.log" 2>&1 || fail "the UI did not build: see $dir/ui-build.log"
 (cd "$root" && go build -tags=ui -o "$bin" .) || fail "the server did not build"
@@ -105,17 +105,16 @@ else
 fi
 pid=$!
 
-ready=
-for _ in $(seq 1 100); do
-  sleep 0.1
-  # before asking whether it is ready: another server on the port would answer
-  kill -0 "$pid" 2>/dev/null || fail "the server exited at startup (is port $port taken? --port moves it): $(tail -3 "$log")"
-  if [ "$(curl -s -o /dev/null -w '%{http_code}' "$addr/readyz")" = 200 ]; then
-    ready=1
-    break
-  fi
-done
-[ -n "$ready" ] || fail "the server never became ready: $(tail -3 "$log")"
+wait_ready() {
+  for _ in $(seq 1 100); do
+    sleep 0.1
+    # before asking whether it is ready: another server on the port would answer
+    kill -0 "$pid" 2>/dev/null || fail "the server exited at startup (is port $port taken? --port moves it): $(tail -3 "$log")"
+    [ "$(curl -s -o /dev/null -w '%{http_code}' "$addr/readyz")" = 200 ] && return
+  done
+  fail "the server never became ready: $(tail -3 "$log")"
+}
+wait_ready
 echo "ready: $addr"
 
 # not exec: the traps stop the server
