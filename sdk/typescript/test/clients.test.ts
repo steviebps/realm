@@ -1,9 +1,11 @@
 import type { ServerResponse } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserClient, contextKeyOf, RealmError, ServerClient, type EvaluationContext } from '../src/index.js';
-import { fakeRealm, type FakeRequest } from './fake-realm.js';
+import { errorSpy, fakeRealm, fetchFrom } from './fake-realm.js';
 
 const betaOn = { rules: { beta: { type: 'boolean', value: true } } };
+
+const betaOff = { rules: { beta: { type: 'boolean', value: false } } };
 
 const isWatch = (req: { url: string }) => req.url.endsWith('?watch=true');
 
@@ -20,6 +22,30 @@ function answer(res: ServerResponse, status: number, body: string, headers: Reco
 function shortestWaits() {
   const random = vi.spyOn(Math, 'random').mockReturnValue(0);
   cleanup.push(() => random.mockRestore());
+}
+
+// fakeClock makes time the test's, which advances it. Real connections do not
+// follow it, so such a test serves its client from a memoryRealm.
+function fakeClock() {
+  vi.useFakeTimers();
+  cleanup.push(() => vi.useRealTimers());
+}
+
+// memoryRealm answers a client's fetch without a network: a read with
+// chamber, and a watch with what watch returns.
+function memoryRealm() {
+  const requests: ('read' | 'watch')[] = [];
+  const realm = {
+    chamber: betaOff,
+    watch: (): Response => new Response(null, { status: 404 }),
+    count: (kind: 'read' | 'watch') => requests.filter((r) => r === kind).length,
+    fetch: fetchFrom((url): Response => {
+      const watch = isWatch({ url: url.href });
+      requests.push(watch ? 'watch' : 'read');
+      return watch ? realm.watch() : Response.json({ data: realm.chamber });
+    }),
+  };
+  return realm;
 }
 
 // onlineEvents stands in for window's online event, returning the target to
@@ -162,7 +188,7 @@ describe('ServerClient', () => {
       targeting: [{ clauses: [{ attribute: 'key', op: 'matches', values: ['^u'] }], value: true }],
     };
     realm.publish({ rules: { beta: { type: 'boolean', value: false }, future, regex } });
-    const onError = vi.fn();
+    const onError = errorSpy();
     const client = new ServerClient({ address: realm.address, path: '/prod/web', onError });
     cleanup.push(() => client.stop());
     await client.start();
@@ -264,7 +290,7 @@ describe('ServerClient', () => {
   it('times out requests and stream connects that hang', async () => {
     const realm = await setup();
     realm.setHang(true);
-    const onError = vi.fn();
+    const onError = errorSpy();
     const client = new ServerClient({ address: realm.address, requestTimeout: 100, onError });
     cleanup.push(() => client.stop());
     await expect(client.start()).rejects.toThrow('the realm server did not respond within 100 ms');
@@ -549,7 +575,7 @@ describe('a server answering without data', () => {
     async (body) => {
       const realm = await setup();
       realm.publish(betaOn);
-      const onError = vi.fn();
+      const onError = errorSpy();
       const client = new ServerClient({ address: realm.address, streaming: false, pollingInterval: 10, onError });
       cleanup.push(() => client.stop());
       await client.start();
@@ -574,7 +600,7 @@ describe('a server answering without data', () => {
   it.each([false, true])('keeps the last chamber when one arrives that cannot be read (streaming: %s)', async (streaming) => {
     const realm = await setup();
     realm.publish(betaOn);
-    const onError = vi.fn();
+    const onError = errorSpy();
     const client = new ServerClient({ address: realm.address, streaming, pollingInterval: 10, onError });
     cleanup.push(() => client.stop());
     await client.start();
@@ -613,7 +639,7 @@ describe('a server answering without data', () => {
 
   it('keeps the last evaluation after a response without one', async () => {
     const realm = await setup();
-    const onError = vi.fn();
+    const onError = errorSpy();
     const options = { address: realm.address, context: { key: 'vip' }, streaming: false, pollingInterval: 10, onError };
     const client = new BrowserClient(options);
     cleanup.push(() => client.stop());
@@ -655,32 +681,38 @@ describe('refreshing', () => {
   });
 
   it('polls while the stream keeps failing, until it delivers again', async () => {
+    fakeClock();
     shortestWaits();
-    const realm = await setup();
     // a server at its cap on open streams: requests work, streams get 503
-    const capped = (req: FakeRequest, res: ServerResponse) =>
-      isWatch(req) && answer(res, 503, '{"errors":["too many open streams; try again later"]}');
-    realm.intercept(capped);
-    const onError = vi.fn();
-    const client = new ServerClient({ address: realm.address, pollingInterval: 50, onError });
+    const realm = memoryRealm();
+    realm.watch = () => Response.json({ errors: ['too many open streams; try again later'] }, { status: 503 });
+    const onError = errorSpy();
+    const client = new ServerClient({ address: 'http://realm.test', fetch: realm.fetch, pollingInterval: 50, onError });
     cleanup.push(() => client.stop());
     await client.start();
 
-    realm.publish(betaOn);
-    await vi.waitFor(() => expect(client.bool('beta', {}, false)).toBe(true), { timeout: 5000 });
-    expect(realm.requests.filter(isWatch).length).toBeGreaterThanOrEqual(3);
+    // the third failure in a row, after waits of 0.5 and 1 s, starts the polls
+    realm.chamber = betaOn;
+    await vi.advanceTimersByTimeAsync(1_600);
+    expect(client.bool('beta', {}, false)).toBe(true);
+    expect(realm.count('watch')).toBeGreaterThanOrEqual(3);
     // the stream's failures, once: the polls succeed
-    expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual(['too many open streams; try again later']);
+    expect(onError.mock.calls.map(([e]) => e.message)).toEqual(['too many open streams; try again later']);
 
     // once the stream delivers again (just after the server opens it), polling stops
-    realm.intercept(undefined);
-    await vi.waitFor(() => expect(realm.streams.size).toBe(1), { timeout: 5000 });
-    await new Promise((r) => setTimeout(r, 100));
-    const polls = () => realm.requests.filter((r) => !isWatch(r)).length;
-    const before = polls();
-    await new Promise((r) => setTimeout(r, 300));
-    expect(polls()).toBe(before);
-  }, 15_000);
+    realm.watch = () =>
+      new Response(
+        new ReadableStream({
+          start: (c) => c.enqueue(new TextEncoder().encode(`event: chamber\ndata: ${JSON.stringify(betaOff)}\n\n`)),
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      );
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(client.bool('beta', {}, true)).toBe(false);
+    const polls = realm.count('read');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(realm.count('read')).toBe(polls);
+  });
 
   it.each([true, false])('reports a failed first load once, and notes the recovery (streaming: %s)', async (streaming) => {
     shortestWaits();
@@ -713,7 +745,7 @@ describe('refreshing', () => {
   it('reports an outage once, across the stream and its fallback polling', async () => {
     shortestWaits();
     const realm = await setup();
-    const onError = vi.fn();
+    const onError = errorSpy();
     const client = new ServerClient({ address: realm.address, pollingInterval: 20, onError });
     cleanup.push(() => client.stop());
     await client.start();
@@ -726,7 +758,7 @@ describe('refreshing', () => {
     const before = polls();
     await vi.waitFor(() => expect(polls()).toBeGreaterThanOrEqual(before + 3), { timeout: 10_000 });
     // the dropped stream is its own failure; the outage, which the stream and the polling both hit, is reported once
-    const messages = onError.mock.calls.map(([e]) => (e as Error).message);
+    const messages = onError.mock.calls.map(([e]) => e.message);
     expect(messages.filter((m) => m === 'down for maintenance')).toHaveLength(1);
     expect(messages.at(-1)).toBe('down for maintenance');
   }, 15_000);
@@ -736,7 +768,7 @@ describe('refreshing', () => {
     const realm = await setup();
     // a sign-in page in front of the server: requests get no JSON, and the stream no event stream
     realm.intercept((_req, res) => answer(res, 200, '<html>sign in</html>', { 'Content-Type': 'text/html' }));
-    const onError = vi.fn();
+    const onError = errorSpy();
     const client = new ServerClient({ address: realm.address, pollingInterval: 20, onError });
     cleanup.push(() => client.stop());
     await expect(client.start()).rejects.toThrow('the server did not return JSON');
@@ -748,7 +780,7 @@ describe('refreshing', () => {
     const before = polls();
     await vi.waitFor(() => expect(polls()).toBeGreaterThanOrEqual(before + 2), { timeout: 5000 });
     // neither loop's failure is reported again after the other's
-    expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+    expect(onError.mock.calls.map(([e]) => e.message)).toEqual([
       'the server did not return JSON',
       'the server did not return an event stream',
     ]);
@@ -805,7 +837,7 @@ describe('refreshing', () => {
 
   it('keeps the stream open, and the last values, when an event cannot be used', async () => {
     const realm = await setup();
-    const onError = vi.fn();
+    const onError = errorSpy();
     const client = new ServerClient({ address: realm.address, onError });
     cleanup.push(() => client.stop());
     await client.start();
@@ -814,7 +846,7 @@ describe('refreshing', () => {
     realm.write('event: chamber\ndata: <html>down for maintenance</html>\n\n');
     realm.write('event: chamber\ndata: {"rules":null}\n\n');
     await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
-    expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+    expect(onError.mock.calls.map(([e]) => e.message)).toEqual([
       'the server sent an event that is not JSON',
       'the server did not return a chamber',
     ]);
@@ -855,7 +887,7 @@ describe('refreshing', () => {
       res.write('{"data":');
       return true;
     });
-    const onError = vi.fn();
+    const onError = errorSpy();
     // the answer is read until the request timeout, as a server that does
     // not stream may be answering with the chamber
     const client = new ServerClient({ address: realm.address, requestTimeout: 200, onError });
@@ -868,7 +900,7 @@ describe('refreshing', () => {
 
   it('reports a failure that repeats once, until a refresh succeeds', async () => {
     const realm = await setup();
-    const onError = vi.fn();
+    const onError = errorSpy();
     const client = new ServerClient({ address: realm.address, streaming: false, pollingInterval: 10, onError });
     cleanup.push(() => client.stop());
     await client.start();
@@ -943,16 +975,17 @@ describe('refreshing', () => {
     ]);
   });
 
-  it('polls instead of flooding the server for an interval that is not positive', async () => {
-    const realm = await setup();
-    for (const pollingInterval of [0, -1, Number.NaN]) {
-      const client = new ServerClient({ address: realm.address, streaming: false, pollingInterval });
-      await client.start();
-      const seen = realm.requests.length;
-      await new Promise((r) => setTimeout(r, 100));
-      client.stop();
-      expect(realm.requests.length, String(pollingInterval)).toBe(seen);
-    }
+  it.each([0, -1, Number.NaN])('polls on the default interval for one that is not positive (%s)', async (pollingInterval) => {
+    fakeClock();
+    const realm = memoryRealm();
+    const client = new ServerClient({ address: 'http://realm.test', fetch: realm.fetch, streaming: false, pollingInterval });
+    cleanup.push(() => client.stop());
+    await client.start();
+    // 15 minutes, give or take a tenth
+    await vi.advanceTimersByTimeAsync(13 * 60_000);
+    expect(realm.count('read')).toBe(1);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(realm.count('read')).toBe(2);
   });
 });
 

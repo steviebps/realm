@@ -82,12 +82,18 @@ interface ProviderUse {
 
 const providerUses = new WeakMap<BrowserClient, ProviderUse>();
 
-// What the provider's effect last applied to the client: its context, and
-// how starting for it failed, if it did.
-interface Applied {
+// Why starting client for a context failed.
+interface Failure {
   client: BrowserClient;
   contextKey: string | undefined;
-  error: Error | undefined;
+  error: Error;
+}
+
+// once returns a function that calls read the first time it is called, and
+// returns that result every time.
+function once<T>(read: () => T): () => T {
+  let result: { value: T } | undefined;
+  return () => (result ??= { value: read() }).value;
 }
 
 /**
@@ -110,59 +116,46 @@ interface Applied {
  * the server's; after hydration, hooks read the client's current values.
  */
 export function RealmProvider({ client, context, children }: RealmProviderProps) {
-  const [applied, setApplied] = useState<Applied | undefined>(undefined);
+  const [failure, setFailure] = useState<Failure | undefined>(undefined);
   // Compare contexts as the server receives them (see contextKeyOf), so an
   // inline object, or one with its attributes in another order, does not
   // evaluate again.
   const contextKey = context === undefined ? undefined : contextKeyOf(context);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- depending on context itself would evaluate again for each inline object
   const keyed = useMemo(() => context, [contextKey]);
 
   useEffect(() => {
     let active = true;
     let use = providerUses.get(client);
     if (!use || use.count === 0) {
-      use = { count: 0, started: typeof client.isStarted === 'function' ? !client.isStarted() : true };
+      use = { count: 0, started: !client.isStarted() };
       providerUses.set(client, use);
     }
     use.count++;
     // identify re-evaluates a started client for a new context, and only
     // sets it on a stopped one, which start then evaluates for
     if (keyed !== undefined) void client.identify(keyed);
-    setApplied({ client, contextKey, error: undefined });
     client.start().catch((e: unknown) => {
-      if (!active) return;
-      const error = asError(e);
-      setApplied({ client, contextKey, error });
+      if (active) setFailure({ client, contextKey, error: asError(e) });
     });
     return () => {
       active = false;
+      setFailure(undefined);
       use.count--;
       if (use.count === 0 && use.started) client.stop();
     };
   }, [client, contextKey, keyed]);
 
   // By value, like contextKey.
-  // A client this module did not construct (another copy of the SDK, a
-  // test double) may lack it, and renders its fallbacks.
-  const rendered = useMemo(
-    () => (typeof client.renderedValues === 'function' ? client.renderedValues(keyed) : undefined),
-    [client, keyed],
-  );
+  const rendered = useMemo(() => client.renderedValues(keyed), [client, keyed]);
   // The client's values for this render's context: its own once they are
   // for it; until the effect has handed it the context, those it will start
   // from (see startingValues), read once per context, so hooks never render
-  // fallbacks the client is about to replace. A client that lacks
-  // startingValues has none.
-  const starting = useMemo(() => {
-    let read = false;
-    let values: ReturnType<BrowserClient['startingValues']>;
-    return () => {
-      if (!read && keyed !== undefined && typeof client.startingValues === 'function') values = client.startingValues(keyed);
-      read = true;
-      return values;
-    };
-  }, [client, keyed]);
+  // fallbacks the client is about to replace.
+  const starting = useMemo(
+    () => once(() => (keyed === undefined ? undefined : client.startingValues(keyed))),
+    [client, keyed],
+  );
   const flags = useCallback(
     () => (forContext(client, contextKey) ? client.allFlags() : starting()?.flags),
     [client, contextKey, starting],
@@ -173,13 +166,12 @@ export function RealmProvider({ client, context, children }: RealmProviderProps)
     () => (forContext(client, contextKey) ? client.source() : starting()?.source),
     () => rendered?.source,
   );
-  // Until the effect has handed the client this render's context, its
-  // readiness is for another one; a server render's values are for the
-  // context they were read for.
-  const current = applied !== undefined && applied.client === client && applied.contextKey === contextKey;
-  const ready = source === 'render' || (current && source === 'network');
+  // Until the effect has handed the client this render's context, source is
+  // that of its starting values, which never came from the network.
+  const ready = source === 'render' || source === 'network';
   // Render values are ready, but a start that failed still says why.
-  const error = current && source !== 'network' ? applied.error : undefined;
+  const failed = failure?.client === client && failure.contextKey === contextKey;
+  const error = failed && source !== 'network' ? failure.error : undefined;
   const value = useMemo(
     () => ({ client, flags, rendered, status: { ready, source, error } }),
     [client, flags, rendered, ready, source, error],

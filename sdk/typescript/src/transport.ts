@@ -166,8 +166,6 @@ const streamRetryAfterFallback = 5 * 60_000;
 
 // The state the refresh loops of one follow share.
 interface FollowState {
-  // Whether the first load has settled.
-  settled: boolean;
   // Whether data has reached the sink, and when it last did.
   loaded: boolean;
   refreshed: number;
@@ -333,13 +331,13 @@ export class Transport {
     interval: number,
     signal: AbortSignal,
   ): Following {
-    const state: FollowState = { settled: false, loaded: false, refreshed: 0, failure: undefined };
+    const state: FollowState = { loaded: false, refreshed: 0, failure: undefined };
     const started = this.#follow(route, init, feed, streaming, interval, signal, state);
     return {
       started,
       current: () => {
-        if (!state.settled) return started;
-        return state.loaded ? Promise.resolve() : Promise.reject(state.failure);
+        if (state.loaded) return Promise.resolve();
+        return state.failure ? Promise.reject(state.failure) : started;
       },
     };
   }
@@ -372,7 +370,6 @@ export class Transport {
       // so that the recovery is noted once a refresh works
       if (!signal.aborted) monitor.failed(failure, 'requests');
     }
-    state.settled = true;
     if (signal.aborted) return;
     const background = streaming
       ? this.#watch(route, init, feed, signal, monitor, failure, (polling) =>
@@ -747,11 +744,10 @@ interface OnlineTarget {
 function sleep(ms: number, signal: AbortSignal, wakeOnline: boolean): Promise<void> {
   return new Promise((resolve) => {
     const target = globalThis as OnlineTarget;
-    const online = wakeOnline && typeof target.addEventListener === 'function';
     const end = Date.now() + ms;
     let timer = setTimeout(done, Math.min(ms, maxTimeout));
     signal.addEventListener('abort', done, { once: true });
-    if (online) target.addEventListener!('online', wake);
+    if (wakeOnline) target.addEventListener?.('online', wake);
     function wake() {
       target.removeEventListener?.('online', wake);
       clearTimeout(timer);
@@ -760,7 +756,7 @@ function sleep(ms: number, signal: AbortSignal, wakeOnline: boolean): Promise<vo
     function done() {
       clearTimeout(timer);
       signal.removeEventListener('abort', done);
-      if (online) target.removeEventListener?.('online', wake);
+      target.removeEventListener?.('online', wake);
       resolve();
     }
   });

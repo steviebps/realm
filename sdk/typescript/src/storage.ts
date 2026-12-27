@@ -91,7 +91,7 @@ export function indexedDbAdapter(options: IndexedDbAdapterOptions = {}): Require
       const tx = database.transaction(storeName, mode);
       const req = request(tx.objectStore(storeName));
       tx.oncomplete = () => resolve(req.result);
-      tx.onerror = () => reject(tx.error ?? req.error);
+      tx.onerror = () => reject(tx.error ?? req.error!);
       tx.onabort = () => reject(tx.error ?? new DOMException('The transaction was aborted.', 'AbortError'));
     });
   };
@@ -151,7 +151,7 @@ function openStore(name: string, store: string, onClose: () => void, version?: n
       database.onclose = onClose;
       resolve(database);
     };
-    req.onerror = () => reject(req.error);
+    req.onerror = () => reject(req.error!);
     req.onblocked = () => {
       blocked = true;
       reject(new Error(`realm: another connection to IndexedDB database ${name} blocks adding store ${store}`));

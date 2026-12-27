@@ -254,6 +254,9 @@ jobs:
           cache: npm
           cache-dependency-path: sdk/typescript/package-lock.json
       - run: npm ci
+      - name: Lint
+        if: matrix.node == 24
+        run: npm run lint
       - run: npm run typecheck
       - run: npm test
       - run: npm run build

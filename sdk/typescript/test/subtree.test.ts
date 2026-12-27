@@ -4,6 +4,7 @@ import { RealmError, ServerClient, type EvaluationContext } from '../src/index.j
 import { Subtree } from '../src/subtree.js';
 import { NotSubtreeError } from '../src/transport.js';
 import { parseTemplate } from '../src/template.js';
+import { errorSpy, fetchFrom } from './fake-realm.js';
 
 // The cases the Go SDK runs too (see docs/design/subtree.md).
 const conformance = JSON.parse(readFileSync(new URL('../../conformance/subtree.json', import.meta.url), 'utf8')) as {
@@ -70,6 +71,8 @@ interface Stream {
   chamber(entry: Entry): void;
   /** Sends a snapshot: a chamber event for each entry, then synced. */
   snapshot(entries: Entry[]): void;
+  /** Settles once the client has handled everything sent. */
+  handled(): Promise<void>;
   /** Ends the stream, as a server does at a stream's maximum lifetime. */
   end(): void;
 }
@@ -82,8 +85,7 @@ function fakeRealm(read: () => unknown = () => ({ chambers: [] })) {
   const streams: Stream[] = [];
   const encoder = new TextEncoder();
   const state = { read };
-  const fetch: typeof globalThis.fetch = async (input, init) => {
-    const url = new URL(String(input));
+  const fetch = fetchFrom((url, init) => {
     requests.push(url.pathname + url.search);
     if (url.searchParams.get('watch') !== 'true') {
       const answer = state.read();
@@ -91,16 +93,28 @@ function fakeRealm(read: () => unknown = () => ({ chambers: [] })) {
     }
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     let open = true;
-    const body = new ReadableStream<Uint8Array>({
-      start: (c) => {
-        controller = c;
+    // Whether the client waits for more, having read everything sent.
+    let reading = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start: (c) => {
+          controller = c;
+        },
+        pull: () => {
+          reading = true;
+        },
+        cancel: () => {
+          open = false;
+        },
       },
-      cancel: () => {
-        open = false;
-      },
-    });
+      // without a buffer to fill, pull is called only for a read that finds
+      // nothing to return
+      { highWaterMark: 0 },
+    );
     const write = (text: string) => {
-      if (open) controller.enqueue(encoder.encode(text));
+      if (!open) return;
+      reading = false;
+      controller.enqueue(encoder.encode(text));
     };
     init?.signal?.addEventListener('abort', () => {
       if (open) controller.error(init.signal!.reason);
@@ -116,6 +130,7 @@ function fakeRealm(read: () => unknown = () => ({ chambers: [] })) {
         for (const entry of entries) this.chamber(entry);
         this.send('synced', { chambers: entries.length });
       },
+      handled: () => vi.waitFor(() => expect(reading).toBe(true)),
       end() {
         if (open) controller.close();
         open = false;
@@ -123,7 +138,7 @@ function fakeRealm(read: () => unknown = () => ({ chambers: [] })) {
     };
     streams.push(stream);
     return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
-  };
+  });
   return {
     fetch,
     requests,
@@ -334,7 +349,7 @@ describe('ServerClient with a path template', () => {
     const broken: Entry = { path: '/prod/tenants/t-1/', error: 'could not parse' };
     let chambers: Entry[] = [view('/prod/tenants/'), broken, bad];
     const realm = fakeRealm(() => ({ chambers }));
-    const onError = vi.fn();
+    const onError = errorSpy();
     const c = client(realm.fetch, { onError });
     await c.start();
     expect(onError).toHaveBeenCalledTimes(1);
@@ -374,7 +389,7 @@ describe('ServerClient with a path template', () => {
     expect(refused.isReady()).toBe(false);
 
     const realm = fakeRealm(() => ({ chambers: [view('/prod/tenants/')] }));
-    const onError = vi.fn();
+    const onError = errorSpy();
     const c = client(realm.fetch, { onError });
     await c.start();
     realm.setRead(() => answer);
@@ -404,7 +419,7 @@ describe('ServerClient with a path template', () => {
   it('watches the subtree: a snapshot up to synced, then each change', async () => {
     shortestWaits();
     const realm = fakeRealm(() => ({ chambers: [view('/prod/tenants/', 1)] }));
-    const onError = vi.fn();
+    const onError = errorSpy();
     const c = client(realm.fetch, { streaming: true, onError });
     const changed = vi.fn();
     c.subscribe(changed);
@@ -418,7 +433,7 @@ describe('ServerClient with a path template', () => {
     s.send('chamber', { path: '/prod/tenants/', rules: view('/').rules }, 2);
     s.send('chamber', { path: '/prod/tenants/t-1/', rules: view('/prod/tenants/t-1/').rules }, 3);
     s.send('surprise', { from: 'a newer server' });
-    await new Promise((r) => setTimeout(r, 20));
+    await s.handled();
     expect(c.chamberPath(ctx('t-1'))).toBe('/prod/tenants/');
     expect(c.revision()).toBe(1);
     s.send('synced', { chambers: 2 });
@@ -473,7 +488,7 @@ describe('ServerClient with a path template', () => {
     const s = realm.stream();
     s.chamber(view('/prod/tenants/'));
     s.chamber(view('/prod/tenants/t-1/', 8));
-    await new Promise((r) => setTimeout(r, 20));
+    await s.handled();
     expect(c.chamberPath(ctx('t-2'))).toBe('/prod/tenants/t-2/');
     s.send('synced', { chambers: 2 });
     await vi.waitFor(() => expect(c.chamberPath(ctx('t-2'))).toBe('/prod/tenants/'));
@@ -500,7 +515,7 @@ describe('ServerClient with a path template', () => {
   it('keeps the view held for an error entry in the stream, and reports it', async () => {
     shortestWaits();
     const realm = fakeRealm(() => ({ chambers: [view('/prod/tenants/'), view('/prod/tenants/t-1/', 2, true)] }));
-    const onError = vi.fn();
+    const onError = errorSpy();
     const c = client(realm.fetch, { streaming: true, onError });
     await c.start();
     await vi.waitFor(() => expect(realm.streams).toHaveLength(1));
@@ -521,7 +536,7 @@ describe('ServerClient with a path template', () => {
   it('reports events that are not subtree events, keeping the views', async () => {
     shortestWaits();
     const realm = fakeRealm(() => ({ chambers: [view('/prod/tenants/'), view('/prod/tenants/t-1/', 2, true)] }));
-    const onError = vi.fn();
+    const onError = errorSpy();
     const c = client(realm.fetch, { streaming: true, onError });
     await c.start();
     await vi.waitFor(() => expect(realm.streams).toHaveLength(1));
@@ -547,8 +562,11 @@ describe('ServerClient with a path template', () => {
   });
 
   it('ends the stream at an event without a path, from a server that does not stream subtrees', async () => {
+    vi.useFakeTimers();
+    cleanup.push(() => vi.useRealTimers());
+    shortestWaits();
     const realm = fakeRealm(() => ({ chambers: [view('/prod/tenants/'), view('/prod/tenants/t-1/', 2, true)] }));
-    const onError = vi.fn();
+    const onError = errorSpy();
     const c = client(realm.fetch, { streaming: true, onError });
     await c.start();
     await vi.waitFor(() => expect(realm.streams).toHaveLength(1));
@@ -562,8 +580,10 @@ describe('ServerClient with a path template', () => {
     expect(onError.mock.calls[0]?.[0].message).toMatch(/an event has no "path"/);
     // the views stay, and the stream is retried after minutes, not seconds
     expect(c.bool('beta', ctx('t-1'), false)).toBe(true);
-    await new Promise((r) => setTimeout(r, 100));
+    await vi.advanceTimersByTimeAsync(29_000);
     expect(realm.streams).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(realm.streams).toHaveLength(2);
   });
 });
 

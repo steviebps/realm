@@ -111,7 +111,7 @@ describe('ServerClient meter', () => {
       pathTemplate: '/prod/tenants/{tenantId}/',
       meter: m,
       streaming: false,
-      fetch: async () => Response.json({ data: { chambers } }),
+      fetch: () => Promise.resolve(Response.json({ data: { chambers } })),
     });
     cleanup.push(() => client.stop());
     await client.start();

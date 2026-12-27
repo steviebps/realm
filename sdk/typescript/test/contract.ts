@@ -149,7 +149,7 @@ export async function checkExchange(x: Exchange): Promise<string[]> {
   const response = [...found.at, 'responses', key];
 
   const problems: string[] = [];
-  for (const name of Object.keys((at(response).node.headers ?? {}) as Json)) {
+  for (const name of Object.keys(at(response).node.headers ?? {})) {
     const value = x.headers.get(name);
     if (value === null) {
       if (at([...response, 'headers', name]).node.required) problems.push(`${where}: missing header ${name}`);

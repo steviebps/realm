@@ -1,6 +1,16 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { vi } from 'vitest';
 import { BrowserClient, type EvaluationContext, type StorageAdapter } from '../src/index.js';
+
+/** A fetch that answers with what respond returns, without a network, and rejects when it throws. */
+export function fetchFrom(respond: (url: URL, init?: RequestInit) => Response): typeof fetch {
+  return (input, init) =>
+    new Promise((resolve) => resolve(respond(new URL(input instanceof Request ? input.url : input), init)));
+}
+
+/** A mock onError. */
+export const errorSpy = () => vi.fn<(e: Error) => void>();
 
 /** A request the fake server received, and when (Date.now()). */
 export interface FakeRequest {
@@ -37,7 +47,7 @@ export async function fakeRealm() {
     };
   };
 
-  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+  const serve = async (req: IncomingMessage, res: ServerResponse) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     const request = { method: req.method!, url: req.url!, auth: req.headers.authorization, body, at: Date.now() };
@@ -64,8 +74,9 @@ export async function fakeRealm() {
       return;
     }
     res.writeHead(200, { 'Content-Type': 'application/json', ...(revision ? { 'X-Realm-Revision': revision } : {}) });
-    res.end(JSON.stringify({ data: JSON.parse(payload()) }));
-  });
+    res.end(JSON.stringify({ data: JSON.parse(payload()) as unknown }));
+  };
+  const server = createServer((req, res) => void serve(req, res));
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 

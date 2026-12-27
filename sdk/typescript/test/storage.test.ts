@@ -22,13 +22,23 @@ function entries(items: Map<string, string>): string[] {
   return [...items].filter(([key]) => !key.endsWith(':recent')).map(([, value]) => value);
 }
 
-// asyncStorage answers reads only when release is called, like IndexedDB on a busy device.
+// asyncStorage answers reads only when release is called, like IndexedDB on a
+// busy device. release settles once the client has handled every answer.
 function asyncStorage(items: Map<string, string>) {
   const pending: (() => void)[] = [];
+  const reads: Promise<string | null>[] = [];
   return {
-    getItem: (key: string) => new Promise<string | null>((resolve) => pending.push(() => resolve(items.get(key) ?? null))),
+    getItem: (key: string) => {
+      const read = new Promise<string | null>((resolve) => pending.push(() => resolve(items.get(key) ?? null)));
+      reads.push(read);
+      return read;
+    },
     setItem: (key: string, value: string) => Promise.resolve(void items.set(key, value)),
-    release: () => pending.splice(0).forEach((fn) => fn()),
+    release: async () => {
+      pending.splice(0).forEach((fn) => fn());
+      // the client's handlers were attached first, so they have run by then
+      await Promise.all(reads);
+    },
   };
 }
 
@@ -219,7 +229,7 @@ describe('BrowserClient storage', () => {
     expect(offlineClient('/prod/api/', { key: 'vip', attributes: { tenantId: 't-secret', location: 'l1' } }).source()).toBeUndefined();
   });
 
-  it('ignores entries it did not write', async () => {
+  it('ignores entries it did not write', () => {
     const storage = memoryStorage();
     const key = storageKey('http://127.0.0.1:1/v1/evaluate/', { key: 'u1' });
     const client = () => new BrowserClient({ address: 'http://127.0.0.1:1', context: { key: 'u1' }, storage, fetch: offline });
@@ -297,7 +307,7 @@ describe('BrowserClient storage', () => {
       storage.items.set(list, raw);
       await seed(realm.address, storage, { key: 'u1' });
       expect(storage.items.get(other), raw).toBe('kept');
-      expect(JSON.parse(storage.items.get(list)!)[0]).toMatch(/^[0-9a-f]{40}$/);
+      expect((JSON.parse(storage.items.get(list)!) as string[])[0]).toMatch(/^[0-9a-f]{40}$/);
     }
   });
 
@@ -350,8 +360,8 @@ describe('BrowserClient storage', () => {
     expect(client.source()).toBe('bootstrap');
     const changed = vi.fn();
     client.subscribe(changed);
-    storage.release();
-    await vi.waitFor(() => expect(client.source()).toBe('cache'));
+    await storage.release();
+    expect(client.source()).toBe('cache');
     expect(client.bool('beta', false)).toBe(true);
     expect(changed).toHaveBeenCalledTimes(1);
 
@@ -359,8 +369,7 @@ describe('BrowserClient storage', () => {
     const switching = asyncStorage(items);
     const other = new BrowserClient({ ...opts, context: { key: 'vip' }, storage: switching });
     await other.identify({ key: 'u1' });
-    switching.release();
-    await new Promise((r) => setTimeout(r, 10));
+    await switching.release();
     expect(other.source()).toBeUndefined();
     expect(other.bool('beta', false)).toBe(false);
 
@@ -371,8 +380,7 @@ describe('BrowserClient storage', () => {
     cleanup.push(() => online.stop());
     await online.start();
     expect(online.bool('beta', true)).toBe(false);
-    slow.release();
-    await new Promise((r) => setTimeout(r, 10));
+    await slow.release();
     expect(online.source()).toBe('network');
     expect(online.bool('beta', true)).toBe(false);
   });
@@ -477,7 +485,7 @@ describe('BrowserClient startingValues', () => {
 describe('localStorageAdapter', () => {
   it('reads and writes a Web Storage area', () => {
     const adapter = localStorageAdapter(memoryStorage() as unknown as Storage);
-    adapter.setItem('a', '1');
+    void adapter.setItem('a', '1');
     expect(adapter.getItem('a')).toBe('1');
     expect(adapter.getItem('b')).toBeNull();
   });
@@ -560,7 +568,7 @@ describe('indexedDbAdapter', () => {
       const req = indexedDB.open('shared', 3);
       req.onupgradeneeded = () => req.result.createObjectStore('app');
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onerror = () => reject(req.error!);
     });
     // The app keeps its connection open; the adapter's upgrade asks it to close.
     app.onversionchange = () => app.close();
@@ -573,7 +581,7 @@ describe('indexedDbAdapter', () => {
         resolve(Array.from(req.result.objectStoreNames));
         req.result.close();
       };
-      req.onerror = () => reject(req.error);
+      req.onerror = () => reject(req.error!);
     });
     expect(names).toEqual(['app', 'realm-flags']);
   });
@@ -585,7 +593,7 @@ describe('indexedDbAdapter', () => {
       const req = indexedDB.open('shared', 1);
       req.onupgradeneeded = () => req.result.createObjectStore('app');
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onerror = () => reject(req.error!);
     });
     const adapter = indexedDbAdapter({ dbName: 'shared' });
     await expect(adapter.setItem('a', '1')).rejects.toThrow(/blocks adding store flags/);
