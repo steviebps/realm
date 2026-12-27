@@ -205,6 +205,12 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   a chamber that cannot be parsed with 409 naming it (reads below it fail
   too), checks seals and constraints, records history in the same `Update`,
   and announces the change to the broker.
+- **Webhooks** (`webhooks/`) — for each webhook that hears the changed path,
+  the same `Update` also leaves a note, `/_realm/webhooks/notes/<name>/<path>/`.
+  One server, the sender, calls the website until it answers `2xx`, then
+  deletes the note unless a later change replaced it. On `postgres` and
+  `etcd`, the replicas elect the sender with a lease in the storage, and the
+  change feed wakes it. Refer to [the design](design/webhooks.md).
 - **Errors** — every handler answers a request that failed the same way,
   `respondErr` (`http/errors.go`). One table, `errorStatus`, gives each
   error its status: the status an error was given where it was made
@@ -483,7 +489,7 @@ Backends can implement optional interfaces (`pkg/storage/txn.go`,
 
 All read-modify-write sequences go through `storage.Update` (or
 `UpdateJSON`): a chamber write with its If-Match check and history entry, the
-catalog, and API keys. `Update` holds a process-wide lock on the keys, so
+catalog, API keys, and the webhooks' notes and lease. `Update` holds a process-wide lock on the keys, so
 writers in one process take turns rather than conflict. On a `Transactional`
 backend it also version-checks the keys it read and retries with jittered
 backoff on conflict with another process, so replicas need no shared lock.
