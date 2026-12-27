@@ -1115,6 +1115,71 @@
       ]
     },
     {
+      "name": "forward compatibility: the schedules of a flag of an unknown type are not read",
+      "chamber": {
+        "rules": {
+          "known": {
+            "type": "boolean",
+            "value": false,
+            "targeting": [
+              {
+                "value": true,
+                "schedule": {
+                  "start": "2026-11-04T19:00:00Z"
+                }
+              }
+            ]
+          },
+          "future-schedule": {
+            "type": "futureType",
+            "value": 1,
+            "targeting": [
+              {
+                "value": 2,
+                "schedule": {
+                  "start": "2026-11-04T15:00:00Z"
+                }
+              }
+            ]
+          },
+          "future-schedule-form": {
+            "type": "futureType",
+            "value": 1,
+            "targeting": [
+              {
+                "value": 2,
+                "schedule": "weekdays"
+              }
+            ]
+          },
+          "future-targeting-form": {
+            "type": "futureType",
+            "value": 1,
+            "targeting": {
+              "mode": "split"
+            }
+          },
+          "future-null-rule": {
+            "type": "futureType",
+            "value": 1,
+            "targeting": [
+              null
+            ]
+          }
+        }
+      },
+      "contexts": [
+        {
+          "now": "2026-11-04T14:00:00Z",
+          "nextChange": "2026-11-04T19:00:00Z",
+          "context": {},
+          "expect": {
+            "known": false
+          }
+        }
+      ]
+    },
+    {
       "name": "the rule that serves each value: its id, its position when it has none, or default",
       "chamber": {
         "rules": {

@@ -51,6 +51,7 @@ describe('the wire schema and the conformance cases', () => {
   const lenient = new Set([
     'forward compatibility: an unknown operator never matches',
     'forward compatibility: a flag of an unknown type is omitted',
+    'forward compatibility: the schedules of a flag of an unknown type are not read',
     'lenient reads: what a newer server may send, and what a read accepts',
     'a null clause value reads as an empty string, as Go reads it (the server never writes one)',
     'targeting turned off: paused rules never apply',

@@ -229,12 +229,14 @@ export function servingRule(
  * The first time after now at which a schedule in chamber, one checkChamber
  * accepts, starts or ends, or undefined when none does, as the Go SDK finds
  * it (Chamber.NextScheduleChange). Both are milliseconds since the epoch.
- * Paused rules, which are never evaluated, do not count.
+ * Paused rules, which are never evaluated, do not count, and neither do the
+ * flags of a type this SDK does not know, which checkChamber leaves unchecked.
  */
 export function nextScheduleChange(chamber: Chamber, now: number): number | undefined {
   let next = Infinity;
   for (const flag of Object.values(chamber.rules ?? {})) {
-    for (const { schedule } of flag?.targeting ?? []) {
+    if (!flag || !isFlagType(flag.type)) continue;
+    for (const { schedule } of flag.targeting ?? []) {
       if (!schedule) continue;
       for (const bound of scheduleBounds(schedule)) {
         if (bound > now && bound < next) next = bound;
