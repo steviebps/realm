@@ -8,8 +8,9 @@ day-to-day workflow, and the conventions the codebase follows.
 - **Go** 1.27.3+, the version `go.mod` requires (CI uses the same).
 - **Node** 22.18+ and npm — only needed to build the embedded web UI
   (`http/realm-ui`). Not required for backend-only work.
-- **golangci-lint** v2.15+ (the version CI uses) — for `make lint`
-  (https://golangci-lint.run/welcome/install/).
+- Nothing to install for `make lint`: it builds the golangci-lint version
+  in `.golangci-lint-version`, the one CI runs, the first time (under a
+  minute), and keeps it in Go's build cache.
 
 ## Getting started
 
