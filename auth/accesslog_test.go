@@ -948,3 +948,42 @@ func TestAccessLogReadOutlivesItsRequest(t *testing.T) {
 		t.Errorf("stored grants that count for the next request = %d, want 1", n)
 	}
 }
+
+// TestAccessLogGivesUpWaiting checks that a request waiting for another's
+// read or write of the log ends when its context does, which is no failure
+// to read the log.
+func TestAccessLogGivesUpWaiting(t *testing.T) {
+	a := startServer(t, newStorage(t), Config{})
+	l := a.AccessLog()
+	age(l, time.Minute)
+	if err := l.lock(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for name, request := range map[string]func(context.Context) error{
+		"creating a key": func(ctx context.Context) error {
+			_, _, err := a.Keys().Create(ctx, NewKeyRequest{Name: "k", Access: AccessRead}, "admin@example.com")
+			return err
+		},
+		"listing the keys": func(ctx context.Context) error {
+			_, err := a.Keys().List(ctx)
+			return err
+		},
+		"an unknown key": func(ctx context.Context) error {
+			_, err := a.Keys().Verify(ctx, plantedToken)
+			return err
+		},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		if err := request(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s while the log is in use = %v, want context.DeadlineExceeded", name, err)
+		}
+		cancel()
+	}
+	if f := l.failed.Load(); f != nil {
+		t.Errorf("recorded a failed read of the log: %v", f.err)
+	}
+	l.mu.Release(1)
+	if _, err := a.Keys().List(context.Background()); err != nil {
+		t.Errorf("listing the keys afterwards = %v", err)
+	}
+}

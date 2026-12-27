@@ -9,12 +9,12 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/steviebps/realm/helper/logging"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/github"
+	"golang.org/x/sync/semaphore"
 )
 
 // Identity is who a provider says signed in.
@@ -62,7 +62,7 @@ func newProvider(c *ProviderConfig, client *http.Client) provider {
 	if c.Type == ProviderGitHub {
 		return &githubProvider{cfg: c, client: client, endpoint: github.Endpoint, apiURL: "https://api.github.com"}
 	}
-	return &oidcProvider{cfg: c, client: client}
+	return &oidcProvider{cfg: c, client: client, mu: semaphore.NewWeighted(1)}
 }
 
 // oidcProvider signs users in with any OpenID Connect issuer. Discovery runs
@@ -71,13 +71,16 @@ type oidcProvider struct {
 	cfg    *ProviderConfig
 	client *http.Client
 
-	mu       sync.Mutex
+	// mu lets one request at a time discover provider.
+	mu       *semaphore.Weighted
 	provider *oidc.Provider
 }
 
 func (p *oidcProvider) discover(ctx context.Context) (*oidc.Provider, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	if err := p.mu.Acquire(ctx, 1); err != nil {
+		return nil, fmt.Errorf("could not wait for the discovery of OIDC issuer %q: %w", p.cfg.Issuer, err)
+	}
+	defer p.mu.Release(1)
 	if p.provider == nil {
 		discovered, err := oidc.NewProvider(oidc.ClientContext(ctx, p.client), p.cfg.Issuer)
 		if err != nil {

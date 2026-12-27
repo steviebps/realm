@@ -313,16 +313,18 @@ func TestStoredGrantRoles(t *testing.T) {
 		// another request is reading a log this replica last read longer
 		// ago than stored grants count for
 		age(a.log, keyCacheTTL)
-		a.log.mu.Lock()
+		if err := a.log.lock(ctx); err != nil {
+			t.Fatal(err)
+		}
 		got := make(chan string)
 		go func() { got <- whoami(t, devBrowser) }()
 		select {
 		case who := <-got:
-			a.log.mu.Unlock()
+			a.log.mu.Release(1)
 			t.Fatalf("whoami = %q while the log is being read, want it to wait", who)
 		case <-time.After(100 * time.Millisecond):
 		}
-		a.log.mu.Unlock()
+		a.log.mu.Release(1)
 		if who := <-got; who != "dev@other.io none idp [{/prod/ editor}]" {
 			t.Errorf("whoami = %q, want an editor of /prod/", who)
 		}

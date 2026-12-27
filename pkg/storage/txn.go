@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
 	"slices"
-	"sync"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 )
 
 // ErrConflict is returned when a transaction's version check fails because
@@ -136,7 +138,10 @@ const maxUpdateAttempts = 10
 // On every backend Update reads through UpdateReader when the storage implements it,
 // and checks every op's key with KeyValidator before applying any.
 func Update(ctx context.Context, s Storage, keys []string, fn func(map[string]*StorageEntry) ([]Op, error)) error {
-	unlock := localLocks.lock(keys)
+	unlock, err := localLocks.lock(ctx, keys)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	if t, ok := s.(Transactional); ok {
 		return updateTransactional(ctx, t, keys, fn)
@@ -272,30 +277,43 @@ func lockOrder(keys []string) []uint32 {
 
 // localLocks serializes Updates of the same keys within this process. Locks
 // are striped to bound memory.
-var localLocks stripedLocks
+var localLocks = newStripedLocks()
 
-type stripedLocks struct {
-	stripes [64]sync.Mutex
+type stripedLocks [64]*semaphore.Weighted
+
+func newStripedLocks() *stripedLocks {
+	var l stripedLocks
+	for i := range l {
+		l[i] = semaphore.NewWeighted(1)
+	}
+	return &l
 }
 
 // lock takes the stripes of keys in a fixed order, so updates of overlapping
-// keys cannot deadlock, and returns a function that releases them.
-func (l *stripedLocks) lock(keys []string) func() {
+// keys cannot deadlock, and returns a function that releases them. When ctx
+// is done first, it holds none and returns ctx's error.
+func (l *stripedLocks) lock(ctx context.Context, keys []string) (unlock func(), err error) {
 	idx := make([]int, 0, len(keys))
 	for _, id := range lockOrder(keys) {
-		idx = append(idx, int(id%uint32(len(l.stripes))))
+		idx = append(idx, int(id%uint32(len(l))))
 	}
 	// sorting again keeps the stripes ordered after the modulo
 	slices.Sort(idx)
 	idx = slices.Compact(idx)
-	for _, i := range idx {
-		l.stripes[i].Lock()
-	}
-	return func() {
-		for _, i := range slices.Backward(idx) {
-			l.stripes[i].Unlock()
+	held := 0
+	unlock = func() {
+		for _, i := range slices.Backward(idx[:held]) {
+			l[i].Release(1)
 		}
 	}
+	for _, i := range idx {
+		if err := l[i].Acquire(ctx, 1); err != nil {
+			unlock()
+			return nil, fmt.Errorf("could not wait for another update: %w", err)
+		}
+		held++
+	}
+	return unlock, nil
 }
 
 // UpdateJSON applies fn to the JSON value stored at key (the zero value when
