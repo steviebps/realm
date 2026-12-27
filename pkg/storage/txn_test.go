@@ -344,3 +344,35 @@ func TestUpdateGrace(t *testing.T) {
 		})
 	}
 }
+
+// TestUpdateGivesUpWaiting checks that an update waiting for another of the
+// same key ends when its context does, and leaves no lock behind.
+func TestUpdateGivesUpWaiting(t *testing.T) {
+	const held = "/held/"
+	// the locks of some of these are taken before held's, and must be released
+	keys := []string{held}
+	for i := range 20 {
+		keys = append(keys, "/"+strconv.Itoa(i)+"/")
+	}
+	change := func(map[string]*StorageEntry) ([]Op, error) {
+		return []Op{put(held, `1`)}, nil
+	}
+	for name, s := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			err := Update(context.Background(), s, []string{held}, func(map[string]*StorageEntry) ([]Op, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+				defer cancel()
+				if err := Update(ctx, s, keys, change); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("Update while another holds its key = %v, want context.DeadlineExceeded", err)
+				}
+				return nil, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Update(context.Background(), s, keys, change); err != nil {
+				t.Errorf("Update of the same keys afterwards = %v", err)
+			}
+		})
+	}
+}
