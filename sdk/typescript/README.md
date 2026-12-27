@@ -213,7 +213,7 @@ or ends, or `undefined` when none will.
 
 ```ts
 const maxAge = 3600; // seconds
-const until = flags.validUntil();
+const until = realm.isReady() ? flags.validUntil() : new Date(); // don't keep fallbacks
 const seconds = until ? Math.ceil((until.getTime() - Date.now()) / 1000) : maxAge;
 const cacheFor = Math.max(1, Math.min(maxAge, seconds));
 ```

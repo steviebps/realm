@@ -296,7 +296,9 @@ If the time passes while the page is being built, the page expires at once,
 which is a needless rebuild and not a stale page.
 
 Before the SDK's first load there is no chamber and so no time to give, as
-when nothing is scheduled. The page's maximum age covers that case.
+when nothing is scheduled. A page built then holds fallbacks, and no call
+comes when the SDK does load, so the website must
+[not keep it](#what-the-website-must-do).
 
 **Values can change sooner.** Someone may edit a flag, or the schedule itself.
 That is a write, so the webhook calls, and the rebuilt page gets the new time.
@@ -349,6 +351,16 @@ this has four traps, which the guide covers:
   as `s-maxage`, however much of it is left. A CDN can then keep the page for
   up to that long again. A website that sets its own headers can send
   `validUntil` as `Expires`, which is a time and not an age.
+
+**Don't keep what was built before the SDK's first load.** When realm cannot
+be reached as the website starts, flags read as their fallbacks. Cached for
+the maximum age, they would outlast the outage. The TypeScript SDK's
+`isReady()` says whether there are values yet.
+
+**Purge after every deployment**, if the build renders pages. A change made
+after the build and before the deployment is announced to the website still
+deployed, which answers `2xx`. The new one starts with the old value, and
+nothing calls it.
 
 **Purge every instance's cache.** A load balancer hands the call to one
 instance. In Next.js, for example, revalidation is local to the instance that
