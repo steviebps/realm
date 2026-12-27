@@ -1201,7 +1201,7 @@ website with a cache.
    export async function Banner({ tenantId, locationId }: { tenantId: string; locationId: string }) {
      'use cache';
      const flags = realm.pin({ attributes: { tenantId, locationId } });
-     // until the SDK first reaches realm it reads fallbacks: don't keep them
+     // before the SDK's first load, flags are fallbacks: expire them at once
      cacheLife(realmLife(realm.isReady() ? flags.validUntil() : new Date()));
      cacheTag(...realmTags(`/prod/tenants/${tenantId}/${locationId}/`));
      return <p>{flags.string('banner', '')}</p>;
@@ -1265,9 +1265,10 @@ For pages to stay current, your website must:
 - **Clear its cache after every deployment**, if building it renders pages.
   When someone changes a flag between the build and the deployment, realm
   calls the website that is still deployed, and the new one starts with the
-  old value. In Next.js, have the new deployment run
-  `revalidateTag('realm:/prod/tenants/', { expire: 0 })`, with your webhook's
-  path, to drop every page that reads a chamber there.
+  old value. In Next.js, once the new deployment is live, call a route handler
+  of its own that checks a secret and runs
+  `revalidateTag('realm:/prod/tenants/', { expire: 0 })`, once for each of the
+  webhook's `paths`.
 - **Drop the page from every instance's cache.** A call reaches one instance.
   If each instance of your website has a cache of its own, share the cache or
   pass the call on. For Next.js, refer to its
