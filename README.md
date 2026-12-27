@@ -65,7 +65,8 @@ Wednesday afternoon.
 <td valign="top">
 <b>Real-time</b><br>
 SDKs receive changes over server-sent events, or poll. If realm goes down,
-they keep serving the last values they loaded.
+they keep serving the last values they loaded. Webhooks tell a website to
+refresh its cached pages.
 </td>
 <td valign="top">
 <b>Pause and resume</b><br>
@@ -120,6 +121,7 @@ React pages render on the server and hydrate cleanly.
 - [Use the Go SDK](#use-the-go-sdk)
 - [Use the TypeScript SDK](#use-the-typescript-sdk)
 - [Organize flags](#organize-flags)
+- [Refresh cached pages](#refresh-cached-pages)
 - [Authentication](#authentication)
 - [Reference](#reference)
 - [Documentation](#documentation)
@@ -391,7 +393,7 @@ Server settings:
 | `maxSubtreeChambers` | The most chambers below the root of a subtree read or watch (`?subtree=true`), counting paths that only lead to chambers. The server refuses a larger subtree with 413. Default: `10000`. Refer to [Serve many tenants and locations](#serve-many-tenants-and-locations). |
 | `disableSubtreeCompression` | Turns off gzip for subtree reads and watches (`?subtree=true`), which the server otherwise sends to clients that accept it. Each stream compresses its own copy of every event, so this trades bandwidth for CPU. Default: `false`. |
 | `auth` | Sign-in and API keys. Refer to [Authentication](#authentication). |
-| `webhooks` | URLs the server calls after the values at some chamber paths may have changed, so that a website can refresh the pages it built from them: a list of `name`, `url`, `paths` (up to 500), `secret` (a reference; `realm generate webhook-secret` makes one), and `fallbackSecrets`. A scheduled rule that starts or ends causes a call too. Refer to [docs/design/webhooks.md](docs/design/webhooks.md). |
+| `webhooks` | URLs the server calls after the values at some chamber paths may have changed, so that a website can refresh the pages it built from them: a list of `name`, `url`, `paths` (up to 500), `secret` (a reference; `realm generate webhook-secret` makes one), and `fallbackSecrets`. A scheduled rule that starts or ends causes a call too. Refer to [Refresh cached pages](#refresh-cached-pages). |
 
 ### Storage backends
 
@@ -1114,6 +1116,129 @@ the default value, and the rollout is kept for when you turn targeting back on.
   foreign keys, unique constraints, or queries across chambers. Keep those
   records in your database, and use realm for the flags that change how your
   service treats them.
+
+## Refresh cached pages
+
+A website that caches the pages it builds from flags keeps showing the old
+value after a flag changes. A **webhook** fixes that: realm calls your website
+when the values at some chamber paths may have changed, or when a scheduled
+rule starts or ends, and your website drops the pages it built from them.
+
+The example is a Next.js website with a page for each tenant and location,
+whose `ServerClient` uses the path template
+[above](#serve-many-tenants-and-locations). The steps are the same for any
+website with a cache.
+
+1. Make a secret. realm signs its calls with it, and your website checks them.
+   Give it to both as `REALM_WEBHOOK_SECRET`:
+
+   ```bash
+   realm generate webhook-secret
+   ```
+
+2. Add the webhook to the server's config, with the chamber paths your website
+   reads. The secret must be a reference, as here:
+
+   ```json
+   "server": {
+     "webhooks": [
+       {
+         "name": "site",
+         "url": "https://www.example.com/api/realm",
+         "paths": ["/prod/tenants/"],
+         "secret": "${REALM_WEBHOOK_SECRET}"
+       }
+     ]
+   }
+   ```
+
+3. Tag each cached page with the chamber path it reads and every path above
+   it, so that a call for any of them drops the page:
+
+   ```ts
+   // app/realm-tags.ts
+   export function realmTags(path: string): string[] {
+     const names = path.split('/').filter(Boolean);
+     return ['/', ...names.map((_, i) => `/${names.slice(0, i + 1).join('/')}/`)].map((p) => `realm:${p}`);
+   }
+   ```
+
+   ```tsx
+   // app/banner.tsx
+   import { cacheLife, cacheTag } from 'next/cache';
+   import { realm } from './realm'; // your ServerClient
+   import { realmTags } from './realm-tags';
+
+   export async function Banner({ tenantId, locationId }: { tenantId: string; locationId: string }) {
+     'use cache';
+     cacheLife('hours');
+     cacheTag(...realmTags(`/prod/tenants/${tenantId}/${locationId}/`));
+     return <p>{realm.string('banner', { attributes: { tenantId, locationId } }, '')}</p>;
+   }
+   ```
+
+   Fill in the whole path, as here, even when the tenant or location has no
+   chamber of its own. Don't use `chamberPath(context)`: it returns the
+   chamber the page got its values from, so the page would miss the call when
+   someone creates a nearer one.
+
+4. Handle the call. Check its signature, drop the pages, then answer `2xx`.
+   realm's calls follow the
+   [Standard Webhooks](https://www.standardwebhooks.com/) specification, which
+   has libraries for many languages:
+
+   ```ts
+   // app/api/realm/route.ts
+   import { revalidateTag } from 'next/cache';
+   import { Webhook } from 'standardwebhooks';
+   import type { WebhookMessage } from '@steviebps/realm-sdk';
+
+   const webhook = new Webhook(process.env.REALM_WEBHOOK_SECRET!);
+
+   export async function POST(request: Request) {
+     const body = await request.text(); // the exact bytes realm signed
+     let message: WebhookMessage;
+     try {
+       message = webhook.verify(body, Object.fromEntries(request.headers)) as WebhookMessage;
+     } catch {
+       return new Response(null, { status: 401 });
+     }
+     if (message.type === 'chambers.changed') {
+       for (const path of message.data.paths) {
+         // without expire: 0, the next visitor still gets the old page
+         revalidateTag(`realm:${path}`, { expire: 0 });
+       }
+     }
+     return new Response(null, { status: 204 });
+   }
+   ```
+
+5. Deploy the website, restart every realm server with the new config, and
+   then clear the website's cache once. realm calls only about changes made
+   after that.
+
+For the calls to work, your website must:
+
+- **Keep its SDK streaming**, the default. realm waits two seconds after a
+  change before it calls, so that the SDK has the new value first. An SDK that
+  polls may not have it for minutes, and the page would be rebuilt with the old
+  value.
+- **Give cached pages a maximum age** too, as `cacheLife('hours')` does here.
+  It corrects a page that was built while the SDK was disconnected from realm.
+- **Drop the page from every instance's cache.** A call reaches one instance.
+  If each instance of your website has a cache of its own, share the cache or
+  pass the call on. For Next.js, refer to its
+  [cache handlers](https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheHandlers).
+- **Answer `2xx` only once the pages are dropped.** After any other answer,
+  or none within 15 seconds, realm calls again until your website answers
+  `2xx`, at most about 5 minutes apart. It may also repeat a call that worked,
+  which must do no harm.
+
+If a page stays old, look at the server's `realm.webhook.calls` metric and its
+log. `refused` means that your website answered something other than `2xx`, and
+`unreachable` that it did not answer. No call at all means that the change was outside the
+webhook's `paths`. For how realm sends calls, and how to replace the secret,
+refer to [docs/design/webhooks.md](docs/design/webhooks.md).
 
 ## Authentication
 

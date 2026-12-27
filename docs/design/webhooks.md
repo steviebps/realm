@@ -1,8 +1,8 @@
 # Webhooks: telling a website to refresh
 
 Status: built ([#141](https://github.com/steviebps/realm/issues/141)):
-`webhooks/`, and the notes in `http/write.go`. The guide for receivers in the
-README is still to come ([build order](#build-order)).
+`webhooks/`, and the notes in `http/write.go`. To set one up, follow
+[Refresh cached pages](../../README.md#refresh-cached-pages) in the README.
 
 A website that caches the pages it builds from flag values keeps showing the
 old value after someone changes a flag, or after a scheduled rule starts or
@@ -301,9 +301,12 @@ seconds before it lets the site revalidate.
 instance. In Next.js, for example, revalidation is local to the instance that
 runs it unless the instances share a cache handler.
 
-**Purge at or below each path.** With cache tags, tag each page with the path
-of its chamber and every path above it. One tag then purges a whole subtree.
-A Next.js route handler:
+**Purge at or below each path.** With cache tags, tag each page with the
+chamber path it asks for and every path above it. One tag then purges a whole
+subtree. With a path template, that is the template with every value filled
+in, not the chamber the context got (`chamberPath`): a page that got a parent's
+values, because its own chamber did not exist, would otherwise miss the call
+when someone creates that chamber. A Next.js route handler:
 
 ```ts
 import { revalidateTag } from 'next/cache';
