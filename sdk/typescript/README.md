@@ -207,6 +207,22 @@ flags.number('max-items', 50);
 span.setAttribute('realm.revision', String(flags.revision() ?? 0));
 ```
 
+If you cache what you build from flags, such as a page, `validUntil()` says
+how long you may keep it: until the next time a schedule in the chamber starts
+or ends, or `undefined` when none will.
+
+```ts
+const maxAge = 3600; // seconds
+const until = realm.isReady() ? flags.validUntil() : new Date(); // don't keep fallbacks
+const seconds = until ? Math.ceil((until.getTime() - Date.now()) / 1000) : maxAge;
+const cacheFor = Math.max(1, Math.min(maxAge, seconds));
+```
+
+It counts every flag of the chamber, so nothing you read may have changed when
+that time comes. A flag that someone changes sooner is not included: a
+[webhook](https://github.com/steviebps/realm#refresh-cached-pages) tells your
+website of that.
+
 A flag of a type this version of the SDK doesn't know, or a rule with an
 operator it doesn't know, is reported once through `onError` (asking you to
 upgrade): the flag returns your fallback, and the rule never matches.
@@ -802,7 +818,7 @@ Both clients take these options:
 | `subscribe(listener)` | Calls `listener` when the data changes; returns a function that unsubscribes. |
 | `revision(context?)` | The server's revision of the chamber (the context's chamber, with `pathTemplate`). |
 | `chamberPath(context?)` | The chamber a context is evaluated against. |
-| `pin(context?)` | Reads for `context` against one chamber, picked once: `bool`, `string`, `number`, `json`, `allFlags`, `revision`, and `chamberPath`, without the context. |
+| `pin(context?)` | Reads for `context` against one chamber, picked once: `bool`, `string`, `number`, `json`, `allFlags`, `revision`, and `chamberPath`, without the context, and `validUntil`: when a schedule in that chamber next starts or ends. |
 
 ### `BrowserClient`
 
@@ -856,6 +872,7 @@ of the realm repository.
 
 ```bash
 npm ci
+npm run lint
 npm run typecheck
 npm test
 npm run build

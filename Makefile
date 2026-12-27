@@ -43,17 +43,15 @@ test: ## Run all tests
 test-race: ## Run all tests with the race detector (CI gate)
 	go test -race -count=1 ./...
 
-# One package at a time (-p 1), so it stays light on memory. The tests a
-# change adds or edits, as CI's stress job runs them, one line per package:
-#   go run ./scripts/changedtests
+# One package at a time (-p 1), so it stays light on memory.
 .PHONY: stress
 stress: ## Repeat tests to find flakes: make stress PKG=./http RUN=TestName
 	@test -n "$(PKG)" && test -n "$(RUN)" || { echo "usage: make stress PKG=<one package> RUN=<test pattern>"; exit 2; }
 	go test -race -count=50 -cpu=1,4 -p 1 -shuffle=on -timeout=30m -run '$(value RUN)' $(PKG)
 
 .PHONY: sdk-test
-sdk-test: ## Typecheck and test the TypeScript SDK
-	cd sdk/typescript && npm ci && npm run typecheck && npm test && npm run build
+sdk-test: ## Lint, typecheck, and test the TypeScript SDK
+	cd sdk/typescript && npm ci && npm run lint && npm run typecheck && npm test && npm run build
 
 .PHONY: e2e
 e2e: ## Run scripts/e2e.sh against a freshly built server

@@ -3,9 +3,6 @@
 Status: built ([#141](https://github.com/steviebps/realm/issues/141)):
 `webhooks/`, and the notes in `http/write.go`. To set one up, follow
 [Refresh cached pages](../../README.md#refresh-cached-pages) in the README.
-Not built yet: [`validUntil`](#schedules). Until it is, realm also calls the
-website when a schedule starts or ends ([Build order](#build-order), steps 4
-and 5).
 
 A website that caches the pages it builds from flag values keeps showing the
 old value after someone changes a flag, or after a scheduled rule starts or
@@ -277,9 +274,9 @@ the application how long its values hold:
 3. The first visit after 5:00 finds no page, and builds one with the new value.
 
 **What it returns.** The next time a schedule starts or ends in the chamber
-that the context gets, parents' flags included. This is what
-`Chamber.NextScheduleChange` finds, which evaluation streams use already.
-Paused rules don't count, since they are never evaluated.
+that the context gets, parents' flags included. Evaluation streams re-send at
+the same time (`nextScheduleChange` in `pkg/chamber.go`). Paused rules don't
+count, since they are never evaluated.
 
 **It covers the whole chamber**, not only the flags the page reads or the
 rules that match its context. A page may therefore expire when none of its
@@ -289,9 +286,9 @@ values change, and be rebuilt as it was. It never outlives a value it shows.
 before 5:00, and asked for the time just after. It would hold the old values
 and be told that nothing else is scheduled, so it would keep them.
 
-- `pin` looks up the time when it pins the chamber, so any later order is
-  safe. This is why `validUntil` exists only there, and not on the
-  `ServerClient`.
+- `pin` notes when it was called, and `validUntil` looks for the next change
+  after that, so any later order is safe. This is why `validUntil` exists only
+  there, and not on the `ServerClient`.
 - In Go, call `ValidUntil` before reading flags. A context pins a chamber but
   no time, since a long-lived one must still see schedules start and end.
 
@@ -299,7 +296,9 @@ If the time passes while the page is being built, the page expires at once,
 which is a needless rebuild and not a stale page.
 
 Before the SDK's first load there is no chamber and so no time to give, as
-when nothing is scheduled. The page's maximum age covers that case.
+when nothing is scheduled. A page built then holds fallbacks, and no call
+comes when the SDK does load, so the website must
+[not keep it](#what-the-website-must-do).
 
 **Values can change sooner.** Someone may edit a flag, or the schedule itself.
 That is a write, so the webhook calls, and the rebuilt page gets the new time.
@@ -336,27 +335,9 @@ seconds before it lets the site revalidate.
   built then can last.
 
 **Let each page expire when its values do.** Use the sooner of the page's
-maximum age and `validUntil`. In Next.js, with the guide's `realmTags`:
-
-```ts
-// how long to cache a page whose values hold until validUntil
-export function pageLife(validUntil: Date | undefined) {
-  const left = validUntil ? Math.max(1, Math.ceil((validUntil.getTime() - Date.now()) / 1000)) : Infinity;
-  return { stale: Math.min(300, left), revalidate: Math.min(3600, left), expire: Math.min(86400, left) };
-}
-```
-
-```tsx
-async function Banner({ tenantId, locationId }: { tenantId: string; locationId: string }) {
-  'use cache';
-  const flags = realm.pin({ attributes: { tenantId, locationId } });
-  cacheLife(pageLife(flags.validUntil()));
-  cacheTag(...realmTags(`/prod/tenants/${tenantId}/${locationId}/`));
-  return <p>{flags.string('banner', '')}</p>;
-}
-```
-
-Tried against Next.js 16.5, this has four traps, which the guide must cover:
+maximum age and `validUntil`, as `realmLife` does in the
+[guide](../../README.md#refresh-cached-pages). Tried against Next.js 16.5,
+this has four traps, which the guide covers:
 
 - **Put the cached component inside `<Suspense>`.** Next.js does not
   prerender what expires within five minutes. Without `<Suspense>`, a change
@@ -370,6 +351,16 @@ Tried against Next.js 16.5, this has four traps, which the guide must cover:
   as `s-maxage`, however much of it is left. A CDN can then keep the page for
   up to that long again. A website that sets its own headers can send
   `validUntil` as `Expires`, which is a time and not an age.
+
+**Don't keep what was built before the SDK's first load.** When realm cannot
+be reached as the website starts, flags read as their fallbacks. Cached for
+the maximum age, they would outlast the outage. The TypeScript SDK's
+`isReady()` says whether there are values yet.
+
+**Purge after every deployment**, if the build renders pages. A change made
+after the build and before the deployment is announced to the website still
+deployed, which answers `2xx`. The new one starts with the old value, and
+nothing calls it.
 
 **Purge every instance's cache.** A load balancer hands the call to one
 instance. In Next.js, for example, revalidation is local to the instance that
@@ -516,7 +507,7 @@ Each step is a pull request that starts from its failing tests.
      retries, and the lease on `testing/synctest`'s clock; a real call in
      `make e2e`, checked with the `standardwebhooks` library.
 2. **Calls at schedule bounds**, including one that passes while no server is
-   running. Step 5 removes them.
+   running. Step 5 removed them.
 3. **A receiver guide** in the README, from
    [What the website must do](#what-the-website-must-do).
 4. **`validUntil`** in both SDKs.
@@ -526,15 +517,10 @@ Each step is a pull request that starts from its failing tests.
    - Tests: a bound that passes between the pin and a read; a path template,
      where contexts get chambers with different schedules; and Go's reads,
      which must stay free of allocations.
-5. **No calls at schedule bounds.** In one pull request, so that the guide
-   never describes a gap:
-   - Remove `webhooks/schedules.go`, its tests, its stored progress, and what
-     only it uses (`Chambers.Affecting`).
-   - Contract: `timestamp` in `realm.schema.json` and `types.ts`, and the
-     webhook in `openapi.json`, no longer mention schedules.
-   - The README's guide gains `pageLife`, `<Suspense>`, and the CDN's trap,
-     run against a real Next.js website.
+5. **No calls at schedule bounds.** Remove what step 2 added, and add
+   `validUntil`, `<Suspense>`, and the CDN's trap to the guide, run against a
+   real Next.js website.
 
-No release has webhooks yet, so step 5 breaks no install. A server that ran
-an unreleased build keeps one small unused entry,
+No release had webhooks before step 5, so it breaks no install. A server that
+ran an unreleased build keeps one small unused entry,
 `/_realm/webhooks/schedules/`.

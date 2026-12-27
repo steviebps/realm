@@ -51,7 +51,7 @@ export interface BrowserClientOptions extends ClientOptions {
 export type FlagSource = 'render' | 'bootstrap' | 'cache' | 'network';
 
 const defaultPollingInterval = 5 * 60_000;
-const noFlags: EvaluatedFlags = Object.freeze({}) as EvaluatedFlags;
+const noFlags: EvaluatedFlags = Object.freeze({});
 
 interface Evaluation {
   flags: EvaluatedFlags;

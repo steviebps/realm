@@ -14,6 +14,7 @@ import {
   useRealmStatus,
   useStringFlag,
 } from '../src/react.js';
+import { settled } from './act.js';
 import { fakeRealm, seedStorage } from './fake-realm.js';
 
 const betaOn = { rules: { beta: { type: 'boolean', value: true } } };
@@ -79,26 +80,46 @@ describe('RealmProvider', () => {
 
   it('does not evaluate again for the same context written another way', async () => {
     const realm = await setup();
-    const client = new BrowserClient({ address: realm.address, path: '/prod/web/' });
+    // called as the client evaluates, before the request reaches the server
+    const fetch = vi.fn(globalThis.fetch);
+    const client = new BrowserClient({ address: realm.address, path: '/prod/web/', fetch });
     const view = render(app(client, { key: 'u1', attributes: { plan: 'pro', region: 'eu', tier: '2' } }));
     await vi.waitFor(() => expect(view.text()).toBe('ready beta=false'));
     await vi.waitFor(() => expect(realm.streams.size).toBe(1));
-    const settle = () => new Promise((r) => setTimeout(r, 200));
-    const requests = realm.requests.length;
+    const requests = fetch.mock.calls.length;
 
     // attributes reordered
-    view.rerender(app(client, { attributes: { tier: '2', region: 'eu', plan: 'pro' }, key: 'u1' }));
-    await settle();
-    expect(realm.requests.length).toBe(requests);
+    await settled(() => view.rerender(app(client, { attributes: { tier: '2', region: 'eu', plan: 'pro' }, key: 'u1' })));
+    expect(fetch).toHaveBeenCalledTimes(requests);
     // a number written for a string
-    view.rerender(app(client, { key: 'u1', attributes: { region: 'eu', plan: 'pro', tier: 2 } as never }));
-    await settle();
-    expect(realm.requests.length).toBe(requests);
+    await settled(() => view.rerender(app(client, { key: 'u1', attributes: { region: 'eu', plan: 'pro', tier: 2 } as never })));
+    expect(fetch).toHaveBeenCalledTimes(requests);
     expect(view.text()).toBe('ready beta=false');
 
     // a context that is not the same evaluates again
-    view.rerender(app(client, { key: 'u2' }));
-    await vi.waitFor(() => expect(realm.requests.length).toBeGreaterThan(requests));
+    await settled(() => view.rerender(app(client, { key: 'u2' })));
+    expect(fetch).toHaveBeenCalledTimes(requests + 1);
+  });
+
+  it('is ready from the first render with a client that has its evaluation', async () => {
+    const realm = await setup();
+    const client = new BrowserClient({ address: realm.address, path: '/prod/web/' });
+    await client.start();
+    cleanup.push(() => client.stop());
+    const ready: boolean[] = [];
+    function Record() {
+      ready.push(useRealmStatus().ready);
+      return null;
+    }
+    await settled(() => {
+      render(
+        <RealmProvider client={client}>
+          <Record />
+        </RealmProvider>,
+      );
+    });
+    expect(ready[0]).toBe(true);
+    expect(ready).not.toContain(false);
   });
 
   it('keeps running a client the application started, and one another provider uses', async () => {
@@ -294,10 +315,9 @@ describe('offline start', () => {
     realm.setHang(true);
     seen.length = 0;
     flags.length = 0;
-    view.rerender(tree({ key: 'vip' }, true));
-    await vi.waitFor(() => expect(client.contextKey()).toBe(contextKeyOf({ key: 'vip' })));
-    await vi.waitFor(() => expect(view.text()).toBe('loading cache beta=true'.repeat(2)));
-    await new Promise((r) => setTimeout(r, 50));
+    await settled(() => view.rerender(tree({ key: 'vip' }, true)));
+    expect(client.contextKey()).toBe(contextKeyOf({ key: 'vip' }));
+    expect(view.text()).toBe('loading cache beta=true'.repeat(2));
     // never the fallback, nor the previous context's values
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.filter((t) => t !== 'loading cache beta=true')).toEqual([]);

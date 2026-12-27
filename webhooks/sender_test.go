@@ -276,6 +276,21 @@ func TestWebhooksDoNotWaitForEachOther(t *testing.T) {
 	})
 }
 
+// TestSchedulesCauseNoCalls checks that only the write of a schedule causes a
+// call, and not its start or end, which the website's SDK tells it.
+func TestSchedulesCauseNoCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		site := &website{}
+		s := newServer(t, newMemory(), site.as("a"), "/prod/a/").start()
+		now := time.Now()
+		s.write("/prod/a/", fmt.Sprintf(`{"rules":{"banner":{"type":"boolean","value":false,"targeting":[
+			{"value":true,"schedule":{"start":%q,"end":%q}}]}}}`,
+			now.Add(time.Minute).Format(time.RFC3339), now.Add(2*time.Minute).Format(time.RFC3339)), now)
+		time.Sleep(3 * time.Minute)
+		checkCalls(t, site.received(), []string{"/prod/a/"})
+	})
+}
+
 // TestStorageDown checks that notes survive storage that fails, before a call
 // and right after one, and are sent, or deleted, once it is back.
 func TestStorageDown(t *testing.T) {

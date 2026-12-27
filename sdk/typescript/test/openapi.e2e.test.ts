@@ -66,6 +66,9 @@ async function send(
   return x;
 }
 
+/** The data in x's response envelope. */
+const dataOf = <T = unknown>(x: Exchange) => (JSON.parse(x.body) as { data: T }).data;
+
 const json = (body: unknown): RequestInit => ({ body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
 const sent = (name: string) => (events: ServerSentEvent[]) => events.some((e) => e.event === name);
 
@@ -125,10 +128,15 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
     expect(chamber.status).toBe(200);
 
     expect((await send(`${base}gone/`, { method: 'POST', ...json({ rules: {} }) })).status).toBe(201);
-    const tree = send(`${base}?subtree=true&watch=true`, { until: sent('deleted') });
-    // once the snapshot is sent, a deletion follows it
-    setTimeout(() => void send(`${base}gone/`, { method: 'DELETE' }), 300);
-    const { events } = await tree;
+    let deletion: Promise<Exchange> | undefined;
+    const { events } = await send(`${base}?subtree=true&watch=true`, {
+      until: (events) => {
+        // once the snapshot is sent, a deletion follows it
+        if (sent('synced')(events)) deletion ??= send(`${base}gone/`, { method: 'DELETE' });
+        return sent('deleted')(events);
+      },
+    });
+    expect((await deletion)?.status).toBe(204);
     expect(events!.map((e) => e.event)).toContain('synced');
   });
 
@@ -146,7 +154,7 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
     const history = `${address}/v1/history/contract/child/`;
     const list = await send(history);
     expect(list.status).toBe(200);
-    const [latest] = JSON.parse(list.body).data as { revision: number; onBehalfOf?: string }[];
+    const [latest] = dataOf<{ revision: number; onBehalfOf?: string }[]>(list);
     expect(latest!.onBehalfOf).toBe('manager@tenant.example');
     expect((await send(`${history}?revision=${latest!.revision}`)).status).toBe(200);
     expect((await send(`${history}?revision=0`)).status).toBe(400);
@@ -189,7 +197,7 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
     expect((await send(`${adminAddress}/v1/keys`, { token: adminKey })).status).toBe(200);
     const created = await send(`${adminAddress}/v1/keys`, { method: 'POST', token: adminKey, ...json({ name: 'contract', access: 'read', path: '/contract/' }) });
     expect(created.status).toBe(201);
-    const { key, token } = JSON.parse(created.body).data as { key: { id: string }; token: string };
+    const { key, token } = dataOf<{ key: { id: string }; token: string }>(created);
     expect((await send(`${adminAddress}/v1/keys`, { token })).status).toBe(403);
     expect((await send(`${adminAddress}/v1/keys`, { method: 'POST', token: adminKey, ...json({ name: '', access: 'read' }) })).status).toBe(400);
 
@@ -200,13 +208,13 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
       ...json({ name: 'onboarding', access: 'write', path: '/contract/', catalog: true }),
     });
     expect(labeler.status).toBe(201);
-    const { key: labelKey, token: labelToken } = JSON.parse(labeler.body).data as { key: { id: string; catalog?: boolean }; token: string };
+    const { key: labelKey, token: labelToken } = dataOf<{ key: { id: string; catalog?: boolean }; token: string }>(labeler);
     expect(labelKey.catalog).toBe(true);
     expect((await send(`${adminAddress}/v1/auth/me`, { token: labelToken })).status).toBe(200);
     const attribute = `${adminAddress}/v1/catalog/contract-location`;
     const labeled = await send(attribute, { method: 'PATCH', token: labelToken, ...json({ values: { l1: 'Location 1' } }) });
     expect(labeled.status).toBe(200);
-    expect(JSON.parse(labeled.body).data).toEqual({ values: { l1: 'Location 1' } });
+    expect(dataOf(labeled)).toEqual({ values: { l1: 'Location 1' } });
     expect((await send(attribute, { token: labelToken })).status).toBe(403);
     expect((await send(attribute, { method: 'DELETE', token: adminKey })).status).toBe(204);
 
@@ -229,10 +237,10 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
       ...json({ name: 'contract-delegate', access: 'write', path: '/contract-delegate/', delegate: true }),
     });
     expect(created.status).toBe(201);
-    const { key, token } = JSON.parse(created.body).data as { key: { id: string; delegate?: boolean }; token: string };
+    const { key, token } = dataOf<{ key: { id: string; delegate?: boolean }; token: string }>(created);
     expect(key.delegate).toBe(true);
     expect((await send(`${adminAddress}/v1/keys`, { token: adminKey })).status).toBe(200);
-    expect(JSON.parse((await send(`${adminAddress}/v1/auth/me`, { token })).body).data.user.delegate).toBe(true);
+    expect(dataOf<{ user: { delegate?: boolean } }>(await send(`${adminAddress}/v1/auth/me`, { token })).user.delegate).toBe(true);
 
     const chamber = `${adminAddress}/v1/chambers/contract-delegate/`;
     const body = JSON.stringify({ rules: { beta: { type: 'boolean', value: true } } });
@@ -242,9 +250,9 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
     expect((await send(chamber, { method: 'PATCH', token: adminKey, body, headers: naming('manager@tenant.example') })).status).toBe(403);
 
     const history = `${adminAddress}/v1/history/contract-delegate/`;
-    const [latest] = JSON.parse((await send(history, { token })).body).data as { revision: number; actor: string; onBehalfOf?: string }[];
+    const [latest] = dataOf<{ revision: number; actor: string; onBehalfOf?: string }[]>(await send(history, { token }));
     expect(latest).toMatchObject({ actor: `key:contract-delegate (${key.id})`, onBehalfOf: 'manager@tenant.example' });
-    const one = JSON.parse((await send(`${history}?revision=${latest!.revision}`, { token })).body).data as { onBehalfOf?: string };
+    const one = dataOf<{ onBehalfOf?: string }>(await send(`${history}?revision=${latest!.revision}`, { token }));
     expect(one.onBehalfOf).toBe('manager@tenant.example');
 
     expect((await send(chamber, { method: 'DELETE', token, headers: naming('manager@tenant.example') })).status).toBe(204);
@@ -254,12 +262,12 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
   it('serves the access log', async () => {
     const created = await send(`${adminAddress}/v1/keys`, { method: 'POST', token: adminKey, ...json({ name: 'contract-log', access: 'read' }) });
     expect(created.status).toBe(201);
-    const { key, token } = JSON.parse(created.body).data as { key: { id: string }; token: string };
+    const { key, token } = dataOf<{ key: { id: string }; token: string }>(created);
     expect((await send(`${adminAddress}/v1/keys/${key.id}`, { method: 'DELETE', token: adminKey })).status).toBe(204);
 
     const log = await send(`${adminAddress}/v1/access?limit=2`, { token: adminKey });
     expect(log.status).toBe(200);
-    const page = JSON.parse(log.body).data as { entries: { seq: number; kind: string; signedBy?: string }[]; signingKey: string };
+    const page = dataOf<{ entries: { seq: number; kind: string; signedBy?: string }[]; signingKey: string }>(log);
     expect(page.signingKey).toMatch(/^[0-9a-f]{16}$/);
     expect(page.entries.map((e) => e.kind)).toEqual(['keyRevoked', 'keyCreated']);
     expect(page.entries.every((e) => e.signedBy === page.signingKey)).toBe(true);
@@ -277,17 +285,17 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
   it('manages stored grants', async () => {
     const added = await send(`${adminAddress}/v1/grants`, { method: 'POST', token: adminKey, ...json({ role: 'editor', emails: ['dev@example.com'], paths: ['/contract/'] }) });
     expect(added.status).toBe(201);
-    const { id } = JSON.parse(added.body).data as { id: string };
+    const { id } = dataOf<{ id: string }>(added);
     const list = await send(`${adminAddress}/v1/grants`, { token: adminKey });
     expect(list.status).toBe(200);
-    expect((JSON.parse(list.body).data as { id?: string }[]).map((g) => g.id)).toContain(id);
+    expect(dataOf<{ id?: string }[]>(list).map((g) => g.id)).toContain(id);
     expect((await send(`${adminAddress}/v1/grants`, { method: 'POST', token: adminKey, ...json({ role: 'admin', emails: ['dev@example.com'] }) })).status).toBe(400);
     expect((await send(`${adminAddress}/v1/grants/${id}`, { method: 'DELETE', token: adminKey })).status).toBe(204);
     expect((await send(`${adminAddress}/v1/grants/${id}`, { method: 'DELETE', token: adminKey })).status).toBe(404);
 
     // each change is an entry of the access log
     const log = await send(`${adminAddress}/v1/access?limit=2`, { token: adminKey });
-    expect((JSON.parse(log.body).data as { entries: { kind: string }[] }).entries.map((e) => e.kind)).toEqual(['grantRemoved', 'grantAdded']);
+    expect(dataOf<{ entries: { kind: string }[] }>(log).entries.map((e) => e.kind)).toEqual(['grantRemoved', 'grantAdded']);
   });
 
   it('serves the sign-in routes', async () => {

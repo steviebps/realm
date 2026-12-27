@@ -42,6 +42,9 @@ type conformance struct {
 			Expect map[string]json.RawMessage `json:"expect"`
 			// Rules, when present, names the rule that serves each flag.
 			Rules map[string]string `json:"rules"`
+			// NextChange, when present, is the next time a schedule starts
+			// or ends after Now, or null when none does.
+			NextChange json.RawMessage `json:"nextChange"`
 		} `json:"contexts"`
 	} `json:"cases"`
 	// Refused holds chambers every SDK must refuse to read.
@@ -118,7 +121,7 @@ func TestConformance(t *testing.T) {
 			for i, cc := range tc.Contexts {
 				ec := EvaluationContext{Key: cc.Context.Key, Attributes: cc.Context.Attributes}.withDefaults(tc.Defaults)
 				ec.at = cc.Now
-				got, _ := tc.Chamber.Evaluate(ec)
+				got, next := tc.Chamber.Evaluate(ec)
 				if len(got) != len(cc.Expect) {
 					t.Errorf("context %d: evaluated %d flags, want %d", i, len(got), len(cc.Expect))
 				}
@@ -134,6 +137,15 @@ func TestConformance(t *testing.T) {
 				for key, want := range cc.Rules {
 					if have := got[key].Rule(); have != want {
 						t.Errorf("context %d: %s is served by rule %q, want %q", i, key, have, want)
+					}
+				}
+				if cc.NextChange != nil {
+					var want time.Time // zero for null
+					if err := json.Unmarshal(cc.NextChange, &want); err != nil {
+						t.Fatal(err)
+					}
+					if !next.Equal(want) {
+						t.Errorf("context %d: next change at %v, want %s", i, next, cc.NextChange)
 					}
 				}
 			}

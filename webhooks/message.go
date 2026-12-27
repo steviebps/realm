@@ -17,8 +17,7 @@ const ChambersChanged = "chambers.changed"
 // Message is the body of a call.
 type Message struct {
 	Type string `json:"type"`
-	// Timestamp is when the newest of the changes was saved, or the sender
-	// saw its schedule start or end.
+	// Timestamp is when the newest of the changes was saved.
 	Timestamp time.Time   `json:"timestamp"`
 	Data      MessageData `json:"data"`
 }

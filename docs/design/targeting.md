@@ -226,8 +226,9 @@ afternoon:
   on time too. One-shot evaluations and polling clients see it at their next
   request.
 - An application that caches what it built from flag values needs to know when
-  they change. The SDKs that evaluate locally will say so, with `validUntil`
-  ([design](webhooks.md#schedules); not built yet).
+  they change. The SDKs that evaluate locally say so, with `ValidUntil(ctx)`
+  (Go) and `pin(context).validUntil()` (TypeScript)
+  ([design](webhooks.md#schedules)).
 - Windows are one-off. Recurring windows (every Wednesday 2–5pm) would need a
   time zone and its daylight-saving rules; they are not supported yet.
 

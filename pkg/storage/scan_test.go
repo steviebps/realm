@@ -400,10 +400,11 @@ func TestGetInOrder(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read of %s: %v", keys[0], err)
 				}
+				synctest.Wait() // until as many reads are in flight as may be
 				break
 			}
-			if s, c := started.Load(), canceled.Load(); c == 0 || s != c+1 {
-				t.Errorf("%d reads started, %d canceled; want every one after the first canceled before getInOrder returns", s, c)
+			if s, c := started.Load(), canceled.Load(); c < scanFetchWindow || s != c+1 {
+				t.Errorf("%d reads started, %d canceled; want every one after the first, at least %d, canceled before getInOrder returns", s, c, scanFetchWindow)
 			}
 		})
 	})
