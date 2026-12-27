@@ -9,6 +9,53 @@ linters:
     - unused
     - misspell
     - unconvert
+    - depguard
+    - forbidigo
+    - nolintlint
+  settings:
+    # A //nolint names its linter and says why, and one that silences
+    # nothing is reported.
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    depguard:
+      rules:
+        logging:
+          files:
+            - $all
+            # an application of its own: it shows the SDK, not realm's logging
+            - "!**/examples/**"
+          deny:
+            - pkg: log$
+              desc: 'log through the context instead: logging.Ctx(ctx), then logger.InfoCtx(ctx) or ErrorCtx(ctx) (helper/logging), so that the line carries its trace and request ID'
+        test-libraries:
+          files:
+            - $test
+          deny:
+            - pkg: github.com/stretchr/testify
+              desc: &stdlib-tests "tests use the standard library's testing package only: compare with ==, reflect.DeepEqual, or slices.Equal, and write a fake by hand (CLAUDE.md, Testing norms)"
+            - pkg: github.com/onsi
+              desc: *stdlib-tests
+            - pkg: github.com/google/go-cmp
+              desc: *stdlib-tests
+            - pkg: github.com/golang/mock
+              desc: *stdlib-tests
+            - pkg: go.uber.org/mock
+              desc: *stdlib-tests
+            - pkg: github.com/frankban/quicktest
+              desc: *stdlib-tests
+            - pkg: gotest.tools
+              desc: *stdlib-tests
+    forbidigo:
+      # with types, so that the builtins are told from a field or variable
+      # named print
+      analyze-types: true
+      forbid:
+        - pattern: ^fmt\.Print(|f|ln)$
+          msg: &no-print 'log through the context instead (logging.Ctx(ctx), helper/logging); a command writes its output to cmd.OutOrStdout() with fmt.Fprint, so that tests can read it'
+        - pattern: ^(print|println)$
+          pkg: ^$
+          msg: *no-print
   exclusions:
     generated: lax
     presets:
