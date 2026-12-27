@@ -12,7 +12,7 @@ func TestDirSleeps(t *testing.T) {
 	tests := []struct {
 		name  string
 		files map[string]string
-		want  []sleep
+		want  []finding
 	}{
 		{
 			name: "a sleep in a test on the real clock",
@@ -28,7 +28,7 @@ func TestA(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 }
 `},
-			want: []sleep{{file: "a_test.go", line: 10, fn: "TestA", what: "time.Sleep"}},
+			want: []finding{{file: "a_test.go", line: 10, fn: "TestA", what: "time.Sleep"}},
 		},
 		{
 			name: "a sleep in a bubble",
@@ -121,7 +121,7 @@ func TestB(t *testing.T) { settle() }
 
 func settle() { time.Sleep(time.Millisecond) }
 `},
-			want: []sleep{{file: "a_test.go", line: 15, fn: "settle", what: "time.Sleep"}},
+			want: []finding{{file: "a_test.go", line: 13, fn: "TestB", through: "settle"}},
 		},
 		{
 			name: "a helper nothing names",
@@ -131,7 +131,7 @@ import "time"
 
 func unused() { time.Sleep(time.Millisecond) }
 `},
-			want: []sleep{{file: "a_test.go", line: 5, fn: "unused", what: "time.Sleep"}},
+			want: []finding{{file: "a_test.go", line: 5, fn: "unused", what: "time.Sleep"}},
 		},
 		{
 			name: "helpers that call themselves and each other, reached only from a bubble",
@@ -180,7 +180,7 @@ func retry(n int) {
 	}
 }
 `},
-			want: []sleep{{file: "a_test.go", line: 11, fn: "retry", what: "time.Sleep"}},
+			want: []finding{{file: "a_test.go", line: 8, fn: "TestA", through: "retry"}},
 		},
 		{
 			name: "outside the bubble of a test that opens one",
@@ -206,11 +206,11 @@ func TestA(t *testing.T) {
 
 func settle() { time.Sleep(time.Millisecond) }
 `},
-			want: []sleep{
+			want: []finding{
 				{file: "a_test.go", line: 10, fn: "TestA", what: "time.Sleep"},
 				{file: "a_test.go", line: 11, fn: "TestA", what: "time.Sleep"},
+				{file: "a_test.go", line: 12, fn: "TestA", through: "settle"},
 				{file: "a_test.go", line: 14, fn: "TestA", what: "time.Sleep"},
-				{file: "a_test.go", line: 21, fn: "settle", what: "time.Sleep"},
 			},
 		},
 		{
@@ -241,7 +241,7 @@ func TestA(t *testing.T) {
 
 func poll(func()) {}
 `},
-			want: []sleep{
+			want: []finding{
 				{file: "a_test.go", line: 11, fn: "TestA", what: "time.Sleep"},
 				{file: "a_test.go", line: 12, fn: "TestA", what: "time.Sleep"},
 				{file: "a_test.go", line: 15, fn: "TestA", what: "time.Sleep"},
@@ -285,7 +285,7 @@ func TestB(t *testing.T) {
 
 func poll(func()) {}
 `},
-			want: []sleep{
+			want: []finding{
 				{file: "a_test.go", line: 10, fn: "TestA", what: "time.Sleep"},
 				{file: "a_test.go", line: 12, fn: "TestA", what: "time.Sleep"},
 				{file: "a_test.go", line: 23, fn: "TestA", what: "time.Sleep"},
@@ -311,7 +311,7 @@ func TestA(t *testing.T) {
 
 func poll(func()) {}
 `},
-			want: []sleep{{file: "a_test.go", line: 13, fn: "TestA", what: "time.Sleep"}},
+			want: []finding{{file: "a_test.go", line: 13, fn: "TestA", what: "time.Sleep"}},
 		},
 		{
 			name: "a bubble opened through a function that hands its parameter on",
@@ -370,7 +370,7 @@ func settle() { time.Sleep(time.Millisecond) }
 
 func wait() { time.Sleep(time.Millisecond) }
 `},
-			want: []sleep{{file: "a_test.go", line: 25, fn: "wait", what: "time.Sleep"}},
+			want: []finding{{file: "a_test.go", line: 25, fn: "wait", what: "time.Sleep"}},
 		},
 		{
 			name: "other spellings of a sleep",
@@ -392,16 +392,18 @@ func TestA(t *testing.T) {
 	case <-done:
 		<-time.After(time.Second)
 	}
+	_ = <-time.After(time.Second)
 }
 
 func TestB(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) { <-time.After(time.Hour) })
 }
 `},
-			want: []sleep{
+			want: []finding{
 				{file: "a_test.go", line: 10, fn: "TestA", what: "time.Sleep"},
 				{file: "a_test.go", line: 12, fn: "TestA", what: "<-time.After"},
 				{file: "a_test.go", line: 17, fn: "TestA", what: "<-time.After"},
+				{file: "a_test.go", line: 19, fn: "TestA", what: "<-time.After"},
 			},
 		},
 		{
@@ -419,7 +421,7 @@ func (f fake) Put() { time.Sleep(f.delay) }
 
 var slow = func() { time.Sleep(time.Second) }
 `},
-			want: []sleep{
+			want: []finding{
 				{file: "a_test.go", line: 7, fn: "fake.Get", what: "time.Sleep"},
 				{file: "a_test.go", line: 9, fn: "fake.Put", what: "time.Sleep"},
 				{file: "a_test.go", line: 11, fn: "slow", what: "time.Sleep"},
@@ -464,10 +466,140 @@ func c() {
 	time.Sleep(time.Second)
 }
 `},
-			want: []sleep{
+			want: []finding{
 				{file: "a_test.go", line: 6, fn: "a", what: "time.Sleep", note: "its //sleepcheck:allow gives no reason"},
+				{file: "a_test.go", line: 10, note: "a //sleepcheck:allow with nothing to allow"},
 				{file: "a_test.go", line: 12, fn: "b", what: "time.Sleep"},
 				{file: "a_test.go", line: 17, fn: "c", what: "time.Sleep"},
+			},
+		},
+		{
+			name: "a helper's sleep is allowed by each test that uses it, not at the helper",
+			files: map[string]string{"a_test.go": `package a
+
+import (
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestA(t *testing.T) { eventually(ready) }
+
+func TestB(t *testing.T) {
+	eventually(ready) //sleepcheck:allow a real server reports no event
+}
+
+func TestC(t *testing.T) {
+	wait := func() { waitReady() }
+	wait()
+}
+
+func TestD(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { waitReady() })
+}
+
+func waitReady() { eventually(ready) }
+
+func eventually(cond func() bool) {
+	for !cond() {
+		time.Sleep(time.Millisecond) //sleepcheck:allow a pause between polls
+	}
+}
+
+func ready() bool { return true }
+`},
+			want: []finding{
+				{file: "a_test.go", line: 9, fn: "TestA", through: "eventually"},
+				{file: "a_test.go", line: 16, fn: "TestC", through: "waitReady"},
+				{file: "a_test.go", line: 28, note: "a //sleepcheck:allow with nothing to allow"},
+			},
+		},
+		{
+			name: "helpers held in package-level variables",
+			files: map[string]string{"a_test.go": `package a
+
+import (
+	"testing"
+	"time"
+)
+
+var eventually = func(cond func() bool) {
+	for !cond() {
+		time.Sleep(time.Millisecond) //sleepcheck:allow a pause between polls
+	}
+}
+
+var nap = time.Sleep
+
+var wait = eventually
+
+var helpers = struct{ wait func(func() bool) }{wait: eventually}
+
+func TestA(t *testing.T) { eventually(ready) }
+
+func TestB(t *testing.T) { nap(time.Second) }
+
+func TestC(t *testing.T) { wait(ready) }
+
+func TestD(t *testing.T) { helpers.wait(ready) }
+
+func ready() bool { return true }
+`},
+			want: []finding{
+				{file: "a_test.go", line: 10, note: "a //sleepcheck:allow with nothing to allow"},
+				{file: "a_test.go", line: 20, fn: "TestA", through: "eventually"},
+				{file: "a_test.go", line: 22, fn: "TestB", through: "nap"},
+				{file: "a_test.go", line: 24, fn: "TestC", through: "wait"},
+				{file: "a_test.go", line: 26, fn: "TestD", through: "helpers"},
+			},
+		},
+		{
+			name: "helpers in a file of the package that is not a test file",
+			files: map[string]string{
+				"a_test.go": `package a
+
+import "testing"
+
+func TestA(t *testing.T) { settle(t) }
+`,
+				"support.go": `package a
+
+import (
+	"testing"
+	"time"
+)
+
+func settle(t *testing.T) { time.Sleep(time.Millisecond) }
+
+func Settle(t *testing.T) { time.Sleep(time.Millisecond) }
+`,
+			},
+			want: []finding{
+				{file: "a_test.go", line: 5, fn: "TestA", through: "settle"},
+				{file: "support.go", line: 10, fn: "Settle", what: "time.Sleep"},
+			},
+		},
+		{
+			name: "allows with nothing to allow",
+			files: map[string]string{"a_test.go": `package a
+
+import (
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestA(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Second) //sleepcheck:allow the clock is the bubble's
+	})
+	//sleepcheck:allow nothing follows
+	t.Log("done")
+}
+`},
+			want: []finding{
+				{file: "a_test.go", line: 11, note: "a //sleepcheck:allow with nothing to allow"},
+				{file: "a_test.go", line: 13, note: "a //sleepcheck:allow with nothing to allow"},
 			},
 		},
 		{
@@ -489,7 +621,7 @@ func TestA(t *testing.T) {
 	stdtime.Sleep(stdtime.Second)
 }
 `},
-			want: []sleep{{file: "a_test.go", line: 15, fn: "TestA", what: "time.Sleep"}},
+			want: []finding{{file: "a_test.go", line: 15, fn: "TestA", what: "time.Sleep"}},
 		},
 		{
 			// same-named helpers of the two packages a directory's tests
@@ -522,7 +654,7 @@ func TestOut(t *testing.T) { settle() }
 func settle() { time.Sleep(time.Millisecond) }
 `,
 			},
-			want: []sleep{{file: "out_test.go", line: 10, fn: "settle", what: "time.Sleep"}},
+			want: []finding{{file: "out_test.go", line: 8, fn: "TestOut", through: "settle"}},
 		},
 	}
 	for _, tt := range tests {
@@ -560,23 +692,36 @@ func TestX(t *testing.T) {
 }
 `
 
-func TestFindSleepsWalksTestFilesOnly(t *testing.T) {
+const supportsTests = `package support
+
+import (
+	"testing"
+	"time"
+)
+
+func Settle(t *testing.T) { time.Sleep(time.Millisecond) }
+`
+
+// TestFindSleepsWalksTestCode: the test files, and the other files that
+// import testing, outside the directories the go tool skips.
+func TestFindSleepsWalksTestCode(t *testing.T) {
 	root := t.TempDir()
-	for _, name := range []string{
-		"x_test.go",
-		"deep/er/x_test.go",
-		"x.go",
-		"node_modules/dep/x_test.go",
-		"vendor/dep/x_test.go",
-		"testdata/x_test.go",
-		".cache/x_test.go",
-		"_skipped/x_test.go",
+	for name, content := range map[string]string{
+		"x_test.go":                  sleepsOnRealClock,
+		"deep/er/x_test.go":          sleepsOnRealClock,
+		"deep/support/support.go":    supportsTests,
+		"x.go":                       "package x\n\nimport \"time\"\n\nfunc Wait() { time.Sleep(time.Second) }\n",
+		"node_modules/dep/x_test.go": sleepsOnRealClock,
+		"vendor/dep/x_test.go":       sleepsOnRealClock,
+		"testdata/x_test.go":         sleepsOnRealClock,
+		".cache/x_test.go":           sleepsOnRealClock,
+		"_skipped/x_test.go":         sleepsOnRealClock,
 	} {
 		file := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(file, []byte(sleepsOnRealClock), 0o644); err != nil {
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -584,12 +729,13 @@ func TestFindSleepsWalksTestFilesOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []sleep{
+	want := []finding{
 		{file: "deep/er/x_test.go", line: 9, fn: "TestX", what: "time.Sleep"},
+		{file: "deep/support/support.go", line: 8, fn: "Settle", what: "time.Sleep"},
 		{file: "x_test.go", line: 9, fn: "TestX", what: "time.Sleep"},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("sleeps:\n got %+v\nwant %+v", got, want)
+		t.Errorf("findings:\n got %+v\nwant %+v", got, want)
 	}
 }
 
@@ -622,6 +768,13 @@ func TestRun(t *testing.T) {
 	write(strings.Replace(sleepsOnRealClock, "(time.Millisecond)", "(time.Millisecond) //sleepcheck:allow a slow backend", 1))
 	if out, code := check(); code != 0 || out != "" {
 		t.Errorf("an allowed sleep: exit %d, output:\n%s", code, out)
+	}
+
+	write(strings.Replace(sleepsOnRealClock, "time.Sleep(time.Millisecond)", "pause()", 1) + "\nfunc pause() { time.Sleep(time.Millisecond) //sleepcheck:allow a pause\n}\n")
+	out, code = check()
+	if code != 1 || !strings.Contains(out, "x_test.go:9: TestX waits on the real clock: it uses pause, which sleeps, outside a synctest bubble\n") ||
+		!strings.Contains(out, "x_test.go:12: a //sleepcheck:allow with nothing to allow\n") {
+		t.Errorf("a sleep through a helper: exit %d, output:\n%s", code, out)
 	}
 
 	write("package")
