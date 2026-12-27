@@ -44,7 +44,7 @@ func uiHandler(fsys fs.FS) http.Handler {
 		}
 		index, err := fs.ReadFile(fsys, "index.html")
 		if err != nil {
-			http.NotFound(w, r)
+			http.NotFound(w, r) //nolint:forbidigo // a page of the UI, not an API response
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -165,7 +165,7 @@ func withCORS(prefix string, h http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Methods", "POST")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 			w.Header().Set("Access-Control-Max-Age", "600")
-			w.WriteHeader(http.StatusNoContent)
+			w.WriteHeader(http.StatusNoContent) //nolint:forbidigo // a CORS preflight's answer is its headers: it carries no envelope
 			return
 		}
 		h.ServeHTTP(w, r)

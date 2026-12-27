@@ -286,7 +286,7 @@ func startStream(w http.ResponseWriter) *streamConn {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(http.StatusOK) //nolint:forbidigo // a stream's response starts here, before its first event
 	if !c.write("") {
 		c.close()
 		return nil

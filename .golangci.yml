@@ -66,6 +66,14 @@ linters:
         - pattern: ^(print|println)$
           pkg: ^$
           msg: *no-print
+        # The two below hold in http/ only (see exclusions): each names the
+        # files that own what it refuses.
+        - pattern: ^http\.(ResponseWriter\.WriteHeader|Error|NotFound)$
+          pkg: ^net/http$
+          msg: 'answer a failed request with respondErr(ctx, w, err), and add its status to errorStatus (http/errors.go); answer any other with handleOk, handleOkJSON, or handleJSON (http/respond.go)'
+        - pattern: ^storage\.Update(JSON)?$
+          pkg: ^github\.com/steviebps/realm/pkg/storage$
+          msg: 'change a chamber through chamberWriter.Write (http/write.go), which also records history and leaves the webhooks'' notes; metadata changes belong in http/meta.go'
   exclusions:
     generated: lax
     presets:
@@ -82,6 +90,25 @@ linters:
         linters:
           - revive
         text: '^exported:'
+      # Who may write a response's status, and who may change storage, are
+      # rules of the server's handlers, which tests are free of. Each text
+      # is a part of the rule's message above.
+      - path-except: ^http/
+        linters:
+          - forbidigo
+        text: respondErr|chamberWriter\.Write
+      - path: ^http/.*_test\.go$
+        linters:
+          - forbidigo
+        text: respondErr|chamberWriter\.Write
+      - path: ^http/(errors|respond|lifecycle)\.go$
+        linters:
+          - forbidigo
+        text: respondErr
+      - path: ^http/(write|meta)\.go$
+        linters:
+          - forbidigo
+        text: chamberWriter\.Write
 
 formatters:
   enable:

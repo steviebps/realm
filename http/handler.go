@@ -5,7 +5,6 @@ package http
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,7 +23,6 @@ import (
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/sdk/schema"
-	"github.com/steviebps/realm/utils"
 	"github.com/steviebps/realm/webhooks"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
@@ -347,50 +345,6 @@ func wrapCommonHandler(next http.Handler) http.Handler {
 	})
 }
 
-func createResponseWithErrors(data json.RawMessage, errors []string) api.HTTPErrorAndDataResponse {
-	response := api.HTTPErrorAndDataResponse{}
-	if data != nil {
-		response.Data = data
-	}
-	if len(errors) > 0 {
-		response.Errors = errors
-	}
-
-	return response
-}
-
-func handleOk(w http.ResponseWriter, body interface{}) {
-	w.Header().Set("Content-Type", "application/json")
-	if body == nil {
-		w.WriteHeader(http.StatusNoContent)
-	} else {
-		w.WriteHeader(http.StatusOK)
-		_ = utils.WriteInterfaceWith(w, body, true)
-	}
-}
-
-// handleOkJSON marshals v as the response data, or responds 500 if it cannot.
-func handleOkJSON(ctx context.Context, w http.ResponseWriter, v any) {
-	handleJSON(ctx, w, http.StatusOK, v)
-}
-
-// handleJSON marshals v as the response data with status, or responds 500 if
-// it cannot.
-func handleJSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		respondErr(ctx, w, err)
-		return
-	}
-	handleWithStatus(w, status, createResponseWithErrors(raw, nil))
-}
-
-func handleWithStatus(w http.ResponseWriter, status int, body interface{}) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = utils.WriteInterfaceWith(w, body, true)
-}
-
 func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, trees *subtrees) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
@@ -587,8 +541,7 @@ func setRevision(w http.ResponseWriter, rev uint64) {
 
 // handleHealth reports that the server is up and serving requests.
 func handleHealth(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte("ok\n"))
+	respondText(w, http.StatusOK, "ok")
 }
 
 // readyTimeout bounds the storage check behind GET /readyz.
@@ -633,22 +586,19 @@ func handleReady(strg storage.Storage, draining <-chan struct{}) http.HandlerFun
 		return lastErr
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		select {
 		case <-draining:
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte("draining\n"))
+			respondText(w, http.StatusServiceUnavailable, "draining")
 			return
 		default:
 		}
 		if err := check(r.Context()); err != nil {
 			logging.Ctx(r.Context()).WarnCtx(r.Context()).Str("error", err.Error()).Msg("readiness check failed")
-			w.WriteHeader(http.StatusServiceUnavailable)
 			// the cause can name storage internals: it is logged, not sent
-			_, _ = w.Write([]byte("storage unavailable\n"))
+			respondText(w, http.StatusServiceUnavailable, "storage unavailable")
 			return
 		}
-		_, _ = w.Write([]byte("ok\n"))
+		respondText(w, http.StatusOK, "ok")
 	}
 }
 
