@@ -462,9 +462,8 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   orders by time, the test sets the times (in a synctest bubble, a sleep
   between the two), never counting on two `time.Now()` calls to differ.
 - **Repeat what you add.** Each test a change adds or edits passes
-  `make stress` (step 6 of "How a change is made"), and CI's `stress` job
-  runs it 20 times on every OS. `/code-review` (step 4) holds a change's
-  tests to these norms.
+  `make stress` (step 6 of "How a change is made"). `/code-review` (step 4)
+  holds a change's tests to these norms.
 - The S3 integration test runs only when `REALM_S3_TEST_ENDPOINT` and
   `REALM_S3_TEST_BUCKET` are set (see `pkg/storage/s3_test.go`); the GCS one
   only when `REALM_GCS_TEST_BUCKET` is set (with `STORAGE_EMULATOR_HOST` for
@@ -529,10 +528,9 @@ reason.
    review's fixes.
 6. **Verify**, after the review's fixes and the simplify pass:
    `make test-race` and `make lint` for a Go change, and
-   `make stress PKG=… RUN=…` for each package whose tests it adds or edits
-   (`go run ./scripts/changedtests` lists them, as CI's `stress` job runs
-   them); `make sdk-test` or
-   `make ui-test` when the change reaches the TypeScript SDK or the UI;
+   `make stress PKG=… RUN=…` for each package whose tests it adds or edits;
+   `make sdk-test` or `make ui-test` when the change reaches the TypeScript
+   SDK or the UI;
    `make e2e` for a change to evaluation, the HTTP API, the CLI, or an
    SDK, and when it does not exercise the new behavior, exercise that by
    hand against `make run`. Run the checks that apply in two groups, side
