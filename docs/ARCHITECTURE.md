@@ -1,9 +1,103 @@
 # Architecture
 
 `realm` is a feature-flag / configuration platform. A single Go binary is a
-**server**, a **CLI**, and an importable **Go SDK**. This document explains the
-data model, how a value is resolved, how a request flows through the system, and
-where the project sits relative to its "open-source LaunchDarkly" goal.
+**server**, a **CLI**, and an importable **Go SDK**. This document says what is
+built, and explains the data model, how a value is resolved, how a request
+flows through the system, and where the project sits relative to its
+"open-source LaunchDarkly" goal.
+
+## What is built
+
+- **Flags and chambers.** Flags are grouped into hierarchical **chambers**
+  that inherit from their parents; a parent can **seal** a flag so chambers
+  below it cannot override it. Each flag has a default value and ordered
+  **targeting rules** matched against context attributes (tenant, location,
+  environment, service, semver `version`, `buildSha`, …), each optionally
+  limited to a **deterministic percentage rollout** and/or a one-off
+  **schedule** (a time window). A flag's targeting can be **turned off** (its
+  rules move to `pausedTargeting`, which is never evaluated, so it serves its
+  default). A flag can carry a `description`, `owner`, and `lifecycle`
+  (`temporary` | `permanent`), and **constraints**: a JSON Schema subset its
+  values must satisfy on write, which also binds its definitions in the
+  chambers below (they may tighten, never loosen).
+- **Staying current.** The SDK stays current by **real-time streaming** (SSE,
+  the default) or **polling** (every 15 min by default).
+- **Server and storage.** The server offers ETag optimistic concurrency,
+  per-chamber change history, and an attribute catalog (value → label) for the
+  UI; storage includes S3, Postgres, and etcd, the last two safe for many
+  replicas (writes are version-checked in the database, and every replica
+  streams every change via LISTEN/NOTIFY or an etcd watch).
+- **Auth, which is optional.** Path-scoped read/write **API keys** for SDKs
+  and automation (a key created with the **catalog** capability may also label
+  catalog values; a write key may be a **delegate key**, which names the user
+  it acts for in `X-Realm-On-Behalf-Of`, recorded in history as `onBehalfOf`,
+  the key's unverified claim), an optional **admin key** declared in the
+  config (for headless installs; it manages keys over `/v1/keys`), and
+  optional OIDC / GitHub **sign-in** with viewer / editor / admin roles for
+  the UI, granted by email, domain, GitHub organization, or **group** (an OIDC
+  provider's `groupsClaim`, or GitHub teams, as `<provider>:<group>`), each on
+  every chamber or only beneath a grant's `paths` (per-path roles; admins are
+  realm-wide), in the config or as **stored grants** that admins add and
+  remove at `/v1/grants` and on the UI's Access page (editor or viewer only;
+  they add to the config's).
+- **The access log and secrets.** Every access change (a key created or
+  revoked, a grant stored or removed, a config's access settings loaded) is an
+  entry of the **signed access log** (`/_realm/access/`), hash-chained and
+  signed (ECDSA P-256): realm's API keys and stored grants are what it says,
+  so someone who can only write the storage cannot add one; admins read it,
+  repair it after a failed check, and confirm what a fallback key signed after
+  a rotation, at `/v1/access` and on the UI's Access page (a banner tells them
+  of a failed check). Every server of an install shares one **secret**
+  (`auth.secret`, `realm_secret_…`), from which it derives the key of its
+  cookies and the key that signs the log (HKDF, `auth/secrets.go`); the config
+  lists only admin keys' hashes (`adminKeyHashes`), and refers to every secret
+  (`${NAME}`, `${file:/path}`, `utils.ResolveRef`), refusing one written into
+  it; `realm generate` makes them.
+- **Evaluation for browsers.** Browsers use **server-side evaluation** (`POST
+  /v1/evaluate/<path>`, with public `evaluate` keys) through the **TypeScript
+  SDK** (`sdk/typescript`), which also evaluates locally for Node services,
+  and renders React pages on the server with each user's values
+  (`ServerClient.initialState` → a `BrowserClient`'s `initialState`),
+  hydrating without a mismatch.
+- **Revisions.** Reads, evaluations, and stream events carry the storage
+  revision of the (inherited) chamber (`X-Realm-Revision`, event `id`), which
+  the SDKs expose (`Realm.Revision(ctx)`, `revision()`).
+- **Subtrees and path templates.** A multi-tenant service can read or watch
+  every chamber below a path at once (`?subtree=true`) and pick the chamber
+  for each request from a **path template** such as
+  `/prod/tenants/{tenantId}/{locationId}/` (the deepest path with a chamber
+  wins); subtrees are gzipped, and read with one range read on Postgres, etcd,
+  and boltdb, one listing and reads ten at a time on S3 and GCS, and one pass
+  on bigcache.
+- **Monitoring.** Each value a getter of the Go SDK or the TypeScript
+  `ServerClient` (given a `meter`) returns, and each flag `POST /v1/evaluate`
+  serves (a stream: its first event, then rule changes), counts in the
+  OpenTelemetry counter `realm.flag.evaluations`, by `flag` and `rule` (the
+  serving rule's id, its position `#2`, or `default`; no path, so path
+  templates add no series), so an install can compare a rollout's cohort with
+  the rest; the same getters (the `ServerClient` given a `trace`) set each
+  value on the active span when it records (`realm.rule.<flag>`, and
+  `realm.flag.<flag>` for boolean and number flags), so a tool can split a
+  request's outcome by what it was served.
+- **The API's contract.** An OpenAPI 3.2 document (`sdk/schema/openapi.json`,
+  served at `/v1/openapi.json`, and rendered with the wire schema as a
+  reference page, without scripts, at `/v1/docs`) describes the HTTP API and
+  its streams, and tests hold it to the server's routes and real responses.
+- **Webhooks** (`server.webhooks`) call a website when the values at its
+  chamber paths may have changed, so that it purges the pages it built from
+  them: each write leaves a note in the same `storage.Update`, and one server,
+  elected by a lease on shared storage, calls until the website answers `2xx`.
+  Schedules cause no call: the SDKs say when one next starts or ends
+  (`ValidUntil`), so that a cached page expires then.
+
+**Not yet built:** revisioned streams (resume with `Last-Event-ID`, SDKs
+rejecting stale data); subtrees in the evaluation endpoint; with backends
+other than Postgres and etcd, run one replica.
+
+Each feature's design is in `design/`: [targeting](design/targeting.md),
+[auth](design/auth.md), [evaluation](design/evaluation.md),
+[subtree](design/subtree.md), [constraints](design/constraints.md),
+[monitoring](design/monitoring.md), and [webhooks](design/webhooks.md).
 
 ## Data model
 
