@@ -842,6 +842,8 @@ Both clients take these options:
 - [Server-side evaluation](https://github.com/steviebps/realm/blob/master/docs/design/evaluation.md):
   the endpoint `BrowserClient` uses, which you can also call from other
   languages.
+- [Refresh cached pages](https://github.com/steviebps/realm#refresh-cached-pages):
+  have realm tell a website that caches pages when a flag changes.
 - [Subtrees and path templates](https://github.com/steviebps/realm/blob/master/docs/design/subtree.md).
 - [Issues](https://github.com/steviebps/realm/issues): report a bug or ask a
   question.
