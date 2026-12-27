@@ -3,6 +3,7 @@ import { Webhook } from 'standardwebhooks';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { WebhookMessage } from '../src/index.js';
 import { check } from './contract.js';
+import { defined } from './defined.js';
 
 // A website, and a real realm server whose config has a webhook that calls
 // it (scripts/e2e.sh starts the server): the calls verify with a Standard
@@ -10,7 +11,7 @@ import { check } from './contract.js';
 const address = process.env.REALM_E2E_ADMIN_ADDRESS;
 const adminKey = process.env.REALM_E2E_ADMIN_KEY;
 const port = process.env.REALM_E2E_WEBHOOK_PORT;
-const secret = process.env.REALM_E2E_WEBHOOK_SECRET;
+const secret = process.env.REALM_E2E_WEBHOOK_SECRET ?? '';
 
 interface Call {
   method: string;
@@ -30,7 +31,7 @@ describe.skipIf(!address || !adminKey || !port || !secret)('a website with a web
       let body = '';
       req.on('data', (chunk: Buffer) => (body += chunk.toString()));
       req.on('end', () => {
-        calls.push({ method: req.method!, headers: req.headers, body });
+        calls.push({ method: defined(req.method), headers: req.headers, body });
         res.writeHead(answers.shift() ?? 204).end();
         received();
       });
@@ -56,11 +57,13 @@ describe.skipIf(!address || !adminKey || !port || !secret)('a website with a web
       expect(res.status).toBe(201);
     }
 
-    const [first, second] = await receive(2);
-    for (const { method, headers, body } of [first!, second!]) {
+    const [a, b] = await receive(2);
+    const first = defined(a);
+    const second = defined(b);
+    for (const { method, headers, body } of [first, second]) {
       expect(method).toBe('POST');
       expect(headers['content-type']).toBe('application/json');
-      const message = new Webhook(secret!).verify(body, headers as Record<string, string>) as WebhookMessage;
+      const message = new Webhook(secret).verify(body, headers as Record<string, string>) as WebhookMessage;
       expect(message.type).toBe('chambers.changed');
       // the change above its path reaches everything at and below it
       expect(message.data.paths).toEqual(['/webhooks/site/']);
@@ -72,7 +75,7 @@ describe.skipIf(!address || !adminKey || !port || !secret)('a website with a web
         expect(await check(headers[name], ...operation, 'parameters', String(i), 'schema')).toEqual([]);
       }
     }
-    expect(second!.headers['webhook-id']).toBe(first!.headers['webhook-id']);
-    expect(() => new Webhook(`whsec_${btoa('another secret of 24 byte')}`).verify(first!.body, first!.headers as Record<string, string>)).toThrow();
+    expect(second.headers['webhook-id']).toBe(first.headers['webhook-id']);
+    expect(() => new Webhook(`whsec_${btoa('another secret of 24 byte')}`).verify(first.body, first.headers as Record<string, string>)).toThrow();
   });
 });

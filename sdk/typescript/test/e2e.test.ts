@@ -3,7 +3,7 @@ import { BrowserClient, ServerClient } from '../src/index.js';
 
 // Runs against a real server at REALM_E2E_ADDRESS (see scripts/e2e.sh), which
 // serves the /e2e/ chamber: beta is false by default and true for key "vip".
-const address = process.env.REALM_E2E_ADDRESS;
+const address = process.env.REALM_E2E_ADDRESS ?? '';
 
 async function put(path: string, chamber: unknown) {
   const res = await fetch(`${address}/v1/chambers/${path}`, { method: 'POST', body: JSON.stringify(chamber) });
@@ -13,7 +13,7 @@ async function put(path: string, chamber: unknown) {
 describe.skipIf(!address)('against a real server', () => {
   it('ServerClient evaluates locally and follows changes', async () => {
     await put('e2e/ts/server/', { rules: { msg: { type: 'string', value: 'one' } } });
-    const client = new ServerClient({ address: address!, path: '/e2e/ts/server/' });
+    const client = new ServerClient({ address: address, path: '/e2e/ts/server/' });
     try {
       await client.start();
       expect(client.bool('beta', { key: 'vip' }, false)).toBe(true);
@@ -28,7 +28,7 @@ describe.skipIf(!address)('against a real server', () => {
   });
 
   it('BrowserClient evaluates on the server and re-evaluates on identify', async () => {
-    const client = new BrowserClient({ address: address!, path: '/e2e/', context: { key: 'vip' } });
+    const client = new BrowserClient({ address: address, path: '/e2e/', context: { key: 'vip' } });
     try {
       await client.start();
       expect(client.isReady()).toBe(true);
@@ -53,12 +53,12 @@ describe.skipIf(!address)('against a real server', () => {
       },
     });
     // process-wide attributes would make the render's values differ from the browser's
-    const server = new ServerClient({ address: address!, path: '/e2e/ts/ssr/', attributes: { tier: '3' } });
+    const server = new ServerClient({ address: address, path: '/e2e/ts/ssr/', attributes: { tier: '3' } });
     try {
       await server.start();
       for (const context of [{ key: 'vip' }, { key: 'u1', attributes: { tier: 3 } }, { key: 'u2' }]) {
         const state = server.initialState(context as never);
-        const browser = new BrowserClient({ address: address!, path: '/e2e/ts/ssr/', initialState: state, streaming: false });
+        const browser = new BrowserClient({ address: address, path: '/e2e/ts/ssr/', initialState: state, streaming: false });
         try {
           expect(browser.source()).toBe('render');
           const rendered = browser.allFlags();

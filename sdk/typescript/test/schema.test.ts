@@ -4,6 +4,7 @@ import formats from 'ajv-formats';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { isFlagType, isOperator } from '../src/validate.js';
+import { defined } from './defined.js';
 
 // The wire schema, sdk/schema/realm.schema.json, describes the JSON realm
 // writes and its writes accept. These tests hold it to the TypeScript SDK's
@@ -168,8 +169,8 @@ describe('the wire schema and src/types.ts', () => {
   });
 
   it.each(objects)('%s has the properties of its $defs entry', (name) => {
-    const props = interfaces.get(name)!;
-    const node = schema.$defs[defOf(name)]!;
+    const props = defined(interfaces.get(name));
+    const node = defined(schema.$defs[defOf(name)]);
     expect([...props.keys()].sort()).toEqual(Object.keys(node.properties ?? {}).sort());
     // what the server always writes, the schema requires, and the type does not make optional
     const required = [...props].filter(([, p]) => !p.questionToken).map(([n]) => n);
@@ -177,18 +178,18 @@ describe('the wire schema and src/types.ts', () => {
   });
 
   it.each(enums)('%s lists the values of its $defs entry', (name) => {
-    expect(literals(aliases.get(name))).toEqual([...schema.$defs[name]!.enum!].sort());
+    expect(literals(aliases.get(name))).toEqual([...defined(schema.$defs[name]?.enum)].sort());
   });
 
   it('Schema.type lists the types of $defs/Constraints', () => {
-    expect(literals(interfaces.get('Schema')!.get('type')!.type)).toEqual(
-      [...schema.$defs.Constraints!.properties!.type!.enum!].sort(),
+    expect(literals(interfaces.get('Schema')?.get('type')?.type)).toEqual(
+      [...defined(schema.$defs.Constraints?.properties?.type?.enum)].sort(),
     );
   });
 
   // Their sets hold only values of the types, which list the values of the schema.
   it('reads accept every flag type and operator of the schema', () => {
-    expect(schema.$defs.FlagType!.enum!.filter((t) => !isFlagType(t))).toEqual([]);
-    expect(schema.$defs.Operator!.enum!.filter((op) => !isOperator(op))).toEqual([]);
+    expect(defined(schema.$defs.FlagType?.enum).filter((t) => !isFlagType(t))).toEqual([]);
+    expect(defined(schema.$defs.Operator?.enum).filter((op) => !isOperator(op))).toEqual([]);
   });
 });

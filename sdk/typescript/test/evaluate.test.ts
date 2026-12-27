@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { attribute, copyValue, evaluateChamber, normalizeContext } from '../src/evaluate.js';
+import { attribute, clauseMatches, copyValue, evaluateChamber, normalizeContext } from '../src/evaluate.js';
 import { RealmError } from '../src/transport.js';
-import type { Chamber, EvaluationContext } from '../src/types.js';
+import type { Chamber, Clause, EvaluationContext } from '../src/types.js';
 import { checkChamber } from '../src/validate.js';
 
 // as a JavaScript caller might pass it, with values that are not strings
@@ -116,5 +116,14 @@ describe('copyValue', () => {
   it('returns a value it cannot copy as it is', () => {
     const value = { fn: () => 1 };
     expect(copyValue(value)).toBe(value);
+  });
+});
+
+describe('clauseMatches', () => {
+  it.each([[['latest']], [[null]], [[]]])('throws for a semver bound that is not a version, which reads refuse: %j', (values) => {
+    for (const op of ['semverGte', 'semverLte']) {
+      const clause = { attribute: 'version', op, values } as Clause;
+      expect(() => clauseMatches(clause, { attributes: { version: '1.2.3' } })).toThrow(/is not a valid semantic version/);
+    }
   });
 });

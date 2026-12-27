@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { STATUS_CODES } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ServerClient } from '../src/index.js';
+import { defined } from './defined.js';
 import { fetchFrom } from './fake-realm.js';
 
 // The cases of sdk/conformance/refresh.json, which the Go SDK runs too
@@ -115,7 +116,7 @@ describe('refresh conformance (sdk/conformance/refresh.json)', () => {
     const problems: string[] = [];
     let next = 0;
     let last = Date.now();
-    const serving = () => client!.string('msg', undefined, 'default');
+    const serving = () => defined(client).string('msg', undefined, 'default');
 
     const fetch = fetchFrom((url, init) => {
       const kind = url.searchParams.get('watch') === 'true' ? 'watch' : 'read';
@@ -125,7 +126,7 @@ describe('refresh conformance (sdk/conformance/refresh.json)', () => {
         return answer({ status: 418 }, init?.signal);
       }
       const i = next++;
-      const x = tc.exchanges[i]!;
+      const x = defined(tc.exchanges[i]);
       const elapsed = now - last;
       last = now;
       if (url.pathname !== '/v1/chambers/app/') problems.push(`request ${i + 1}: path ${url.pathname}`);
@@ -135,8 +136,9 @@ describe('refresh conformance (sdk/conformance/refresh.json)', () => {
           `request ${i + 1} (${kind}): ${elapsed} ms after the previous one, want ${x.after[0]} to ${x.after[1]}`,
         );
       }
-      if (i > 0 && serving() !== tc.exchanges[i - 1]!.serves) {
-        problems.push(`before request ${i + 1}, the client serves ${serving()}, want ${tc.exchanges[i - 1]!.serves}`);
+      if (i > 0) {
+        const want = defined(tc.exchanges[i - 1]).serves;
+        if (serving() !== want) problems.push(`before request ${i + 1}, the client serves ${serving()}, want ${want}`);
       }
       return answer(x.respond, init?.signal);
     });
@@ -161,7 +163,7 @@ describe('refresh conformance (sdk/conformance/refresh.json)', () => {
     }
     expect(next, `the client made ${next} of the ${tc.exchanges.length} requests in a day`).toBe(tc.exchanges.length);
     await vi.advanceTimersByTimeAsync(tc.end ?? 0);
-    const want = tc.exchanges.at(-1)!.serves;
+    const want = defined(tc.exchanges.at(-1)).serves;
     if (serving() !== want) problems.push(`after the last exchange, the client serves ${serving()}, want ${want}`);
     expect(problems).toEqual([]);
   });

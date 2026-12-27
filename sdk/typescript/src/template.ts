@@ -37,9 +37,9 @@ export function parseTemplate(template: string): PathTemplate {
   const segments: Segment[] = [];
   for (const part of parts) {
     let segment: Segment;
-    const m = placeholder.exec(part);
-    if (m) {
-      segment = { attribute: m[1]! };
+    const attribute = placeholder.exec(part)?.[1];
+    if (attribute !== undefined) {
+      segment = { attribute };
     } else if (part === '') {
       throw invalid('it has an empty segment');
     } else if (part.includes('{') || part.includes('}')) {

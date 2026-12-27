@@ -4,6 +4,7 @@ import { RealmError, ServerClient, type EvaluationContext } from '../src/index.j
 import { Subtree } from '../src/subtree.js';
 import { NotSubtreeError } from '../src/transport.js';
 import { parseTemplate } from '../src/template.js';
+import { defined } from './defined.js';
 import { errorSpy, fetchFrom } from './fake-realm.js';
 
 // The cases the Go SDK runs too (see docs/design/subtree.md).
@@ -117,7 +118,7 @@ function fakeRealm(read: () => unknown = () => ({ chambers: [] })) {
       controller.enqueue(encoder.encode(text));
     };
     init?.signal?.addEventListener('abort', () => {
-      if (open) controller.error(init.signal!.reason);
+      if (open) controller.error(defined(init.signal).reason);
       open = false;
     });
     const stream: Stream = {
@@ -144,7 +145,7 @@ function fakeRealm(read: () => unknown = () => ({ chambers: [] })) {
     requests,
     streams,
     /** The newest stream. */
-    stream: () => streams.at(-1)!,
+    stream: () => defined(streams.at(-1)),
     setRead: (next: () => unknown) => (state.read = next),
   };
 }
@@ -648,7 +649,7 @@ describe('ServerClient path and template modes', () => {
 
     await Promise.all(clients.map((c) => c.start()));
     expect(answers(template)).toEqual(answers(path));
-    const loaded = answers(path)[1]!;
+    const loaded = defined(answers(path)[1]);
     expect(loaded).toMatchObject({ ready: true, path: '/prod/', revision: 7, beta: true, tier: 'gold' });
     // initial state evaluates as the server's endpoint does: without the process-wide env
     expect(loaded.initial.flags?.beta?.value).toBe(false);

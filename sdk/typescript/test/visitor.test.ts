@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { browserVisitorId, serverVisitorId, type VisitorIdOptions } from '../src/index.js';
+import { defined } from './defined.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const valid = '0b7e3c6a-58d1-4f2e-9a4b-3c2d1e0f9a8b';
@@ -160,7 +161,7 @@ describe('browserVisitorId', () => {
   it("agrees with serverVisitorId through the browser's cookies", () => {
     // jsdom keeps cookies like a browser: an ID the server set...
     const fromServer = serverVisitorId(document.cookie, { cookieName: 'from-server', secure: false });
-    document.cookie = fromServer.setCookie!;
+    document.cookie = defined(fromServer.setCookie);
     expect(browserVisitorId({ cookieName: 'from-server' })).toBe(fromServer.id);
     // ...and one the browser created, which the server then receives.
     const fromBrowser = browserVisitorId({ cookieName: 'from-browser' });

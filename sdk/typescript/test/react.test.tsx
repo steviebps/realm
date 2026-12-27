@@ -15,6 +15,7 @@ import {
   useStringFlag,
 } from '../src/react.js';
 import { settled } from './act.js';
+import { defined } from './defined.js';
 import { fakeRealm, seedStorage } from './fake-realm.js';
 
 const betaOn = { rules: { beta: { type: 'boolean', value: true } } };
@@ -378,7 +379,7 @@ describe('hooks', () => {
       </RealmProvider>,
     );
     await vi.waitFor(() => expect(view.text()).toBe('3'));
-    const quota = seen.at(-1)!;
+    const quota = defined(seen.at(-1));
     quota.max = 99;
     expect(client.json('quota', { max: 0 })).toEqual({ max: 3 });
     expect(client.allFlags().quota?.value).toEqual({ max: 3 });

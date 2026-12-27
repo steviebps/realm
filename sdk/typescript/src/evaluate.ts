@@ -4,6 +4,7 @@
 
 import { canonical, compareParsed, parse, type Parsed } from './semver.js';
 import { sha1Words } from './sha1.js';
+import { RealmError } from './transport.js';
 import type {
   Chamber,
   Clause,
@@ -13,6 +14,7 @@ import type {
   FlagType,
   Rollout,
   Schedule,
+  TargetingRule,
 } from './types.js';
 import { checkChamber, isFlagType, isOperator, scheduleBounds } from './validate.js';
 
@@ -39,7 +41,7 @@ export function bucket(seed: string, key: string): number {
   const [h0, h1] = sha1Words(encoder.encode(`${seed}.${key}`));
   // Both terms are exact; adding them rounds the 60-bit value to the nearest
   // double, exactly as Go's float64(uint64) conversion does.
-  return scaleBucket(h0! * 2 ** 28 + (h1! >>> 4));
+  return scaleBucket(h0 * 2 ** 28 + (h1 >>> 4));
 }
 
 /** Scales the leading 60 bits of a bucketing hash, rounded to a double, to [0, 100). */
@@ -160,13 +162,17 @@ function hasValue(values: readonly (string | null)[], v: string): boolean {
 
 // Parsed semver bounds, so evaluation parses each clause's once, as the Go
 // SDK parses it when it decodes the clause. Chambers are not mutated once
-// received, and their bounds are valid (see checkChamber).
+// received.
 const semverBounds = new WeakMap<Clause, Parsed>();
 
+// semverBound returns clause's bound. It throws for one that is not a
+// version, which checkChamber refuses before a chamber is evaluated.
 function semverBound(clause: Clause): Parsed {
   let bound = semverBounds.get(clause);
   if (bound === undefined) {
-    bound = parse(canonical(clause.values[0]!))!;
+    const raw = clause.values[0] ?? '';
+    bound = parse(canonical(raw));
+    if (!bound) throw new RealmError(`${JSON.stringify(raw)} is not a valid semantic version`);
     semverBounds.set(clause, bound);
   }
   return bound;
@@ -247,9 +253,15 @@ export function nextScheduleChange(chamber: Chamber, now: number): number | unde
   return next === Infinity ? undefined : next;
 }
 
+// ruleAt returns the targeting rule at index (servingRule's), or undefined at
+// -1, the flag's default.
+function ruleAt(flag: Flag, index: number): TargetingRule | undefined {
+  return index < 0 ? undefined : flag.targeting?.[index];
+}
+
 /** Returns the value the rule at index (servingRule's) serves: -1 is the flag's default. */
 export function ruleValue(flag: Flag, index: number): unknown {
-  return index < 0 ? flag.value : flag.targeting![index]!.value;
+  return (ruleAt(flag, index) ?? flag).value;
 }
 
 // The rule name realm.flag.evaluations reports when a flag serves its default.
@@ -261,7 +273,7 @@ const DEFAULT_RULE = 'default';
  * default, `default`.
  */
 export function ruleName(flag: Flag, index: number): string {
-  const rule = index < 0 ? undefined : flag.targeting?.[index];
+  const rule = ruleAt(flag, index);
   if (!rule) return DEFAULT_RULE;
   return typeof rule.id === 'string' && rule.id !== '' ? rule.id : `#${index + 1}`;
 }

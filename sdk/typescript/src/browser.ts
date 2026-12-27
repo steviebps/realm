@@ -379,25 +379,26 @@ export class BrowserClient {
     const forMatch = (values: Given | undefined) => (values?.match === match ? values : undefined);
     const initial = forMatch(this.#given.initial);
     if (initial && this.#initialFresh) return { flags: initial.flags, source: 'render', revision: initial.revision };
-    const raw = read();
-    const flags = this.#decode(raw);
-    if (flags) return { flags, source: 'cache', raw: raw! };
+    const cached = this.#cached(read());
+    if (cached) return cached;
     const bootstrap = initial ?? forMatch(this.#given.bootstrap);
     return bootstrap && { flags: bootstrap.flags, source: 'bootstrap' };
   }
 
-  // decode returns the flags the stored text raw holds (see decodeFlags),
-  // the same object for the same text as the last time, and the client's
-  // own when its values have that text (another context evaluated alike):
-  // serving raw keeps that object, as Snapshot.setRaw keeps unchanged text.
-  #decode(raw: string | null | undefined): EvaluatedFlags | undefined {
+  // cached returns the values the stored text raw holds (see decodeFlags),
+  // with the same flags object for the same text as the last time, and the
+  // client's own when its values have that text (another context evaluated
+  // alike): serving raw keeps that object, as Snapshot.setRaw keeps
+  // unchanged text.
+  #cached(raw: string | null | undefined): Starting | undefined {
     if (raw == null) return undefined;
     if (this.#decoded?.raw !== raw) {
       const flags = decodeFlags(raw);
       if (!flags) return undefined;
       this.#decoded = { raw, flags };
     }
-    return raw === this.#evaluation.raw ? this.allFlags() : this.#decoded.flags;
+    const flags = raw === this.#evaluation.raw ? this.allFlags() : this.#decoded.flags;
+    return { flags, source: 'cache', raw };
   }
 
   // getItem reads key from storage: the text it holds, or a promise of it,
@@ -441,8 +442,8 @@ export class BrowserClient {
           .then((raw) => {
             // by now the context, or the values shown, may have changed
             if (match !== this.#match || (this.#source !== 'bootstrap' && this.#source !== undefined)) return;
-            const flags = this.#decode(raw);
-            if (flags) this.#serve({ flags, source: 'cache', raw: raw! });
+            const cached = this.#cached(raw);
+            if (cached) this.#serve(cached);
           })
           .catch((e: unknown) => this.#reportStorage(e));
         return undefined;

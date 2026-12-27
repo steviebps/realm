@@ -31,11 +31,11 @@ interface Series {
   count: number;
 }
 
-// The series of a flag's default, then of each of its rules, so that the
-// series of rule (servingRule's index, -1 for the default) is at rule + 1.
+// The series of a flag's default and rules that have served it: that of rule
+// (servingRule's index, -1 for the default) is at rule + 1.
 interface FlagSeries {
   readonly key: string;
-  readonly series: readonly Series[];
+  readonly series: (Series | undefined)[];
 }
 
 /**
@@ -47,8 +47,8 @@ interface FlagSeries {
  */
 export class Evaluations {
   readonly #series = new Map<string, Series>();
-  // each flag's series, found on its first evaluation, so that counting one
-  // after that is an increment
+  // each flag's series, each found when its rule first serves the flag, so
+  // that counting one after that is an increment
   readonly #flags = new WeakMap<Flag, FlagSeries>();
 
   constructor(meter: Meter) {
@@ -59,8 +59,8 @@ export class Evaluations {
         unit: '{evaluation}',
       })
       .addCallback((result) => {
-        // as the Go SDK does, a rule not yet served is not reported
-        for (const s of this.#series.values()) if (s.count > 0) result.observe(s.count, s.attributes);
+        // as with the Go SDK, a rule not yet served is not reported: it has no series
+        for (const s of this.#series.values()) result.observe(s.count, s.attributes);
       });
   }
 
@@ -68,24 +68,19 @@ export class Evaluations {
   count(key: string, flag: Flag, rule: number): void {
     let found = this.#flags.get(flag);
     if (!found || found.key !== key) {
-      found = { key, series: this.#seriesOf(key, flag) };
+      found = { key, series: [] };
       this.#flags.set(flag, found);
     }
-    found.series[rule + 1]!.count++;
+    const series = (found.series[rule + 1] ??= this.#seriesOf(key, ruleName(flag, rule)));
+    series.count++;
   }
 
-  #seriesOf(key: string, flag: Flag): Series[] {
-    const rules = Array.isArray(flag.targeting) ? flag.targeting.length : 0;
-    const series: Series[] = [];
-    for (let i = -1; i < rules; i++) {
-      const rule = ruleName(flag, i);
-      const id = JSON.stringify([key, rule]);
-      let s = this.#series.get(id);
-      if (!s) {
-        s = { attributes: { flag: key, rule }, count: 0 };
-        this.#series.set(id, s);
-      }
-      series.push(s);
+  #seriesOf(flag: string, rule: string): Series {
+    const id = JSON.stringify([flag, rule]);
+    let series = this.#series.get(id);
+    if (!series) {
+      series = { attributes: { flag, rule }, count: 0 };
+      this.#series.set(id, series);
     }
     return series;
   }

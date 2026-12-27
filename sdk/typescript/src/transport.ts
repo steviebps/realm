@@ -465,7 +465,7 @@ export class Transport {
         } else {
           feed.open?.();
           await readEvents(
-            res.body!,
+            res.body,
             (ev) => {
               if (signal.aborted) return;
               try {
@@ -663,8 +663,8 @@ export function pollingInterval(interval: number | undefined, fallback: number):
   return typeof interval === 'number' && interval > 0 ? Math.max(interval, limits.minPollingInterval) : fallback;
 }
 
-// isEventStream reports whether res is an event stream.
-function isEventStream(res: Response): boolean {
+// isEventStream reports whether res is an event stream, with a body to read it from.
+function isEventStream(res: Response): res is Response & { body: NonNullable<Response['body']> } {
   return !!res.body && !!res.headers.get('Content-Type')?.startsWith('text/event-stream');
 }
 

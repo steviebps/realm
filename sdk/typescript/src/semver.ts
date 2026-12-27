@@ -60,9 +60,9 @@ export function parse(v: string): Parsed | undefined {
 }
 
 function parseNumber(v: string): [string, string] | undefined {
-  if (v === '' || !isDigit(v[0]!)) return undefined;
+  if (!isDigit(v.charAt(0))) return undefined;
   let i = 1;
-  while (i < v.length && isDigit(v[i]!)) i++;
+  while (isDigit(v.charAt(i))) i++;
   if (v[0] === '0' && i !== 1) return undefined;
   return [v.slice(0, i), v.slice(i)];
 }
@@ -71,7 +71,7 @@ function parsePrerelease(v: string): [string, string] | undefined {
   let i = 1;
   let start = 1;
   while (i < v.length && v[i] !== '+') {
-    if (!isIdentChar(v[i]!) && v[i] !== '.') return undefined;
+    if (!isIdentChar(v.charAt(i)) && v[i] !== '.') return undefined;
     if (v[i] === '.') {
       if (start === i || isBadNum(v.slice(start, i))) return undefined;
       start = i + 1;
@@ -86,7 +86,7 @@ function parseBuild(v: string): [string, string] | undefined {
   let i = 1;
   let start = 1;
   while (i < v.length) {
-    if (!isIdentChar(v[i]!) && v[i] !== '.') return undefined;
+    if (!isIdentChar(v.charAt(i)) && v[i] !== '.') return undefined;
     if (v[i] === '.') {
       if (start === i) return undefined;
       start = i + 1;
@@ -97,6 +97,7 @@ function parseBuild(v: string): [string, string] | undefined {
   return [v.slice(0, i), v.slice(i)];
 }
 
+// isDigit reports false for '', which charAt returns past the end.
 function isDigit(c: string): boolean {
   return c >= '0' && c <= '9';
 }
@@ -126,9 +127,12 @@ function comparePrerelease(x: string, y: string): number {
   if (y === '') return -1;
   const xs = x.slice(1).split('.');
   const ys = y.slice(1).split('.');
-  for (let i = 0; i < xs.length && i < ys.length; i++) {
-    const dx = xs[i]!;
-    const dy = ys[i]!;
+  for (let i = 0; ; i++) {
+    const dx = xs[i];
+    const dy = ys[i];
+    // x and y differ, so only one can run out here: the shorter, which is less
+    if (dx === undefined) return -1;
+    if (dy === undefined) return 1;
     if (dx === dy) continue;
     const ix = isNum(dx);
     const iy = isNum(dy);
@@ -136,5 +140,4 @@ function comparePrerelease(x: string, y: string): number {
     if (ix && dx.length !== dy.length) return dx.length < dy.length ? -1 : 1;
     return dx < dy ? -1 : 1;
   }
-  return xs.length < ys.length ? -1 : 1;
 }
