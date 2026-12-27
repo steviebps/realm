@@ -250,7 +250,7 @@ func TestEtcdHealth(t *testing.T) {
 	w := etcdWatchers(s)[0]
 
 	// quiet: nothing was committed past what the feed has
-	time.Sleep(2 * etcdFeedStaleAfter)
+	time.Sleep(2 * etcdFeedStaleAfter) //sleepcheck:allow a real etcd is on the real clock: this lets the staleness window pass, and waits for nothing
 	if err := s.Health(); err != nil {
 		t.Fatalf("Health of a quiet feed = %v", err)
 	}

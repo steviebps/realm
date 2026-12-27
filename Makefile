@@ -76,8 +76,9 @@ vet: ## Run go vet
 	go vet ./...
 
 .PHONY: lint
-lint: ## Run golangci-lint (see .golangci.yml)
+lint: ## Run golangci-lint (see .golangci.yml) and scripts/sleepcheck
 	golangci-lint run
+	go run ./scripts/sleepcheck
 
 .PHONY: vuln
 vuln: ## Report known vulnerabilities the code reaches (Go and modules)

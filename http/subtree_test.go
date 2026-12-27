@@ -511,18 +511,19 @@ func TestSubtreeStream(t *testing.T) {
 			events: []string{"chamber /prod/tenants/t-1/loc-2/={beta:false limit:7 theme:classic}"},
 		},
 		{
+			name: "a leaf write of every flag its parents define",
+			act: func(t *testing.T) {
+				putChamber(t, base, "prod/tenants/t-1/loc-1", `{"rules":{"beta":{"type":"boolean","value":true},"limit":{"type":"number","value":1}}}`)
+			},
+			events: []string{"chamber /prod/tenants/t-1/loc-1/={beta:true limit:1 theme:classic}"},
+		},
+		{
 			name: "a parent write sends the views it changes",
 			// every chamber below defines limit, but the root inherits it
 			act: func(t *testing.T) {
-				putChamber(t, base, "prod/tenants/t-1/loc-1", `{"rules":{"beta":{"type":"boolean","value":true},"limit":{"type":"number","value":1}}}`)
-				// let that change be sent before the next
-				time.Sleep(100 * time.Millisecond)
 				putChamber(t, base, "prod", `{"rules":{"limit":{"type":"number","value":999},"beta":{"type":"boolean","value":false}}}`)
 			},
-			events: []string{
-				"chamber /prod/tenants/t-1/loc-1/={beta:true limit:1 theme:classic}",
-				"chamber /prod/tenants/={beta:false limit:999 theme:classic}",
-			},
+			events: []string{"chamber /prod/tenants/={beta:false limit:999 theme:classic}"},
 		},
 		{
 			name:   "a write above that changes every view",
@@ -561,17 +562,23 @@ func TestSubtreeStream(t *testing.T) {
 			events: []string{"deleted /prod/tenants/t-1/loc-1/", "deleted /prod/tenants/t-1/loc-2/"},
 		},
 		{
-			name: "a root chamber created, then deleted",
+			name: "a root chamber created",
 			act: func(t *testing.T) {
 				putChamber(t, base, "prod/tenants", `{"rules":{"limit":{"type":"number","value":3}}}`)
-				time.Sleep(100 * time.Millisecond)
+			},
+			events: []string{
+				"chamber /prod/tenants/={beta:false limit:3 theme:dark}",
+				"chamber /prod/tenants/t-3/loc-9/={beta:false limit:3 theme:dark}",
+			},
+		},
+		{
+			name: "the root chamber deleted",
+			act: func(t *testing.T) {
 				if resp, out := do(t, http.MethodDelete, base+"/v1/chambers/prod/tenants/", "", nil); resp.StatusCode != http.StatusNoContent {
 					t.Fatalf("delete: %d %v", resp.StatusCode, out.Errors)
 				}
 			},
 			events: []string{
-				"chamber /prod/tenants/={beta:false limit:3 theme:dark}",
-				"chamber /prod/tenants/t-3/loc-9/={beta:false limit:3 theme:dark}",
 				"chamber /prod/tenants/={beta:false limit:999 theme:dark}",
 				"chamber /prod/tenants/t-3/loc-9/={beta:false limit:999 theme:dark}",
 			},
@@ -759,24 +766,25 @@ func TestSubtreeStreamLimit(t *testing.T) {
 				t.Fatalf("snapshot = %q", got)
 			}
 
+			var got []string
+			ended := false
+		puts:
 			for _, p := range tt.puts {
 				putChamber(t, base, p, `{"rules":{}}`)
-				// let each change be sent before the next
-				time.Sleep(50 * time.Millisecond)
-			}
-			var got []string
-			timeout := time.After(5 * time.Second)
-		read:
-			for {
+				// each change is sent, or ends the stream, before the next
 				select {
-				case ev, ok := <-events:
-					if !ok {
-						break read
+				case ev, open := <-events:
+					if !open {
+						ended = true
+						break puts
 					}
 					got = append(got, ev.String())
-				case <-timeout:
-					t.Fatalf("the stream is still open after %q", got)
+				case <-time.After(5 * time.Second):
+					t.Fatalf("nothing sent for %s, and the stream is still open after %q", p, got)
 				}
+			}
+			if !ended {
+				t.Fatalf("the stream is still open after %q", got)
 			}
 			if !slices.Equal(got, tt.events) {
 				t.Errorf("events =\n  %q\nwant\n  %q", got, tt.events)

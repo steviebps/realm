@@ -422,7 +422,12 @@ func (l *AccessLog) storedGrants(ctx context.Context, signIn bool) []roleGrant {
 // its failure keeps recent from reading again for keyRefreshInterval, so a
 // client that hangs up must not be able to fail it.
 func (l *AccessLog) refreshIfOlder(ctx context.Context, maxAge time.Duration, wait bool) (*accessView, error) {
-	asked := time.Now()
+	return l.refreshAsked(ctx, time.Now(), maxAge, wait)
+}
+
+// refreshAsked is refreshIfOlder for a request that began at asked: a read
+// that failed after asked fails it too.
+func (l *AccessLog) refreshAsked(ctx context.Context, asked time.Time, maxAge time.Duration, wait bool) (*accessView, error) {
 	if v := l.view.Load(); time.Since(v.loadedAt) < maxAge {
 		return v, nil
 	}

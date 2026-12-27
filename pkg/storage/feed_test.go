@@ -100,26 +100,30 @@ func TestChangeFeedRestartsWithBackoff(t *testing.T) {
 // TestChangeFeedBackoffStartsOverAfterAHeldSession checks that a session
 // that held longer than the maximum wait resets the backoff.
 func TestChangeFeedBackoffStartsOverAfterAHeldSession(t *testing.T) {
-	f := testFeed(t, 30*time.Millisecond, 60*time.Millisecond, time.Minute)
-	sess := &fakeSession{step: func(ctx context.Context, n int, _ *feedWatch) error {
-		switch {
-		case n == 2:
-			time.Sleep(100 * time.Millisecond) // held longer than the maximum
-		case n >= 4:
-			<-ctx.Done()
-			return ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		const first, maxWait, held = 30 * time.Millisecond, 60 * time.Millisecond, 100 * time.Millisecond
+		f := testFeed(t, first, maxWait, time.Minute)
+		sess := &fakeSession{step: func(ctx context.Context, n int, _ *feedWatch) error {
+			switch {
+			case n == 2:
+				time.Sleep(held) // longer than the maximum wait
+			case n >= 4:
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return errors.New("ended")
+		}}
+		_ = f.watch(context.Background(), sess.start)
+		time.Sleep(time.Second)
+		starts := sess.runs()
+		if len(starts) != 5 {
+			t.Fatalf("%d runs in a second, want 5", len(starts))
 		}
-		return errors.New("ended")
-	}}
-	_ = f.watch(context.Background(), sess.start)
-	eventually(t, 5*time.Second, "five runs", func() bool { return len(sess.runs()) >= 5 })
-	starts := sess.runs()
-	// after the held run (2, which ended at starts[3] minus the wait), the
-	// wait is back to 30ms rather than 60ms
-	end2 := starts[2].Add(100 * time.Millisecond)
-	if gap := starts[3].Sub(end2); gap >= 60*time.Millisecond {
-		t.Errorf("wait after a held session = %v, want the first wait again (30ms)", gap)
-	}
+		// the wait had grown to the maximum before the held run (2)
+		if gap := starts[3].Sub(starts[2].Add(held)); gap != first {
+			t.Errorf("wait after a held session = %v, want the first wait again (%v)", gap, first)
+		}
+	})
 }
 
 // TestChangeFeedHealth checks that Health fails while a Watch has not caught
@@ -166,14 +170,15 @@ func TestChangeFeedHealth(t *testing.T) {
 func TestChangeFeedClose(t *testing.T) {
 	retry := 10 * time.Millisecond
 	f := newChangeFeed(feedConfig{name: "test", retry: &retry, maxRetry: &retry, staleAfter: &retry})
-	ended := make(chan struct{})
+	running, ended := make(chan struct{}), make(chan struct{})
 	sess := &fakeSession{step: func(ctx context.Context, _ int, _ *feedWatch) error {
+		close(running)
 		<-ctx.Done()
 		close(ended)
 		return ctx.Err()
 	}}
 	out := f.watch(context.Background(), sess.start)
-	eventually(t, 2*time.Second, "the session running", func() bool { return len(sess.runs()) == 1 })
+	<-running
 
 	releases := 0
 	release := func() error {

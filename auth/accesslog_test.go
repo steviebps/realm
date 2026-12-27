@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -879,9 +878,10 @@ func (f *failingGets) Get(context.Context, string) (*storage.StorageEntry, error
 	return nil, errors.New("storage is down")
 }
 
-// TestAccessLogWaitersShareAFailedRead: requests that wait for a read of
-// the log that fails are told of its failure, rather than each reading the
-// failing storage again in turn.
+// TestAccessLogWaitersShareAFailedRead: a request that began before a read
+// of the log failed is told of that failure, rather than each request that
+// waited for the read reading the failing storage again in turn. One that
+// began after it reads again.
 func TestAccessLogWaitersShareAFailedRead(t *testing.T) {
 	ctx := context.Background()
 	strg := newStorage(t)
@@ -890,26 +890,25 @@ func TestAccessLogWaitersShareAFailedRead(t *testing.T) {
 	l.strg = failing
 	age(l, time.Hour)
 
-	l.mu.Lock()
-	errs := make(chan error, 3)
-	var wg sync.WaitGroup
-	for range 3 {
-		wg.Go(func() {
-			_, err := l.refreshIfOlder(ctx, keyRefreshInterval, true)
-			errs <- err
-		})
+	if _, err := l.refreshIfOlder(ctx, keyRefreshInterval, true); err == nil {
+		t.Fatal("read a failing log without an error")
 	}
-	time.Sleep(50 * time.Millisecond) // until each waits for the lock
-	l.mu.Unlock()
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err == nil {
-			t.Error("a waiter read a failing log without an error")
+	failedAt := l.failed.Load().at
+	tests := []struct {
+		name  string
+		asked time.Time
+		reads int64
+	}{
+		{"a request that began before the read failed", failedAt.Add(-time.Nanosecond), 1},
+		{"a request that began as it failed", failedAt, 2},
+	}
+	for _, tt := range tests {
+		if _, err := l.refreshAsked(ctx, tt.asked, keyRefreshInterval, true); err == nil {
+			t.Errorf("%s read a failing log without an error", tt.name)
 		}
-	}
-	if n := failing.gets.Load(); n != 1 {
-		t.Errorf("reads of the failing log = %d, want 1", n)
+		if n := failing.gets.Load(); n != tt.reads {
+			t.Errorf("%s: %d reads of the failing log, want %d", tt.name, n, tt.reads)
+		}
 	}
 }
 
