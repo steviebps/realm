@@ -289,16 +289,17 @@ and be told that nothing else is scheduled, so it would keep them.
 - `pin` notes when it was called, and `validUntil` looks for the next change
   after that, so any later order is safe. This is why `validUntil` exists only
   there, and not on the `ServerClient`.
-- In Go, call `ValidUntil` before reading flags. A context pins a chamber but
-  no time, since a long-lived one must still see schedules start and end.
+- In Go, pin a chamber to the context, and call `ValidUntil` before reading
+  flags. A context pins a chamber but no time, since a long-lived one must
+  still see schedules start and end.
 
 If the time passes while the page is being built, the page expires at once,
 which is a needless rebuild and not a stale page.
 
-Before the SDK's first load there is no chamber and so no time to give, as
-when nothing is scheduled. A page built then holds fallbacks, and no call
-comes when the SDK does load, so the website must
-[not keep it](#what-the-website-must-do).
+**Before the SDK's first load**, flags read as their fallbacks, and no call
+comes when the SDK does load. The time returned is then the present, not "no
+change is scheduled": a page built then expires at once. Cached for the
+maximum age, it would outlast an outage of realm that the website started in.
 
 **Values can change sooner.** Someone may edit a flag, or the schedule itself.
 That is a write, so the webhook calls, and the rebuilt page gets the new time.
@@ -351,11 +352,6 @@ this has four traps, which the guide covers:
   as `s-maxage`, however much of it is left. A CDN can then keep the page for
   up to that long again. A website that sets its own headers can send
   `validUntil` as `Expires`, which is a time and not an age.
-
-**Don't keep what was built before the SDK's first load.** When realm cannot
-be reached as the website starts, flags read as their fallbacks. Cached for
-the maximum age, they would outlast the outage. The TypeScript SDK's
-`isReady()` says whether there are values yet.
 
 **Purge after every deployment**, if the build renders pages. A change made
 after the build and before the deployment is announced to the website still

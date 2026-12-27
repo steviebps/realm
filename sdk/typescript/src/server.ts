@@ -99,8 +99,9 @@ export interface PinnedClient {
    *
    * It counts every flag of the chamber, also those whose rules do not match
    * the context, so values may be the same after it. They may also change
-   * before it, when someone changes a flag. Before the client has a chamber
-   * for the context, it is undefined.
+   * before it, when someone changes a flag. When pin found no chamber (before
+   * the first load, say), it is when pin was called: these reads may have
+   * returned fallbacks, which are not worth keeping.
    */
   validUntil(): Date | undefined;
 }
@@ -284,8 +285,7 @@ export class ServerClient {
       revision: () => target()?.revision,
       chamberPath: () => target()?.path,
       validUntil: () => {
-        const chamber = target()?.chamber;
-        const next = chamber && nextScheduleChange(chamber, pinnedAt);
+        const next = pinned ? nextScheduleChange(pinned.chamber, pinnedAt) : pinnedAt;
         return next === undefined ? undefined : new Date(next);
       },
     };

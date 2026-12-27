@@ -209,19 +209,23 @@ span.setAttribute('realm.revision', String(flags.revision() ?? 0));
 
 If you cache what you build from flags, such as a page, `validUntil()` says
 how long you may keep it: until the next time a schedule in the chamber starts
-or ends, or `undefined` when none will.
+or ends, or `undefined` when none will. Before the first load, when flags
+return your fallbacks, it is the time you called `pin`, so that you don't keep
+them.
 
 ```ts
 const maxAge = 3600; // seconds
-const until = realm.isReady() ? flags.validUntil() : new Date(); // don't keep fallbacks
-const seconds = until ? Math.ceil((until.getTime() - Date.now()) / 1000) : maxAge;
+const until = flags.validUntil();
+const seconds = until ? Math.floor((until.getTime() - Date.now()) / 1000) : maxAge;
 const cacheFor = Math.max(1, Math.min(maxAge, seconds));
 ```
 
 It counts every flag of the chamber, so nothing you read may have changed when
 that time comes. A flag that someone changes sooner is not included: a
 [webhook](https://github.com/steviebps/realm#refresh-cached-pages) tells your
-website of that.
+website of that. It is about what the pin reads: `initialState` ignores the
+client's own `attributes` and `version`, so for a page you cache from it, set
+them in the context of both.
 
 A flag of a type this version of the SDK doesn't know, or a rule with an
 operator it doesn't know, is reported once through `onError` (asking you to

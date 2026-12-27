@@ -492,16 +492,19 @@ func (rlm *Realm) Revision(ctx context.Context) uint64 {
 // flag reads with ctx use, or the zero time when none is due, so that an
 // application can cache what it builds from flags until then. Call it before
 // reading the flags: called after, it misses a change that came between, and
-// the cache would keep the old values.
+// the cache would keep the old values. Pin a chamber to ctx first (see
+// NewContext), or a chamber that arrives between the two brings schedules it
+// did not count.
 //
 // It counts every flag of the chamber, also those whose rules do not match
 // ctx's EvaluationContext, so values may be the same after it. They may also
-// change before it, when someone changes a flag. Before a chamber has loaded,
-// it is the zero time.
+// change before it, when someone changes a flag. When there is no chamber
+// (before the first load, say), it is the current time: flag reads return
+// ErrChamberEmpty and the caller's defaults, which are not worth keeping.
 func (rlm *Realm) ValidUntil(ctx context.Context) time.Time {
 	c := rlm.chamberFromContext(ctx)
 	if c == nil {
-		return time.Time{}
+		return time.Now()
 	}
 	return nextScheduleChange(c.rules, time.Now())
 }
