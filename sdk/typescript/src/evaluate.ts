@@ -22,8 +22,9 @@ export const KEY_ATTRIBUTE = 'key';
 /** The attribute the `version` option sets, matched by the semver operators by convention. */
 export const VERSION_ATTRIBUTE = 'version';
 
-// The maximum value of the 15 leading hex digits (60 bits) of the bucketing hash.
-const LONG_SCALE = 0xfffffffffffffff;
+// The maximum value of the 15 leading hex digits (60 bits) of the bucketing
+// hash, 2 ** 60 - 1, as a double holds it: rounded up, as the Go SDK's is.
+const LONG_SCALE = 2 ** 60;
 
 // The largest double below 100.
 const MAX_BUCKET = 100 - 2 ** -46;

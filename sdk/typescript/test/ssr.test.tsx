@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { runInThisContext } from 'node:vm';
 import { act, type ReactNode } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
@@ -14,6 +15,7 @@ import {
 } from '../src/index.js';
 import { RealmProvider, useAllFlags, useBoolFlag, useJsonFlag, useRealmStatus, useStringFlag } from '../src/react.js';
 import { storageKey } from '../src/storage.js';
+import { settled } from './act.js';
 import { fakeRealm, memoryStorage } from './fake-realm.js';
 
 // The fake server turns every flag on for the key `vip`; this chamber's
@@ -86,7 +88,7 @@ async function hydrate(server: () => ReactNode, browser: () => ReactNode) {
   const errors: unknown[] = [];
   vi.spyOn(console, 'error').mockImplementation((...args) => void errors.push(args));
   let root: ReturnType<typeof hydrateRoot> | undefined;
-  await act(async () => {
+  await settled(() => {
     root = hydrateRoot(container, browser(), { onRecoverableError: (e) => void errors.push(e) });
   });
   cleanup.push(() => act(() => root!.unmount()));
@@ -149,8 +151,8 @@ describe('serializeInitialState', () => {
     const text = serializeInitialState(state);
     expect(text).not.toMatch(/[<>&\u2028\u2029]/);
     expect(JSON.parse(text)).toEqual(state);
-    // eslint-disable-next-line no-new-func
-    expect(new Function(`return ${text}`)()).toEqual(state);
+    // an inline script reads it as JavaScript
+    expect(runInThisContext(`(${text})`)).toEqual(state);
   });
 });
 
@@ -284,7 +286,7 @@ describe('server rendering', () => {
     expect(renderToString(app(flags, { key: 'u2' }))).toBe('<p>loading none beta=false</p>');
   });
 
-  it('renders every hook from the initial state', async () => {
+  it('renders every hook from the initial state', () => {
     const state: InitialState = {
       context: { key: 'u1' },
       flags: {
@@ -373,17 +375,20 @@ describe('server rendering', () => {
     }
     const container = document.createElement('div');
     const root = createRoot(container);
-    await act(async () => root.render(app(flags, undefined, <Status />)));
+    await settled(() => root.render(app(flags, undefined, <Status />)));
     cleanup.push(() => act(() => root.unmount()));
     await vi.waitFor(() => expect(container.textContent).toBe('true render error beta=true'));
   });
 
-  it('renders a client the module did not construct without crashing', () => {
+  it('renders a client another copy of the SDK constructed', () => {
     const stub = {
       subscribe: () => () => {},
       source: () => undefined,
       allFlags: () => ({}),
       contextKey: () => '{}',
+      isStarted: () => false,
+      renderedValues: () => undefined,
+      startingValues: () => undefined,
     } as unknown as BrowserClient;
     expect(renderToString(app(stub))).toBe('<p>loading none beta=false</p>');
   });
@@ -399,7 +404,7 @@ describe('server rendering', () => {
       seen.push(text);
       return <p>{text}</p>;
     }
-    await act(async () => root.render(app(flags, { key: 'vip' }, <Record />)));
+    await settled(() => root.render(app(flags, { key: 'vip' }, <Record />)));
     cleanup.push(() => act(() => root.unmount()));
     expect(seen[0]).toBe('beta=true ready=true');
     expect(seen).not.toContain('beta=false ready=false');

@@ -91,7 +91,7 @@ export function indexedDbAdapter(options: IndexedDbAdapterOptions = {}): Require
       const tx = database.transaction(storeName, mode);
       const req = request(tx.objectStore(storeName));
       tx.oncomplete = () => resolve(req.result);
-      tx.onerror = () => reject(tx.error ?? req.error);
+      tx.onerror = () => reject(tx.error ?? requestError(req));
       tx.onabort = () => reject(tx.error ?? new DOMException('The transaction was aborted.', 'AbortError'));
     });
   };
@@ -151,12 +151,18 @@ function openStore(name: string, store: string, onClose: () => void, version?: n
       database.onclose = onClose;
       resolve(database);
     };
-    req.onerror = () => reject(req.error);
+    req.onerror = () => reject(requestError(req));
     req.onblocked = () => {
       blocked = true;
       reject(new Error(`realm: another connection to IndexedDB database ${name} blocks adding store ${store}`));
     };
   });
+}
+
+// requestError is why req failed. IndexedDB sets it before the error event,
+// but its type allows null.
+function requestError(req: IDBRequest): DOMException {
+  return req.error ?? new DOMException('The IndexedDB request failed.', 'UnknownError');
 }
 
 /** How many contexts' values a client keeps in storage for each chamber. */

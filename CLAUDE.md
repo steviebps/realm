@@ -258,7 +258,7 @@ make vet          # go vet ./...
 make vuln         # govulncheck ./...   (CI runs it; Go fixes land via go.mod's toolchain line)
 make run          # go run . server --dev   (bigcache, port 8080)
 make tidy         # go mod tidy
-make sdk-test     # typecheck, test, and build the TypeScript SDK
+make sdk-test     # lint, typecheck, test, and build the TypeScript SDK
 make ui-test      # lint and test the React UI
 make e2e          # build, then scripts/e2e.sh against a real server
 ```
@@ -445,7 +445,11 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   never asserts how much real time passed: under `-race` on a shared CI
   runner, a sleep overshoots by more than any margin. It waits on a
   channel, an event, or `synctest.Wait`; a timeout that only ends a test
-  that would otherwise hang is fine.
+  that would otherwise hang is fine. The TypeScript SDK's tests wait with
+  `vi.waitFor` or a promise, or advance a fake clock (`vi.useFakeTimers`);
+  its lint refuses a promise that waits on `setTimeout`. Before disabling a lint rule on a
+  line, run that line to show the rule is wrong there, and give the reason
+  in the directive.
 - **Wait for the last thing you check.** Before asserting, a test waits for
   the event that comes after everything its assertions read (the stream's
   `synced` event, the log line, the writer's result), never for an earlier

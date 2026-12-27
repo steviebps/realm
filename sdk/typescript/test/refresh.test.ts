@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { STATUS_CODES } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ServerClient } from '../src/index.js';
+import { fetchFrom } from './fake-realm.js';
 
 // The cases of sdk/conformance/refresh.json, which the Go SDK runs too
 // (pkg/refresh_conformance_test.go): a scripted server, and the requests a
@@ -116,8 +117,7 @@ describe('refresh conformance (sdk/conformance/refresh.json)', () => {
     let last = Date.now();
     const serving = () => client!.string('msg', undefined, 'default');
 
-    const fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const url = new URL(String(input));
+    const fetch = fetchFrom((url, init) => {
       const kind = url.searchParams.get('watch') === 'true' ? 'watch' : 'read';
       const now = Date.now();
       if (next === tc.exchanges.length) {
@@ -139,7 +139,7 @@ describe('refresh conformance (sdk/conformance/refresh.json)', () => {
         problems.push(`before request ${i + 1}, the client serves ${serving()}, want ${tc.exchanges[i - 1]!.serves}`);
       }
       return answer(x.respond, init?.signal);
-    };
+    });
 
     client = new ServerClient({
       address: 'http://realm.test',

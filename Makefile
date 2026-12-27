@@ -52,8 +52,8 @@ stress: ## Repeat tests to find flakes: make stress PKG=./http RUN=TestName
 	go test -race -count=50 -cpu=1,4 -p 1 -shuffle=on -timeout=30m -run '$(value RUN)' $(PKG)
 
 .PHONY: sdk-test
-sdk-test: ## Typecheck and test the TypeScript SDK
-	cd sdk/typescript && npm ci && npm run typecheck && npm test && npm run build
+sdk-test: ## Lint, typecheck, and test the TypeScript SDK
+	cd sdk/typescript && npm ci && npm run lint && npm run typecheck && npm test && npm run build
 
 .PHONY: e2e
 e2e: ## Run scripts/e2e.sh against a freshly built server
