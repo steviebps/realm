@@ -296,10 +296,11 @@ and be told that nothing else is scheduled, so it would keep them.
 If the time passes while the page is being built, the page expires at once,
 which is a needless rebuild and not a stale page.
 
-**Before the SDK's first load**, flags read as their fallbacks, and no call
-comes when the SDK does load. The time returned is then the present, not "no
-change is scheduled": a page built then expires at once. Cached for the
-maximum age, it would outlast an outage of realm that the website started in.
+**While there is no chamber for the context**, before the SDK's first load
+say, flags read as their fallbacks, and no call comes when the SDK does load.
+The time returned is then the present, so a page built then expires at once.
+Cached for the maximum age, it would outlast the outage of realm that the
+website started in.
 
 **Values can change sooner.** Someone may edit a flag, or the schedule itself.
 That is a write, so the webhook calls, and the rebuilt page gets the new time.

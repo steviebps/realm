@@ -876,7 +876,7 @@ span.SetAttributes(attribute.String("realm.revision", strconv.FormatUint(rlm.Rev
 ```
 
 If you cache what you build from flags, such as a page or a response, pin the
-chamber, call `ValidUntil`, and then read the flags, in that order. It returns
+chamber, then call `ValidUntil`, then read the flags. `ValidUntil` returns
 the next time a schedule in the chamber starts or ends, or the zero time when
 none will. Drop what you built then, or at your usual maximum age if that is
 sooner:
@@ -1190,7 +1190,7 @@ website with a cache.
    // the lifetime of Next.js's 'hours', or until validUntil if that is sooner
    export function realmLife(validUntil: Date | undefined) {
      // at least a second, as validUntil may have passed since you asked
-     const left = validUntil ? Math.max(1, Math.ceil((validUntil.getTime() - Date.now()) / 1000)) : Infinity;
+     const left = validUntil ? Math.max(1, Math.floor((validUntil.getTime() - Date.now()) / 1000)) : Infinity;
      return { stale: Math.min(300, left), revalidate: Math.min(3600, left), expire: Math.min(86400, left) };
    }
    ```

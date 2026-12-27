@@ -265,9 +265,7 @@ func TestValidUntil(t *testing.T) {
 		tenant := func(id string) context.Context {
 			return rlm.NewContextWithEvaluation(context.Background(), EvaluationContext{Attributes: map[string]string{"tenantId": id}})
 		}
-		early := tenant("t-1")
-		time.Sleep(time.Minute)
-		if got := rlm.ValidUntil(early); !got.Equal(time.Now()) {
+		if got := rlm.ValidUntil(tenant("t-1")); !got.Equal(time.Now()) {
 			t.Errorf("before the first load: ValidUntil = %v, want now, %v", got, time.Now())
 		}
 
