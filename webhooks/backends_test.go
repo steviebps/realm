@@ -24,6 +24,7 @@ var shortTiming = timing{
 	call:     time.Minute,
 	retry:    time.Millisecond,
 	maxRetry: 10 * time.Millisecond,
+	relist:   time.Minute,
 	renew:    100 * time.Millisecond,
 	lapse:    time.Second,
 	takeover: 2 * time.Second,

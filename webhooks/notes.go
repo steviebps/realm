@@ -105,6 +105,13 @@ func (h *hook) hears(path string, reachesBelow bool) bool {
 	})
 }
 
+// sends reports whether the webhook sends the note that a webhook called name
+// has for path. It leaves alone a note of its own outside its paths, which a
+// replica with a newer config may have saved.
+func (h *hook) sends(name, path string) bool {
+	return h.name == name && h.hears(path, true)
+}
+
 // sent returns the paths the webhook is sent for a note of the canonical
 // path: path itself when it is within one of the webhook's, or else each of
 // the webhook's paths below it, sorted.

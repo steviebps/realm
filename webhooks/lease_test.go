@@ -2,6 +2,7 @@ package webhooks
 
 import (
 	"context"
+	"fmt"
 	"iter"
 	"net/http"
 	"sync"
@@ -19,6 +20,10 @@ type mortal struct {
 	sharedStorage
 	mu   sync.Mutex
 	dead bool
+	// delay is how long each change takes, and renewed when the last change
+	// of the lease that was made began.
+	delay   time.Duration
+	renewed time.Time
 }
 
 type sharedStorage interface {
@@ -63,7 +68,15 @@ func (m *mortal) Txn(ctx context.Context, checks []storage.Check, ops []storage.
 	if err := m.err(); err != nil {
 		return err
 	}
-	return m.sharedStorage.Txn(ctx, checks, ops)
+	began := time.Now()
+	time.Sleep(m.delay) //sleepcheck:allow the fake's latency
+	err := m.sharedStorage.Txn(ctx, checks, ops)
+	if err == nil && ops[0].Key == leaseKey {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.renewed = began
+	}
+	return err
 }
 
 // TestSenderStops checks that when a sender that shares its storage stops,
@@ -121,23 +134,49 @@ func TestSenderStops(t *testing.T) {
 
 // TestCutOffSenderStopsCalling checks that a sender that cannot renew its
 // lease makes no call by the time another may take the lease over, though it
-// has a call to make.
+// has a call to make. Others may have seen the last renewal when it began,
+// however long its answer took.
 func TestCutOffSenderStopsCalling(t *testing.T) {
+	for _, delay := range []time.Duration{0, 4 * time.Second} {
+		t.Run(fmt.Sprintf("renewals take %v", delay), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				site := &website{answer: func(int, *http.Request) (*http.Response, error) { return respond(500), nil }}
+				conn := &mortal{sharedStorage: newMemory(), delay: delay}
+				a := newServer(t, conn, site.as("a"), "/prod/")
+				a.hooks.timing.maxRetry = time.Second // call often
+				a.start()
+				a.change("/prod/a/")
+				time.Sleep(time.Minute)
+				conn.kill()
+				time.Sleep(time.Minute)
+				calls := site.received()
+				if last := calls[len(calls)-1].at.Sub(conn.renewed); last < 18*time.Second || last > 20*time.Second {
+					t.Errorf("the last call came %v after the last renewal began, want just under 20 seconds", last)
+				}
+			})
+		})
+	}
+}
+
+// TestSenderLosesLease checks that a sender that finds another holding the
+// lease, as after it was paused for a while, stops calling.
+func TestSenderLosesLease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		site := &website{answer: func(int, *http.Request) (*http.Response, error) { return respond(500, "Retry-After", "1"), nil }}
-		conn := &mortal{sharedStorage: newMemory()}
-		a := newServer(t, conn, site.as("a"), "/prod/")
+		site := &website{answer: func(int, *http.Request) (*http.Response, error) { return respond(500), nil }}
+		store := newMemory()
+		a := newServer(t, store, site.as("a"), "/prod/")
 		a.hooks.timing.maxRetry = time.Second // call often
 		a.start()
 		a.change("/prod/a/")
-		time.Sleep(time.Minute)
-		conn.kill()
-		cut := time.Now()
-		time.Sleep(time.Minute)
-		calls := site.received()
-		// it renewed at most 10 seconds before it was cut off
-		if last := calls[len(calls)-1].at.Sub(cut); last < 9*time.Second || last > 20*time.Second {
-			t.Errorf("the last call came %v after a was cut off, want 10 to 20 seconds", last)
+		time.Sleep(time.Minute + time.Second) // between two renewals
+		if err := store.Put(t.Context(), storage.StorageEntry{Key: leaseKey, Value: []byte(`{"holder":"another","renewals":1}`)}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Second) // a finds out when it next renews
+		before := len(site.received())
+		time.Sleep(15 * time.Second) // too soon for a to take the lease over
+		if n := len(site.received()) - before; n != 0 {
+			t.Errorf("a made %d calls once another server held the lease", n)
 		}
 	})
 }

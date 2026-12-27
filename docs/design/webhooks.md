@@ -160,7 +160,11 @@ A note is one entry in realm's storage for each webhook and changed path:
 its history. On Postgres, etcd, and boltdb they land together or not at all.
 The other backends apply an update's entries one at a time, so there the note
 goes first: a crash between the two costs a needless purge, where the other
-order would leave a page out of date.
+order would leave a page out of date. The sender can then come across a note
+whose chamber is not saved yet. It reads notes there with `storage.Update`,
+whose lock on the note is free only once the write is done. On `s3`, `gcs`, and
+`bigcache` that lock is the process's own, so it does not cover a second server
+that runs during a restart.
 
 A second change of the same path **replaces** the note, with a new id. Notes
 therefore never outnumber the paths that have changed, and realm can keep
@@ -225,8 +229,11 @@ the sender deletes them in batches.
 **Waking up.** On `Watchable` storage the change feed reports each note,
 whichever replica wrote it; on other storage the write wakes the sender
 itself. The feed only ever wakes the sender. After a change to `/`, which
-means the feed may have missed some, and whenever a replica becomes the
-sender, it lists the notes afresh.
+means the feed may have missed some, whenever a replica becomes the sender,
+and every 5 minutes, it lists the notes afresh. The last finds what nothing
+reported: a change saved by a server that was stopping while the next one ran
+already, on storage that only one should use, or during a fault of the change
+feed.
 
 **Answers.** A `2xx` within 15 seconds is a success. Anything else is a
 failure, a redirect included: realm does not follow one.
@@ -379,7 +386,8 @@ this has traps, which the guide covers:
   the old config and the new one run side by side, either may be the sender.
   The old one calls the old `url`, and deletes notes of paths that only the
   new config lists. Notes belong to a webhook's name, so those left under an
-  old name are never sent.
+  old name are never sent. A server that becomes the sender logs a warning
+  with how many such notes there are.
 - **A restored backup.** It changes values without a write through realm.
 
 **Purge every instance's cache.** A load balancer hands the call to one
@@ -435,8 +443,9 @@ Purging twice must do no harm, since realm may repeat a call.
   sensitive: the signature proves who sent a call and does not hide it.
 - **What a forged note can do.** Someone who can write realm's storage can
   cause purges that weren't needed, and nothing more.
-- **What realm logs.** The webhook's name, and why a call failed. Never the URL
-  or its host, either of which may hold a token.
+- **What realm logs.** The webhook's name, how many paths a call held, and why
+  it failed. Never the URL or its host, either of which may hold a token, nor
+  the website's own words, which may repeat it.
 
 ## Watching it work
 
@@ -445,9 +454,9 @@ Purging twice must do no harm, since realm may repeat a call.
 | `realm.webhook.calls` | Calls made, by `webhook` and `outcome` (`ok`, `refused`, `unreachable`). |
 | `realm.webhook.pending.age` | Seconds since the sender first saw the oldest note a webhook still has. It grows while a website cannot be reached. |
 
-Failures are logged as the SDKs log theirs: the first, the recovery, and
-repeats at most every 5 minutes. A webhook that fails does not fail
-`/readyz`: the server can still serve flags.
+Each call that succeeds is logged. Failures are logged as the SDKs log theirs:
+the first, the recovery, and repeats at most every 5 minutes. A webhook that
+fails does not fail `/readyz`: the server can still serve flags.
 
 ## What it costs
 
@@ -458,7 +467,10 @@ repeats at most every 5 minutes. A webhook that fails does not fail
   reads it as often. On Postgres and etcd it advances the storage revision, so
   revisions skip numbers more often. etcd keeps every version until it is
   compacted, about 1.3 MB of renewals a day.
-- **Becoming the sender** lists the notes, once.
+- **Listing the notes**, for each webhook every 5 minutes, is one range read on
+  Postgres and etcd. On S3 and GCS it is one listing, and a read of each note
+  that waits, or two of a new one. A server that becomes the sender lists the
+  notes of all webhooks once more, for the warning.
 - **Schedules** cost the server nothing.
 
 ## Why it is built this way

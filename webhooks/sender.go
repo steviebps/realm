@@ -3,11 +3,14 @@ package webhooks
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"iter"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -24,6 +27,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -37,6 +41,8 @@ const (
 	// for one that is never answered would make no more calls, and hold up
 	// the writes that change the notes it is deleting.
 	storageTimeout = 30 * time.Second
+	// maxReads is how many notes the sender reads at a time.
+	maxReads = 10
 	// maxResponse is how much of a response is read, so that its connection
 	// can be used again.
 	maxResponse = 64 << 10
@@ -94,6 +100,8 @@ func (s *sender) run(ctx context.Context) {
 	defer s.report(false, time.Time{})
 	// what changed while another server was the sender was not remembered
 	s.wakeAll()
+	relist := time.NewTicker(s.timing.relist)
+	defer relist.Stop()
 	reads := retry.NewBackoff(time.Second, time.Minute)
 	for ctx.Err() == nil {
 		if err := s.refresh(ctx); err != nil {
@@ -126,6 +134,8 @@ func (s *sender) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 		case <-s.signal:
+		case <-relist.C:
+			s.wakeAll()
 		case <-timer:
 		}
 	}
@@ -137,61 +147,104 @@ func (s *sender) refresh(ctx context.Context) error {
 	if all {
 		return s.list(ctx)
 	}
-	for _, p := range paths {
-		entry, err := s.read(ctx, p)
-		if err != nil {
+	return s.readAll(ctx, paths)
+}
+
+// readAll takes in the notes stored for paths, and forgets those that are
+// gone.
+func (s *sender) readAll(ctx context.Context, paths []string) error {
+	read := make([]*storage.StorageEntry, len(paths))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(maxReads)
+	for i, path := range paths {
+		g.Go(func() (err error) {
+			read[i], err = s.read(gctx, path)
 			return err
-		}
-		if entry == nil {
-			delete(s.notes, p)
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	for i, path := range paths {
+		if read[i] == nil {
+			delete(s.notes, path)
 		} else {
-			s.see(p, entry)
+			s.see(path, read[i])
 		}
 	}
 	return nil
 }
 
-// read returns the note stored for path, or nil.
-func (s *sender) read(ctx context.Context, path string) (*storage.StorageEntry, error) {
+// read returns the note stored for path, or nil. The change it is about is
+// stored by then.
+func (s *sender) read(ctx context.Context, path string) (entry *storage.StorageEntry, err error) {
 	ctx, cancel := context.WithTimeout(ctx, storageTimeout)
 	defer cancel()
-	return storage.GetOptional(ctx, s.store, noteKey(s.name, path))
+	key := noteKey(s.name, path)
+	if s.transactional() {
+		return storage.GetOptional(ctx, s.store, key)
+	}
+	// An Update of this storage saves the note, then the chamber, and holds
+	// the note's lock until both are: wait for it by taking the lock. ctx does
+	// not end that wait; the write's own deadline does, storage.UpdateGrace
+	// later at most.
+	err = storage.Update(ctx, s.store, []string{key}, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
+		entry = cur[key]
+		return nil, nil
+	})
+	return entry, err
+}
+
+// transactional reports whether a note and the change it is about are stored
+// together.
+func (s *sender) transactional() bool {
+	_, ok := s.store.(storage.Transactional)
+	return ok
 }
 
 // list reads every note afresh.
 func (s *sender) list(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	// how long a list takes depends on how many notes there are, so it is
-	// the wait for each that is bounded
-	timeout := time.AfterFunc(storageTimeout, cancel)
-	defer timeout.Stop()
-	stored := map[string]bool{}
-	for entry, err := range storage.Entries(ctx, s.store, notesKey(s.name)) {
+	listed := map[string]bool{}
+	var changed []string // the notes whose changes may not be stored yet
+	for entry, err := range scan(ctx, s.store, notesKey(s.name)) {
 		if err != nil {
 			return err
 		}
-		timeout.Reset(storageTimeout)
-		if _, path, ok := parseNoteKey(entry.Key); ok {
-			stored[path] = true
+		name, path, ok := parseNoteKey(entry.Key)
+		if !ok || !s.sends(name, path) {
+			continue
+		}
+		listed[path] = true
+		if s.transactional() {
 			s.see(path, entry)
+		} else if n := s.notes[path]; n == nil || n.value != string(entry.Value) {
+			changed = append(changed, path)
 		}
 	}
-	for p := range s.notes {
-		if !stored[p] {
-			delete(s.notes, p)
+	maps.DeleteFunc(s.notes, func(path string, _ *pending) bool { return !listed[path] })
+	return s.readAll(ctx, changed)
+}
+
+// scan yields the entries at and below prefix, or an error, at the latest
+// once the storage has yielded none for storageTimeout: how long a scan takes
+// depends on how many there are.
+func scan(ctx context.Context, store storage.Storage, prefix string) iter.Seq2[*storage.StorageEntry, error] {
+	return func(yield func(*storage.StorageEntry, error) bool) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		timeout := time.AfterFunc(storageTimeout, cancel)
+		defer timeout.Stop()
+		for entry, err := range storage.Entries(ctx, store, prefix) {
+			timeout.Reset(storageTimeout)
+			if !yield(entry, err) {
+				return
+			}
 		}
 	}
-	return nil
 }
 
 // see takes in the note stored for path.
 func (s *sender) see(path string, entry *storage.StorageEntry) {
-	// A note the webhook would not hear of is left alone: a replica that has
-	// a newer config than this one's may have saved it.
-	if !s.hears(path, true) {
-		return
-	}
 	n, now := s.notes[path], time.Now()
 	if n == nil {
 		n = &pending{path: path, since: now}
@@ -202,8 +255,9 @@ func (s *sender) see(path string, entry *storage.StorageEntry) {
 	}
 	n.value, n.seen = string(entry.Value), now
 	var stored note
-	if json.Unmarshal(entry.Value, &stored) != nil || stored.Time.IsZero() {
+	if json.Unmarshal(entry.Value, &stored) != nil || stored.Time.IsZero() || stored.Time.UTC().Year() > 9999 {
 		// not a note realm wrote, which costs a refresh and is then deleted
+		// (JSON cannot hold a later year)
 		stored.Time = now
 	}
 	n.saved = stored.Time
@@ -280,7 +334,9 @@ func (s *sender) call(ctx context.Context) {
 	}
 	s.backoff.Reset()
 	if n, reported := s.callFailures.OK(); reported {
-		logging.Ctx(ctx).InfoCtx(ctx).Str("webhook", s.name).Int("failures", n).Msg("webhook call succeeded after earlier failures")
+		logging.Ctx(ctx).InfoCtx(ctx).Str("webhook", s.name).Int("paths", len(b.paths)).Int("failures", n).Msg("webhook call succeeded after earlier failures")
+	} else {
+		logging.Ctx(ctx).InfoCtx(ctx).Str("webhook", s.name).Int("paths", len(b.paths)).Msg("webhook call succeeded")
 	}
 }
 
@@ -298,7 +354,7 @@ func (s *sender) finish(ctx context.Context, b batch, now time.Time) error {
 		}
 	}
 	size := deleteBatch
-	if _, ok := s.store.(storage.Transactional); !ok {
+	if !s.transactional() {
 		// a batch would save no requests, and lock its notes for all of them
 		size = 1
 	}
@@ -339,7 +395,7 @@ func (s *sender) finish(ctx context.Context, b batch, now time.Time) error {
 
 // unreachable returns why http.Client failed to call a URL on host with err,
 // without what says where the URL is, which may hold a token even in its
-// host.
+// host, or quotes the answer, which may repeat it.
 func unreachable(err error, host string) error {
 	if e, ok := errors.AsType[*url.Error](err); ok {
 		err = e.Err
@@ -355,6 +411,10 @@ func unreachable(err error, host string) error {
 	}
 	if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(host)) {
 		return errors.New("the website could not be reached")
+	}
+	// net/http puts what it repeats of an answer in quotation marks
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); !ok && strings.Contains(err.Error(), `"`) {
+		return errors.New("the website's answer could not be read")
 	}
 	return err
 }
@@ -394,7 +454,7 @@ func (s *sender) post(ctx context.Context, b batch, now time.Time) (retryAfter t
 		_, _ = io.CopyN(io.Discard, res.Body, maxResponse) // only for the connection's sake
 		res.Body.Close()
 		if res.StatusCode < 200 || res.StatusCode > 299 {
-			outcome, err, retryAfter = "refused", errors.New("the website answered "+res.Status), retry.After(res)
+			outcome, err, retryAfter = "refused", fmt.Errorf("the website answered %d %s", res.StatusCode, http.StatusText(res.StatusCode)), retry.After(res)
 		}
 	}
 	if err != nil {

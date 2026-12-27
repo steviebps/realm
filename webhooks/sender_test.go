@@ -1,7 +1,6 @@
 package webhooks
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -20,8 +19,10 @@ import (
 	"time"
 
 	"github.com/steviebps/realm/auth/authtest"
-	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/pkg/storage"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // checkCalls checks the paths of each call the website received.
@@ -146,6 +147,26 @@ func TestChangesWithoutPause(t *testing.T) {
 	})
 }
 
+// TestChangeSettlesDuringCall checks that a change sent before it settled is
+// sent again, though it settled while that call was made: the website may have
+// refreshed before it had the change.
+func TestChangeSettlesDuringCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		site := &website{answer: func(int, *http.Request) (*http.Response, error) {
+			time.Sleep(5 * time.Second)
+			return respond(204), nil
+		}}
+		s := newServer(t, newMemory(), site.as("a"), "/prod/").start()
+		for range 10 { // the call is made 10 seconds after the first
+			s.change("/prod/a/")
+			time.Sleep(time.Second)
+		}
+		time.Sleep(time.Minute)
+		checkCalls(t, site.received(), []string{"/prod/a/"}, []string{"/prod/a/"})
+		checkNotes(t, s)
+	})
+}
+
 // TestRetries checks that realm calls a website that is down until it
 // answers, less and less often, however long that takes, that further
 // changes do not hurry it, and that the changes of the whole outage then
@@ -249,6 +270,167 @@ func TestLargeBacklog(t *testing.T) {
 	})
 }
 
+// TestMissedNotes checks that the sender finds a note that nothing told it
+// of: soon after the change feed says that it may have missed some, and
+// otherwise within five minutes.
+func TestMissedNotes(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		then func(sending *server)
+		// within is how soon after then the website is called
+		within time.Duration
+	}{
+		// a server that is stopping saved it, on storage only one should use
+		{"nothing", func(*server) {}, 5*time.Minute + 2*time.Second},
+		{"the feed starts over", func(s *server) { s.hooks.Wake("/") }, 2 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store, site := alone{newMemory()}, &website{}
+				sending := newServer(t, store, site.as("a"), "/prod/").start()
+				time.Sleep(time.Second)
+				newServer(t, store, site.as("b"), "/prod/").change("/prod/a/")
+				time.Sleep(time.Second)
+				tt.then(sending)
+				time.Sleep(tt.within + time.Millisecond)
+				checkCalls(t, site.received(), []string{"/prod/a/"})
+				checkNotes(t, sending)
+			})
+		})
+	}
+}
+
+// TestNoteGone checks that the sender forgets a note that is deleted before
+// its call, as when the sender before it had made that call.
+func TestNoteGone(t *testing.T) {
+	for _, tt := range []struct{ name, wake string }{
+		{"the feed reports it", noteKey("site", "/prod/a/")},
+		{"the feed starts over", "/"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store, site := alone{newMemory()}, &website{}
+				s := newServer(t, store, site.as("a"), "/prod/").start()
+				s.change("/prod/a/")
+				time.Sleep(time.Second)
+				if err := store.Delete(t.Context(), noteKey("site", "/prod/a/")); err != nil {
+					t.Fatal(err)
+				}
+				s.hooks.Wake(tt.wake)
+				time.Sleep(time.Minute)
+				checkCalls(t, site.received())
+			})
+		})
+	}
+}
+
+// slowWrite is storage of a single server that takes a while to write the
+// chamber at /prod/a/, and wakes the sender meanwhile.
+type slowWrite struct {
+	storage.Storage
+	wake   func()
+	landed atomic.Bool
+}
+
+func (s *slowWrite) Put(ctx context.Context, e storage.StorageEntry) error {
+	if e.Key != "/prod/a/" {
+		return s.Storage.Put(ctx, e)
+	}
+	s.wake()
+	time.Sleep(50 * time.Millisecond) //sleepcheck:allow the fake's latency
+	err := s.Storage.Put(ctx, e)
+	s.landed.Store(true)
+	return err
+}
+
+// TestNoteBeforeItsChange checks that storage that saves a note before its
+// chamber causes no call until the chamber is saved, whichever way the sender
+// comes across the note: the website would keep the old values.
+func TestNoteBeforeItsChange(t *testing.T) {
+	for name, key := range map[string]string{"woken": noteKey("site", "/prod/a/"), "listing": "/"} {
+		t.Run(name, func(t *testing.T) {
+			store := &slowWrite{Storage: alone{newMemory()}}
+			early := make(chan bool, 10)
+			site := &website{answer: func(int, *http.Request) (*http.Response, error) {
+				early <- !store.landed.Load()
+				return respond(204), nil
+			}}
+			s := newServer(t, store, site.as("a"), "/prod/")
+			s.hooks.timing = shortTiming
+			store.wake = func() { s.hooks.Wake(key) }
+			s.start()
+			// once it has made a call, the sender lists the notes no more
+			// unless it is told to
+			s.change("/prod/first/")
+			receive(t, early, "the first call")
+			s.change("/prod/a/")
+			if receive(t, early, "the call") {
+				t.Error("the website was called before the change was saved")
+			}
+		})
+	}
+}
+
+// TestSlowList checks that a list of notes may take longer than the storage
+// has to answer, as long as they keep coming.
+func TestSlowList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, site := newMemory(), &website{}
+		store.scanning = time.Second
+		s := newServer(t, store, site.as("a"), "/prod/")
+		for i := range 100 {
+			s.change(fmt.Sprintf("/prod/%d/", i))
+		}
+		s.start()
+		time.Sleep(4 * time.Minute)
+		sent := 0
+		for _, c := range site.received() {
+			sent += len(c.paths)
+		}
+		if sent != 100 {
+			t.Errorf("%d paths were sent, want 100", sent)
+		}
+	})
+}
+
+// TestManyUnsentNotes checks that the sender says how many notes it leaves
+// alone however long it takes to read them, or why it cannot.
+func TestManyUnsentNotes(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		down bool
+		want string
+	}{
+		{"a slow scan", false, `"webhook":"removed","notes":100`},
+		{"the storage is down", true, "could not look for changes that no webhook sends"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store, site := newMemory(), &website{}
+				store.scanning = time.Second
+				for i := range 100 {
+					if err := store.Put(t.Context(), storage.StorageEntry{Key: noteKey("removed", fmt.Sprintf("/prod/%d/", i)), Value: []byte(`{}`)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var strg storage.Storage = store
+				if tt.down { // no server becomes the sender where that takes a lease
+					strg = alone{store}
+				}
+				s := newServer(t, strg, site.as("a"), "/prod/")
+				logs := s.capture()
+				store.setDown(tt.down)
+				s.start()
+				time.Sleep(4 * time.Minute)
+				s.halt()
+				if strings.Count(logs.String(), tt.want) != 1 {
+					t.Errorf("want one line with %s:\n%s", tt.want, logs)
+				}
+			})
+		})
+	}
+}
+
 // TestWebhooksDoNotWaitForEachOther checks that one website that hangs does
 // not delay another.
 func TestWebhooksDoNotWaitForEachOther(t *testing.T) {
@@ -350,24 +532,33 @@ func TestStorageHangs(t *testing.T) {
 
 // TestNotesRealmDidNotWrite checks that what someone else wrote among the
 // notes does no more than cause a refresh, and never of a path outside the
-// webhook's.
+// webhook's. The sender says how many notes it leaves alone, and whose.
 func TestNotesRealmDidNotWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store, site := newMemory(), &website{}
 		s := newServer(t, store, site.as("a"), "/prod/")
+		logs := s.capture()
 		for key, value := range map[string]string{
 			noteKey("site", "/prod/a/"):        `"what is this"`,
+			noteKey("site", "/prod/b/"):        `{"id":"1","time":"9999-12-31T23:59:59-12:00"}`, // the year 10000, which JSON cannot hold
 			noteKey("site", "/staging/"):       `{"id":"1"}`,
 			notesKey("site") + "prod/no-slash": `{}`,
 			noteKey("removed", "/prod/a/"):     `{}`,
+			noteKey("removed", "/prod/b/"):     `{}`,
 		} {
 			if err := store.Put(context.Background(), storage.StorageEntry{Key: key, Value: []byte(value)}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		s.start()
-		time.Sleep(time.Minute)
-		checkCalls(t, site.received(), []string{"/prod/a/"})
+		time.Sleep(time.Hour)
+		s.halt()
+		checkCalls(t, site.received(), []string{"/prod/a/", "/prod/b/"})
+		for _, want := range []string{`"webhook":"site","notes":1`, `"webhook":"removed","notes":2`} {
+			if strings.Count(logs.String(), want) != 1 {
+				t.Errorf("want one line with %s:\n%s", want, logs)
+			}
+		}
 		// a replica with a newer config may have left it
 		if e, _ := storage.GetOptional(context.Background(), store, noteKey("site", "/staging/")); e == nil {
 			t.Error("the note outside the webhook's paths was deleted")
@@ -389,11 +580,12 @@ func TestLogs(t *testing.T) {
 		}
 		s := newServer(t, newMemory(), site.as("a"), "/prod/")
 		s.hooks.hooks[0].url = "https://www.example.com/api/realm?token=hunter2"
-		var logs bytes.Buffer
-		s.ctx = logging.New(&logs).WithContext(context.Background())
+		logs := s.capture()
 		s.start()
 		s.change("/prod/a/")
-		time.Sleep(time.Hour)
+		time.Sleep(30 * time.Minute)
+		s.change("/prod/b/")
+		time.Sleep(time.Minute)
 		s.halt()
 
 		out := logs.String()
@@ -402,6 +594,9 @@ func TestLogs(t *testing.T) {
 		}
 		if strings.Count(out, "succeeded after earlier failures") != 1 {
 			t.Errorf("want one line for the recovery:\n%s", out)
+		}
+		if strings.Count(out, `"paths":1`) != 2 {
+			t.Errorf("want one line for each of the two calls that succeeded:\n%s", out)
 		}
 		if strings.Contains(out, "example.com") || strings.Contains(out, "hunter2") {
 			t.Errorf("the log holds the URL:\n%s", out)
@@ -412,30 +607,52 @@ func TestLogs(t *testing.T) {
 	})
 }
 
-// TestUnreachable checks what is said of a website that cannot be reached:
-// why, and nothing of its URL, whose host may hold a token too.
+// TestUnreachable checks what is said of a website that cannot be reached, or
+// refuses a call: why, and nothing of its URL, whose host may hold a token too,
+// nor what the website says, which may repeat it.
 func TestUnreachable(t *testing.T) {
 	const host = "hunter2.example.com"
 	certificate := func(err error) error { return &tls.CertificateVerificationError{Err: err} }
 	for _, tt := range []struct {
 		name string
+		// err is nil for a website that answers 404
 		err  error
 		want string
 	}{
+		{"refuses", nil, "the website answered 404 Not Found"},
 		{"no such host", &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: host, Server: "10.0.0.2:53", IsNotFound: true}}, "no such host"},
 		{"refused", &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 7), Port: 3000}, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, "refused"},
 		{"a certificate for another host", certificate(x509.HostnameError{Certificate: &x509.Certificate{DNSNames: []string{"www.example.com"}}, Host: host}), "certificate"},
 		{"an unknown authority", certificate(x509.UnknownAuthorityError{}), "unknown authority"},
 		{"an error that names the host", errors.New("no route to HUNTER2.example.com"), "could not be reached"},
 		{"closed", io.ErrUnexpectedEOF, "unexpected EOF"},
+		{"plain HTTP", http.ErrSchemeMismatch, "HTTP response to HTTPS client"},
+		{"an answer that is not HTTP", answerError(t, "hunter2\r\n\r\n"), "could not be read"},
+		{"a malformed status", answerError(t, "HTTP/1.1 hunter2 OK\r\n\r\n"), "could not be read"},
+		{"a malformed header", answerError(t, "HTTP/1.1 200 OK\r\nhunter2\r\n\r\n"), "could not be read"},
+		{"a malformed length", answerError(t, "HTTP/1.1 200 OK\r\nContent-Length: hunter2\r\n\r\n"), "could not be read"},
+		{"an unknown encoding", answerError(t, "HTTP/1.1 200 OK\r\nTransfer-Encoding: hunter2\r\n\r\n"), "could not be read"},
+		{"a certificate no one vouches for", certificate(errors.New(`signed by "Example CA"`)), "Example CA"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			site := roundTripper(func(*http.Request) (*http.Response, error) { return nil, tt.err })
+			spans := tracetest.NewSpanRecorder()
+			before := otel.GetTracerProvider()
+			otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)))
+			t.Cleanup(func() { otel.SetTracerProvider(before) })
+			site := roundTripper(func(*http.Request) (*http.Response, error) {
+				if tt.err == nil {
+					return &http.Response{StatusCode: 404, Status: "404 no /api/hunter2 here", Header: http.Header{}, Body: http.NoBody}, nil
+				}
+				return nil, tt.err
+			})
 			s := newServer(t, newMemory(), site, "/prod/")
 			s.hooks.hooks[0].url = "https://" + host + "/"
 			_, err := newSender(s.hooks, s.hooks.hooks[0]).post(t.Context(), batch{}, time.Now())
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("the failure is %v, want one with %q", err, tt.want)
+			}
+			if ended := spans.Ended(); len(ended) != 1 || ended[0].Status().Description != err.Error() {
+				t.Errorf("the call's spans are %v, want one that says %q", ended, err)
 			}
 			if strings.Contains(strings.ToLower(err.Error()), "hunter2") || strings.Contains(err.Error(), "10.0.0.7") {
 				t.Errorf("the failure says where the website is: %v", err)
