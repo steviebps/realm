@@ -20,17 +20,8 @@ build: ## Build the binary (UI not embedded)
 	go build -o $(BINARY) .
 
 .PHONY: ui
-ui: ## Build the React UI (produces $(UI_DIR)/dist) after a clean install of its modules
+ui: ## Build the React UI (produces $(UI_DIR)/dist)
 	cd $(UI_DIR) && npm ci && npm run build
-
-# The quick targets keep the installed modules unless the lockfile changed
-# since they were installed, and then install them cleanly too: `npm ci`
-# never edits the lockfile, as `npm install` can. A clean install replaces
-# node_modules, which takes seconds and fails a lint or a test reading them
-# meanwhile.
-.PHONY: ui-quick
-ui-quick: ## Build the React UI, reinstalling its modules only when the lockfile changed
-	cd $(UI_DIR) && { [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci; } && npm run build
 
 .PHONY: ui-test
 ui-test: ## Lint and test the React UI
@@ -38,10 +29,6 @@ ui-test: ## Lint and test the React UI
 
 .PHONY: build-ui
 build-ui: ui ## Build the UI, then the binary with the UI embedded
-	go build -ldflags "-s -w" -tags=ui -o $(BINARY) .
-
-.PHONY: build-ui-quick
-build-ui-quick: ui-quick ## The same, reinstalling the UI's modules only when the lockfile changed
 	go build -ldflags "-s -w" -tags=ui -o $(BINARY) .
 
 .PHONY: run
@@ -79,25 +66,6 @@ e2e: ## Run scripts/e2e.sh against a freshly built server
 .PHONY: bench
 bench: ## Run benchmarks
 	go test -run '^$$' -bench . -benchmem ./...
-
-# benchstat's version, pinned so two comparisons agree; bump it by hand
-# (Dependabot does not see a `go install` version). It is built once into
-# .bin/, under a name that holds its version, so a new version builds a new
-# one.
-BENCHSTAT = .bin/benchstat-v0.0.0-20261209194708-331cfee220ce
-
-.bin/benchstat-%:
-	GOBIN=$(CURDIR)/.bin go install golang.org/x/perf/cmd/benchstat@$*
-	mv .bin/benchstat $@
-
-.PHONY: benchstat-tool
-benchstat-tool: ## Build the benchstat that make benchstat runs
-	@$(MAKE) -s --no-print-directory $(BENCHSTAT)
-
-.PHONY: benchstat
-benchstat: benchstat-tool ## Compare two benchmark runs: OLD=base.txt NEW=head.txt
-	@test -n "$(OLD)" && test -n "$(NEW)" || { echo "usage: make benchstat OLD=<base run> NEW=<head run>"; exit 2; }
-	@$(BENCHSTAT) $(OLD) $(NEW)
 
 .PHONY: docker
 docker: ## Build the Docker image (UI embedded) as realm:dev

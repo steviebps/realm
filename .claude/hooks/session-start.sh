@@ -25,20 +25,23 @@ echo "[session-start] building golangci-lint..."
 make lint-tool >/dev/null 2>&1 \
   || echo "[session-start] warning: could not build golangci-lint; 'make lint' will try again"
 
-# Build the benchstat that 'make benchstat' runs: the alloc-guard agent may
-# not download it. Best-effort: 'make benchstat' builds it itself if this
-# fails.
-echo "[session-start] building benchstat..."
-make benchstat-tool >/dev/null 2>&1 \
-  || echo "[session-start] warning: could not build benchstat; 'make benchstat' will try again"
+# Install the benchstat the alloc-guard agent compares benchmark runs with:
+# it may not download one. Its version is pinned so two sessions agree; bump
+# it by hand. Best-effort: without it the agent compares medians by hand.
+if ! command -v benchstat >/dev/null; then
+  echo "[session-start] installing benchstat..."
+  GOBIN="$HOME/.local/bin" go install golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce >/dev/null 2>&1 \
+    || echo "[session-start] warning: could not install benchstat"
+fi
 
 # Best-effort UI build so binaries built with '-tags=ui' compile. The React
 # build is slow and network-dependent, so failures never fail the session.
-# The quick target reinstalls the modules only when the lockfile changed, so
-# a resumed session does not install them again.
+# 'npm ci' installs exactly what package-lock.json lists and never rewrites
+# it; 'npm install' with an older npm drops lockfile fields and leaves the
+# tree dirty at every session start.
 if [ -d http/realm-ui ]; then
   echo "[session-start] building web UI (best-effort)..."
-  make ui-quick \
+  ( cd http/realm-ui && npm ci && npm run build ) \
     || echo "[session-start] warning: UI build failed; backend-only work is unaffected"
 fi
 

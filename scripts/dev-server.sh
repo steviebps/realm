@@ -4,7 +4,7 @@
 #   ./scripts/dev-server.sh [--auth] [--port N] dir
 #
 # It builds the UI in the working tree and the binary into dir
-# (`make build-ui-quick`; so one run at a time in a checkout), starts the
+# (`make build-ui`; so one run at a time in a checkout), starts the
 # server on port 18100 and in-memory storage with inheritance on, and prints
 # these lines, the last once /readyz answers:
 #
@@ -74,7 +74,7 @@ if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
 fi
 echo "pid: $$"
 
-make -C "$root" build-ui-quick BINARY="$bin" >"$dir/build.log" 2>&1 || fail "the build failed: see $dir/build.log"
+make -C "$root" build-ui BINARY="$bin" >"$dir/build.log" 2>&1 || fail "the build failed: see $dir/build.log"
 echo "binary: $bin"
 # a config of its own, so that `realm client` reads no other on the machine
 echo "{\"client\":{\"address\":\"$addr\"}}" >"$dir/client.json"

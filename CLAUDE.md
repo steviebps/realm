@@ -83,7 +83,6 @@ Prefer the `Makefile` targets:
 ```bash
 make build        # go build (no UI)
 make build-ui     # build React UI, then go build -tags=ui (UI embedded)
-make build-ui-quick # the same, reinstalling the UI's modules only when the lockfile changed
 make test         # go test ./...
 make test-race    # go test -race -count=1 ./...   (CI's gate)
 make stress       # repeat one package's tests: PKG=./http RUN=TestName
@@ -97,7 +96,6 @@ make tidy         # go mod tidy
 make sdk-test     # lint, typecheck, test, and build the TypeScript SDK
 make ui-test      # lint and test the React UI
 make e2e          # build, then scripts/e2e.sh against a real server
-make benchstat    # compare two benchmark runs: OLD=base.txt NEW=head.txt
 ```
 
 The server needs a config unless in dev mode: `realm server --config ./configs/realm.json`,

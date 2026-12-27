@@ -47,12 +47,11 @@ is affected" and stop.
    go test -run '^$' -bench . -benchmem -count 6 <pkgs> > <out>.txt
    ```
 
-4. Compare the runs with `make benchstat OLD=base.txt NEW=head.txt`, which
-   runs the benchstat a session's start built into `.bin/`. If it fails
-   because it has to download benchstat and may not, compare each
-   benchmark's medians by hand: count a change as real only when every head
-   run falls outside the base runs' range, and say that no significance
-   test was run.
+4. Compare the runs with `benchstat base.txt head.txt` if it is on PATH.
+   Don't download it or `go run` it: permission rules block that. Without
+   benchstat, compare each benchmark's medians by hand. Count a change as
+   real only when every head run falls outside the base runs' range, and
+   say that no significance test was run.
 5. Clean up: `git worktree remove --force "$base"`.
 
 ## Verdict rules
