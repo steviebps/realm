@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -97,6 +98,55 @@ func TestWritesLeaveNotes(t *testing.T) {
 		if !slices.Contains(announced, noteOf(tt.note)) {
 			t.Errorf("%s announced %v, without its note", tt.name, announced)
 		}
+	}
+}
+
+// TestRecursiveDeleteLeavesNote checks that, on a server whose chambers do not
+// inherit, only a recursive delete above a webhook's paths leaves it a note.
+func TestRecursiveDeleteLeavesNote(t *testing.T) {
+	chambers := storage.NewChambers(newBigCache(t), false)
+	var announced []string
+	w := newChamberWriter(chambers, newWebhooks(t, chambers, "https://www.example.com/", "/prod/a/"), func(keys ...string) { announced = keys })
+	for _, tt := range []struct {
+		req  writeRequest
+		want []string
+	}{
+		{writeRequest{Path: "/prod/", Operation: PutOperation, Body: mustChamber(t, `{"rules":{}}`)}, []string{"/prod/"}},
+		{writeRequest{Path: "/prod/", Operation: DeleteOperation, Recursive: true}, []string{"/prod/", "/_realm/webhooks/notes/site/prod/"}},
+	} {
+		if _, err := w.Write(t.Context(), tt.req); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(announced, tt.want) {
+			t.Errorf("%s of /prod/ announced %v, want %v", tt.req.Operation, announced, tt.want)
+		}
+	}
+}
+
+// refusing is storage that saves nothing at key.
+type refusing struct {
+	storage.Storage
+	key string
+}
+
+func (r *refusing) Put(ctx context.Context, e storage.StorageEntry) error {
+	if e.Key == r.key {
+		return errors.New("the storage is down")
+	}
+	return r.Storage.Put(ctx, e)
+}
+
+// TestFailedWriteWakesSender checks that a write that failed, perhaps after
+// part of it landed, still announces its note.
+func TestFailedWriteWakesSender(t *testing.T) {
+	chambers := storage.NewChambers(&refusing{newBigCache(t), "/prod/a/"}, true)
+	var announced []string
+	w := newChamberWriter(chambers, newWebhooks(t, chambers, "https://www.example.com/", "/prod/"), func(keys ...string) { announced = keys })
+	if _, err := w.Write(t.Context(), writeRequest{Path: "/prod/a/", Operation: PutOperation, Body: mustChamber(t, `{"rules":{}}`)}); err == nil {
+		t.Fatal("the write succeeded")
+	}
+	if want := []string{"/prod/a/", "/_realm/webhooks/notes/site/prod/a/"}; !slices.Equal(announced, want) {
+		t.Errorf("announced %v, want %v", announced, want)
 	}
 }
 

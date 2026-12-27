@@ -10,10 +10,13 @@ package webhooks
 
 import (
 	"context"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/pkg/storage"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -42,6 +45,9 @@ type timing struct {
 	call time.Duration
 	// retry is the first wait after a failed call, doubling up to maxRetry.
 	retry, maxRetry time.Duration
+	// relist is how often the sender reads every note afresh, to find those
+	// that nothing told it of.
+	relist time.Duration
 	// renew is how often the sender renews its lease, lapse how long it goes
 	// on without renewing it, and takeover how long another server sees it
 	// unrenewed before taking it over, which must be longer than lapse.
@@ -54,6 +60,7 @@ var defaultTiming = timing{
 	call:     15 * time.Second,
 	retry:    5 * time.Second,
 	maxRetry: 5 * time.Minute,
+	relist:   5 * time.Minute,
 	renew:    10 * time.Second,
 	lapse:    20 * time.Second,
 	takeover: 30 * time.Second,
@@ -91,7 +98,7 @@ func (w *Webhooks) Wake(keys ...string) {
 			}
 		} else if name, path, ok := parseNoteKey(key); ok {
 			for _, h := range w.hooks {
-				if h.name == name {
+				if h.sends(name, path) {
 					h.wake(path)
 				}
 			}
@@ -125,7 +132,30 @@ func (w *Webhooks) send(ctx context.Context) {
 	for _, h := range w.hooks {
 		wg.Go(func() { newSender(w, h).run(ctx) })
 	}
+	wg.Go(func() { w.warnOfUnsent(ctx) })
 	wg.Wait()
+}
+
+// warnOfUnsent logs, by webhook, how many stored notes no webhook of this
+// server's config sends, as a change of the config can leave them. They are
+// kept, for a replica that has a newer config may have saved them.
+func (w *Webhooks) warnOfUnsent(ctx context.Context) {
+	unsent := map[string]int{}
+	for entry, err := range scan(ctx, w.chambers.Store(), notesPrefix) {
+		if err != nil {
+			if ctx.Err() == nil {
+				logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not look for changes that no webhook sends")
+			}
+			return
+		}
+		name, path, ok := parseNoteKey(entry.Key)
+		if ok && !slices.ContainsFunc(w.hooks, func(h *hook) bool { return h.sends(name, path) }) {
+			unsent[name]++
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(unsent)) {
+		logging.Ctx(ctx).WarnCtx(ctx).Str("webhook", name).Int("notes", unsent[name]).Msg("this server's config has no webhook that sends these changes; if a webhook was renamed or removed, or its paths changed, clear its website's cache")
+	}
 }
 
 var (

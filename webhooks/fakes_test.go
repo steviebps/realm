@@ -1,13 +1,17 @@
 package webhooks
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"iter"
 	"maps"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +19,7 @@ import (
 	"time"
 
 	"github.com/steviebps/realm/auth/authtest"
+	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/pkg/storage"
 )
 
@@ -28,7 +33,13 @@ type memory struct {
 	watches []chan storage.Change
 	// down fails every read and write, and hung never answers one.
 	down, hung bool
+	// scanning is how long a scan takes for each entry.
+	scanning time.Duration
 }
+
+// maxTxnOps is the most changes a transaction of memory takes, as etcd's
+// default is.
+const maxTxnOps = 128
 
 var errDown = errors.New("the storage is down")
 
@@ -106,14 +117,23 @@ func (m *memory) Scan(ctx context.Context, prefix string) iter.Seq2[*storage.Sto
 			return
 		}
 		m.mu.Lock()
-		entries, down := maps.Clone(m.entries), m.down
+		entries, down, scanning := maps.Clone(m.entries), m.down, m.scanning
 		m.mu.Unlock()
 		if down {
 			yield(nil, errDown)
 			return
 		}
 		for _, key := range slices.Sorted(maps.Keys(entries)) {
-			if e := entries[key]; strings.HasPrefix(key, prefix) && !yield(&e, nil) {
+			e := entries[key]
+			if !strings.HasPrefix(key, prefix) {
+				continue
+			}
+			time.Sleep(scanning) //sleepcheck:allow the fake's latency
+			if ctx.Err() != nil {
+				yield(nil, ctx.Err())
+				return
+			}
+			if !yield(&e, nil) {
 				return
 			}
 		}
@@ -144,6 +164,9 @@ func (m *memory) Txn(ctx context.Context, checks []storage.Check, ops []storage.
 	defer m.mu.Unlock()
 	if m.down {
 		return errDown
+	}
+	if len(ops) > maxTxnOps {
+		return storage.ErrTooLarge
 	}
 	for _, c := range checks {
 		if m.entries[c.Key].Version != c.Version {
@@ -231,6 +254,47 @@ type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
+// logBuffer holds what a server logs, whose webhooks log side by side.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// answerError returns the error net/http gives for a website that sends
+// answer, which is not valid HTTP.
+func answerError(t testing.TB, answer string) error {
+	client, site := net.Pipe()
+	go func() {
+		defer site.Close()
+		if _, err := http.ReadRequest(bufio.NewReader(site)); err == nil {
+			_, _ = io.WriteString(site, answer) // fails once the client has read enough
+		}
+	}()
+	transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return client, nil }}
+	res, err := transport.RoundTrip(httptest.NewRequest(http.MethodPost, "http://www.example.com/", http.NoBody))
+	if err == nil {
+		res.Body.Close()
+		t.Fatalf("net/http can read %q", answer)
+	}
+	return err
+}
+
+// alone is storage of a single server, which neither applies changes together
+// nor reports them.
+type alone struct{ storage.Storage }
+
 // server is one server with webhooks, as cmd and package http run them.
 type server struct {
 	t     testing.TB
@@ -240,6 +304,13 @@ type server struct {
 	ctx  context.Context
 	stop context.CancelFunc
 	done chan struct{}
+}
+
+// capture returns what the server logs from now on.
+func (s *server) capture() *logBuffer {
+	logs := &logBuffer{}
+	s.ctx = logging.New(logs).WithContext(context.Background())
+	return logs
 }
 
 // newServer returns a server on store with one webhook, "site", on paths,

@@ -1341,12 +1341,13 @@ If a page stays old after a schedule starts or ends, check that it uses
 `validUntil` (in Go, `ValidUntil`, called [before you read the
 flags](#use-the-go-sdk)).
 
-If a page stays old after someone changes a flag, look at the server's log,
-which says when your website could not be reached or answered something other
-than `2xx`. To see the calls that worked too, turn on metrics with
-[`--traces`](#run-in-production) and read `realm.webhook.calls`. When there was
-no call at all, the change was outside the webhook's `paths`. For how realm
-sends calls, and how to replace the secret, refer to
+If a page stays old after someone changes a flag, look at the server's log for
+`webhook call`. It has a line for each call that worked, and says when your
+website could not be reached or answered something other than `2xx`. When there
+is no such line, the change was outside the webhook's `paths`, or `logLevel`
+hides `info` lines. With several servers, one of them makes the calls, so look
+in every server's log. For how realm sends calls, and how to replace the
+secret, refer to
 [docs/design/webhooks.md](docs/design/webhooks.md).
 
 ## Authentication
