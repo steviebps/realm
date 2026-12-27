@@ -451,14 +451,19 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   comment on its line, or the line above, says why it must be there: a
   fake's latency, a real backend's own clock, or the pause between polls
   of something that reports no event (the deadline decides, never the
-  pause). A helper's sleep is reported once, at the helper, so an allow
-  there speaks for every caller: a new test waits on an event before it
-  reaches for a poll helper. The check reads syntax: it takes a sleep in
-  a method to be on the real clock, and does not see a timer or a
-  `select` with a `time.After` case. A test of the Go SDK that
-  needs time to pass runs its Realm in a bubble against `inMemory`
-  (`pkg/inmemory_test.go`), since a goroutine waiting on a socket keeps a
-  bubble's clock from moving.
+  pause). A sleep in a helper (a function or variable of the package's
+  tests, or of a file beside them that imports `testing`) is reported
+  where each test on the real clock uses the helper, and the comment goes
+  there: the reason is the test's, so one comment never speaks for tests
+  written later. A comment that allows nothing is itself reported. The
+  check reads syntax: it takes a sleep in a method to be on the real
+  clock, where one comment speaks for every test that calls the method (so
+  a helper that polls is a function); it follows a helper within its
+  package only; and it does not see a timer or a `select` with a
+  `time.After` case. A test in `pkg` that serves its Realm from a handler
+  uses `inMemory` (`pkg/inmemory_test.go`): `net/http`'s own client and
+  server over `httptest.NewTestServer`'s network in memory, which, unlike
+  a socket, lets a bubble's clock move.
   The TypeScript SDK's tests wait with
   `vi.waitFor` or a promise, or advance a fake clock (`vi.useFakeTimers`);
   its lint refuses a promise that waits on `setTimeout`. It refuses non-null

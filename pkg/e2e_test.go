@@ -51,6 +51,7 @@ func TestE2EStreamingAgainstServer(t *testing.T) {
 	}
 
 	put(`{"rules":{"msg":{"type":"string","value":"two"}}}`)
+	//sleepcheck:allow a real server, and a Realm reports no event: the deadline decides, not the pause between polls
 	if !eventually(5*time.Second, func() bool { return msg(rlm) == "two" }) {
 		t.Fatalf("streamed change not applied; msg = %q", msg(rlm))
 	}

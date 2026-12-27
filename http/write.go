@@ -158,11 +158,11 @@ func (e *busyError) Error() string {
 func (e *busyError) Unwrap() error { return storage.ErrConflict }
 
 // write applies a PUT, PATCH, or DELETE of req.Path, records it in the
-// chamber's history, and leaves notes, atomically. Preconditions are checked against the
-// chamber as stored, and a PATCH merges into it rather than its inherited
-// view, so inherited rules are never copied into the child. The write is
-// checked against the chambers above and below it first (see prepare), and
-// again within the Update (see writeGuard.check).
+// chamber's history, and leaves notes, in one storage.Update. Preconditions
+// are checked against the chamber as stored, and a PATCH merges into it rather
+// than its inherited view, so inherited rules are never copied into the child.
+// The write is checked against the chambers above and below it first (see
+// prepare), and again within the Update (see writeGuard.check).
 func (cw *chamberWriter) write(ctx context.Context, req writeRequest, notes webhooks.Notes) (writeResult, error) {
 	switch req.Operation {
 	case PutOperation, PatchOperation:

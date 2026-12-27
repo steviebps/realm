@@ -459,6 +459,11 @@ Backends can implement optional interfaces (`pkg/storage/txn.go`,
 - **`Transactional`** — `Txn(checks, ops)` applies several puts and deletes
   atomically if each checked key is still at the version read. Every write gets
   the next value of one storage-wide revision, which is each entry's `Version`.
+  On a backend without it (`file`, `bigcache`, `gcs`, `s3`), `Update` applies
+  its changes one at a time. Once it has begun, a client that disconnects or a
+  request that times out does not stop it: it has `UpdateGrace` (5 seconds)
+  more to finish. A crash, storage that fails partway, or a recursive delete
+  too large for that time leaves the changes before that point applied.
 - **`Watchable`** — `Watch(ctx)` reports every committed change (revision and
   key) in order, from any server sharing the storage.
 - **`UpdateReader`** — `ReadForUpdate(ctx, key)` reads an entry as stored,

@@ -90,9 +90,10 @@ func revisionKey(chamberPath string, rev int) string {
 }
 
 // A change of a chamber is recorded in its history in the same
-// storage.Update as the change itself, so the two land together: the Update
-// reads historyKeys of the chambers it changes, and its function returns the
-// ops recordRevision gives for each, with its own.
+// storage.Update as the change itself, so the two land together as far as the
+// backend allows (see storage.Update): the Update reads historyKeys of the
+// chambers it changes, and its function returns the ops recordRevision gives
+// for each, with its own.
 
 // historyKeys returns the keys a storage.Update must read to record changes
 // of the chambers at paths (see recordRevision).

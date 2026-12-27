@@ -260,13 +260,16 @@ func TestEtcdHealth(t *testing.T) {
 	other := newEtcd(t, etcdtest.Options(t))
 	mustPut(t, other, "/elsewhere/", `{}`)
 	rev, wrote := versionOf(t, other, "/elsewhere/"), time.Now()
+	//sleepcheck:allow a real etcd reports no event: the deadline decides, not the pause between polls
 	eventually(t, 2*time.Second, "the feed confirmed past another prefix's write", func() bool {
 		return w.confirmed.Load() >= rev && w.fw.caughtUpAt.Load() > wrote.UnixNano()
 	})
 
 	px.stall(true)
+	//sleepcheck:allow a real etcd reports no event: the deadline decides, not the pause between polls
 	eventually(t, 5*time.Second, "Health failing while etcd is unreachable", func() bool { return s.Health() != nil })
 	px.resume()
+	//sleepcheck:allow a real etcd reports no event: the deadline decides, not the pause between polls
 	eventually(t, 20*time.Second, "Health recovering", func() bool { return s.Health() == nil })
 
 	// and the feed still reports changes
