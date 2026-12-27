@@ -52,12 +52,12 @@ skill.
   and `gcs` to `backends` (`pkg/storage/backends_test.go`), each test under a
   fresh key prefix that it clears afterwards; `testBucketStorage`
   (`pkg/storage/bucket_test.go`) adds what is particular to buckets.
-- Postgres tests (`pkg/storage/postgres*_test.go`) run only when
-  `REALM_POSTGRES_TEST_URL` is set; each gets a throwaway schema from
-  `pkg/storage/pgtest`. etcd tests (`pkg/storage/etcd_test.go`) run only when
-  `REALM_ETCD_TEST_ENDPOINTS` (comma-separated client URLs) is set; each gets
-  a throwaway key prefix from `pkg/storage/etcdtest`. The shared contract
-  tests (`pkg/storage/conformance_test.go`) and the replica tests
+- The Postgres tests that need a database (`pkg/storage/postgres*_test.go`)
+  run only when `REALM_POSTGRES_TEST_URL` is set; each gets a throwaway schema
+  from `pkg/storage/pgtest`. The etcd tests (`pkg/storage/etcd_test.go`) run
+  only when `REALM_ETCD_TEST_ENDPOINTS` (comma-separated client URLs) is set;
+  each gets a throwaway key prefix from `pkg/storage/etcdtest`. The shared
+  contract tests (`pkg/storage/conformance_test.go`) and the replica tests
   (`http/replicas_test.go`) run against whichever of the two is set. The
   webhooks' tests (`webhooks/backends_test.go`) run on every backend the
   variables above name.

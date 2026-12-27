@@ -15,9 +15,10 @@ change a route, use the `add-route` skill. The UI in `realm-ui/` has its own
 - `write.go`: the chamber write module every PUT/PATCH/DELETE goes through
   (`chamberWriter.Write`, no HTTP in its interface)
 - `read.go`: the chamber read module every read, evaluation, and their streams
-  go through (`chamberReader`; `Read` serves each GET of a chamber that does
-  not stream, as `parseReadQuery` in `readquery.go` reads it, and decides who
-  may see what and be told why a chamber cannot be parsed)
+  go through (`chamberReader`; `Read` serves each GET of a chamber that
+  neither streams nor reads a subtree, as `parseReadQuery` in `readquery.go`
+  reads it, and decides who may see what and be told why a chamber cannot be
+  parsed)
 - `constraints.go`: constraints across chambers
 - `lifecycle.go`: request lifecycle: per-request deadlines, request IDs,
   access log, panic recovery
@@ -69,3 +70,11 @@ change a route, use the `add-route` skill. The UI in `realm-ui/` has its own
   never `storage.Update` on a chamber directly from a handler: it also leaves
   the webhooks' notes. An `Update` that leaves notes lists their keys
   (`Notes.Keys`) among those it reads, and puts their ops first.
+- **A handler asks the principal.** It reads the caller with
+  `auth.FromContext(ctx)` and checks what the route needs (`CanRead(path)`,
+  `CanWrite(path)`, `IsAdmin()`, and the others `auth/CLAUDE.md` lists)
+  before it reads anything, so that a caller out of scope learns nothing
+  about what exists. `handleHistory` (`meta_handlers.go`) shows the order
+  for a route that takes a chamber path: refuse other methods with
+  `errMethodNotAllowed`, take the path through `chamberPath`, ask the
+  principal, read, and answer with a `handle…` function.

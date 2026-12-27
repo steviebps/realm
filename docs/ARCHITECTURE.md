@@ -46,8 +46,8 @@ flows through the system, and where the project sits relative to its
   signed (ECDSA P-256): realm's API keys and stored grants are what it says,
   so someone who can only write the storage cannot add one; admins read it,
   repair it after a failed check, and confirm what a fallback key signed after
-  a rotation, at `/v1/access` and on the UI's Access page (a banner tells them
-  of a failed check). Every server of an install shares one **secret**
+  a rotation, at `/v1/access` and on the UI's Access page (a banner on chamber
+  pages tells them of a failed check). Every server of an install shares one **secret**
   (`auth.secret`, `realm_secret_…`), from which it derives the key of its
   cookies and the key that signs the log (HKDF, `auth/secrets.go`); the config
   lists only admin keys' hashes (`adminKeyHashes`), and refers to every secret

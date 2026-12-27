@@ -19,3 +19,14 @@ run.
    feed need.
 5. List its options that never hold a secret in `loggableOption`
    (`cmd/server.go`): the server's debug log masks every other option.
+6. If its tests need a real server: a helper package beside
+   `pkg/storage/pgtest` and `pkg/storage/etcdtest`, which skips a test when
+   its environment variable is unset, and a job in
+   `.github/workflows/ci.yml` that sets the variable, listed in `ci-ok`'s
+   `needs`.
+7. If several servers can share it: `sharedBackends` in
+   `http/replicas_test.go` and `sharedOptions` in
+   `webhooks/backends_test.go`.
+8. The tables of backends in `README.md` ("Storage backends") and
+   `docs/ARCHITECTURE.md`, and wherever else a search for an existing
+   backend's name finds the backends listed.

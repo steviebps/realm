@@ -2,7 +2,8 @@
 
 What a change in the React UI needs beyond the root `CLAUDE.md`. Paths here
 are relative to `http/realm-ui/` unless they start at the repository's
-root. `make ui-test` lints and tests it.
+root. `make ui-test` lints and tests it. `http/CLAUDE.md` is about the
+server, and a change to the UI alone does not need it.
 
 ## Conventions
 
@@ -12,12 +13,12 @@ root. `make ui-test` lints and tests it.
   alone reads, each held to its schema in `sdk/schema/openapi.json`
   (properties, which are required, string enums) by
   `src/models/response.test.ts`. The UI sends every API request through
-  `request` (`src/api.ts`), which unwraps the envelope and turns each failure
-  into the error the UI shows (or the fallback a caller expects for a status).
-  The UI holds chambers without null flags (`withoutNullFlags`), which writes
-  refuse. A stored one still hides its parents' definitions, so saving lists
-  each one it removes and what the chamber serves instead (`nullFlagsIn`,
-  `diffChambers`).
+  `request` (`src/api.ts`; `signOut` alone calls `fetch`, since it ignores the
+  answer), which unwraps the envelope and turns each failure into the error
+  the UI shows (or the fallback a caller expects for a status). The UI holds
+  chambers without null flags (`withoutNullFlags`), which writes refuse. A
+  stored one still hides its parents' definitions, so saving lists each one it
+  removes and what the chamber serves instead (`nullFlagsIn`, `diffChambers`).
 
 ## Testing
 
@@ -36,3 +37,6 @@ root. `make ui-test` lints and tests it.
   `assert.ok(!screen.queryByText(…))`, `a === b`, or the node's text or
   attributes instead. The UI's lint refuses non-null assertions, as the SDK's
   does: its tests use `defined(value)` (`src/test/defined.ts`).
+- A test waits for what it asserts with `findBy…` or `waitFor`, and awaits
+  each event of the `user` the render helpers return. No UI test uses a
+  timer.

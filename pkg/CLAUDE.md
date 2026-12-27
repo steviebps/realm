@@ -113,8 +113,10 @@ principal.
   a flag in one pass; `BenchmarkChamberUnmarshal`, `BenchmarkParseChamber`).
 - **Domain types validate in `UnmarshalJSON`.** Values that depend on the
   flag's type (like `TargetingRule.Value`) are type-checked by the owning
-  `Flag` via `Rule.assertType`; other types validate their own invariants. Give them json tags so they round-trip through the server
-  (the handler just unmarshals → re-marshals; see below).
+  `Flag` via `Rule.assertType`; other types validate their own invariants.
+  Give them json tags so they round-trip through the server, which stores a
+  write as `realm.ParseChamber` returned it, marshaled again
+  (`http/write.go`).
 
 ## Testing
 

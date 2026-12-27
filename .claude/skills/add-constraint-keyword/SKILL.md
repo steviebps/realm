@@ -1,6 +1,6 @@
 ---
 name: add-constraint-keyword
-description: Every place a new constraint keyword must be added in realm (the JSON Schema subset a flag's constraints accept, such as minimum, enum, or pattern) - Go, the UI's port, the conformance cases, the wire schema, the TypeScript types, and the design doc. Use when adding or changing a keyword of constraints.
+description: Every place a new constraint keyword must be added in realm (the JSON Schema subset a flag's constraints accept, such as minimum, enum, or maxLength) - Go, the UI's port, the conformance cases, the wire schema, the TypeScript types, and the design doc. Use when adding or changing a keyword of constraints.
 ---
 
 # Add a constraint keyword

@@ -34,7 +34,8 @@ The API's contract, built into the server by `schema.go` and served at
 Cases the Go and TypeScript tests both run:
 
 - `evaluation.json` (evaluation, the rule that serves each flag, and the
-  chambers every SDK refuses to read; `pkg/conformance_test.go`)
+  chambers every SDK refuses to read; `pkg/conformance_test.go`,
+  `sdk/typescript/test/conformance.test.ts`)
 - `subtree.json` (path-template resolution; `pkg/template_test.go`,
   `sdk/typescript/test/subtree.test.ts`)
 - `stream.json` (how subtree stream events change the views held;

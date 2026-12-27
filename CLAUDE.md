@@ -14,8 +14,9 @@ beside the code it is about:
 | `sdk/` | `sdk/CLAUDE.md`: the API's contract and the conformance cases |
 | `sdk/typescript/` | `sdk/typescript/CLAUDE.md`: the TypeScript SDK and its tests |
 
-Claude Code loads each when it reads a file there; any other agent reads it
-before working there. Recipes are skills (see Recipes).
+Read a directory's file before you change anything there. Claude Code loads
+it only when its Read tool opens a file there, not when a shell command
+does. Recipes are skills (see Recipes).
 
 ## What realm is
 
@@ -86,7 +87,7 @@ make test         # go test ./...
 make test-race    # go test -race -count=1 ./...   (CI's gate)
 make stress       # repeat one package's tests: PKG=./http RUN=TestName
 make lint         # golangci-lint run, then scripts/sleepcheck
-make fmt          # gofmt -w
+make fmt          # gofmt -w -s .
 make vet          # go vet ./...
 make vuln         # govulncheck ./...   (CI runs it; Go fixes land via go.mod's toolchain line)
 make run          # go run . server --dev   (bigcache, port 8080)
@@ -172,8 +173,8 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 
 ## Recipes
 
-Each of these is a skill, `.claude/skills/<name>/SKILL.md`, which lists
-every place the change must reach:
+Each of these is a skill, `.claude/skills/<name>/SKILL.md`: a checklist of
+the places the change must reach.
 
 - `add-targeting-operator`
 - `add-constraint-keyword`
@@ -204,8 +205,8 @@ every place the change must reach:
   unless a `//sleepcheck:allow <reason>` comment on its line, or the line
   above, says why it must be there: a fake's latency, a real backend's own
   clock, or the pause between polls of something that reports no event (the
-  deadline decides, never the pause). Its package comment says what it follows
-  and what it cannot see.
+  deadline decides, never the pause). Its package comment
+  (`scripts/sleepcheck/main.go`) says what it follows and what it cannot see.
 - Before disabling a lint rule on a line, run that line to show the rule is
   wrong there, and give the reason in the directive.
 - **Wait for the last thing you check.** Before asserting, a test waits for
@@ -220,9 +221,11 @@ every place the change must reach:
 - **Repeat what you add.** Each test a change adds or edits passes
   `make stress` (step 6 of "How a change is made"). `/code-review` (step 4)
   holds a change's tests to these norms.
-- The tests of the S3, GCS, Postgres, and etcd backends run only when their
-  environment variables are set (`pkg/storage/CLAUDE.md`); CI's jobs set
-  them.
+- The tests that need a real S3, GCS, Postgres, or etcd run only when its
+  environment variables are set (`pkg/storage/CLAUDE.md`), as CI's jobs set
+  them: the backends' own, the replica tests in `http/`, and the webhooks'
+  backend tests. Without the variables they skip, so a pass says nothing
+  about them.
 - Test data is inlined as literals; there is no `testdata/` fixture convention.
 - More, where it applies: benchmarks and allocation-free evaluation in
   `pkg/CLAUDE.md`, the TypeScript SDK's tests in `sdk/typescript/CLAUDE.md`,
