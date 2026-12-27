@@ -202,3 +202,40 @@ func TestWriteBelowBrokenParentStatus(t *testing.T) {
 		t.Fatalf("PUT below a broken parent = %d %v, want 409 naming /b/", status, out.Errors)
 	}
 }
+
+// cancelOnPut is storage that cancels a request's context once an entry has
+// landed, as a client that disconnects then does.
+type cancelOnPut struct {
+	storage.Storage
+	cancel context.CancelFunc
+}
+
+func (s *cancelOnPut) Put(ctx context.Context, e storage.StorageEntry) error {
+	defer s.cancel()
+	return s.Storage.Put(ctx, e)
+}
+
+// TestWriteOutlivesItsRequest checks that a chamber written as its request is
+// cancelled is recorded in its history too, on a backend without
+// transactions.
+func TestWriteOutlivesItsRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	strg := &cancelOnPut{Storage: newBigCache(t), cancel: cancel}
+	var announced []string
+	w := newChamberWriter(storage.NewChambers(strg, true), nil, func(p ...string) { announced = append(announced, p...) })
+	res, err := w.Write(ctx, writeRequest{Path: "/a/", Operation: PutOperation, Body: mustChamber(t, `{"rules":{}}`), Actor: "tester"})
+	if err != nil {
+		t.Errorf("Write = %v, want nil", err)
+	}
+	revs, err := (&metaStore{strg: strg}).history(context.Background(), "/a/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(revs) != 1 || revs[0].ETag != res.ETag {
+		t.Errorf("history of /a/ = %+v, want one revision with the ETag %s", revs, res.ETag)
+	}
+	if !slices.Equal(announced, []string{"/a/"}) {
+		t.Errorf("announced %v, want /a/", announced)
+	}
+}

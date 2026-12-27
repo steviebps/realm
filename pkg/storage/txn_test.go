@@ -8,7 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // TestUpdateValidatesKeysBeforeApplying writes a chamber whose history key is
@@ -155,5 +158,189 @@ func TestUpdateAbortsOnError(t *testing.T) {
 	}
 	if _, err := s.Get(ctx, "/a/"); !isNotFound(err) {
 		t.Errorf("expected nothing written, got %v", err)
+	}
+}
+
+// oneByOneBackends returns a fresh instance of every locally testable
+// backend that Update applies ops to one at a time, and of cacheable over
+// one.
+func oneByOneBackends(t *testing.T) map[string]Storage {
+	t.Helper()
+	out := map[string]Storage{}
+	for name, s := range backends(t) {
+		if _, ok := s.(Transactional); !ok {
+			out[name] = s
+		}
+	}
+	out["cacheable over file"] = mustCacheable(t, newFileSource(t))
+	return out
+}
+
+// prepareSeveral stores the entries below path that updateSeveral changes.
+func prepareSeveral(t *testing.T, s Storage, path string) {
+	t.Helper()
+	mustPut(t, s, path+"replaced/", `"old"`)
+	mustPut(t, s, path+"deleted/", `"old"`)
+}
+
+// updateSeveral creates two entries below path, replaces one, and deletes
+// one, in one Update.
+func updateSeveral(ctx context.Context, s Storage, path string) error {
+	ops := []Op{
+		{Key: path + "created/", Value: json.RawMessage(`"new"`)},
+		{Key: path + "replaced/", Value: json.RawMessage(`"new"`)},
+		{Key: path + "deleted/"},
+		{Key: path + "last/", Value: json.RawMessage(`"new"`)},
+	}
+	keys := make([]string, len(ops))
+	for i, op := range ops {
+		keys[i] = op.Key
+	}
+	return Update(ctx, s, keys, func(map[string]*StorageEntry) ([]Op, error) { return ops, nil })
+}
+
+// checkSeveral fails the test unless s holds every change of updateSeveral
+// when saved is true, and none when it is false.
+func checkSeveral(t *testing.T, s Storage, path string, saved bool) {
+	t.Helper()
+	want := map[string]string{"replaced/": `"old"`, "deleted/": `"old"`}
+	if saved {
+		want = map[string]string{"created/": `"new"`, "replaced/": `"new"`, "last/": `"new"`}
+	}
+	for _, name := range []string{"created/", "replaced/", "deleted/", "last/"} {
+		got := ""
+		e, err := GetOptional(context.Background(), s, path+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e != nil {
+			got = string(e.Value)
+		}
+		if got != want[name] {
+			t.Errorf("%s%s = %s, want %s", path, name, got, want[name])
+		}
+	}
+}
+
+// checkedContext is a context cancelled the nth time something asks whether
+// it is done.
+type checkedContext struct {
+	context.Context
+	cancel context.CancelFunc
+	left   atomic.Int64
+}
+
+func newCheckedContext(t *testing.T, n int) *checkedContext {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c := &checkedContext{Context: ctx, cancel: cancel}
+	c.left.Store(int64(n))
+	return c
+}
+
+func (c *checkedContext) checked() {
+	if c.left.Add(-1) == 0 {
+		c.cancel()
+	}
+}
+
+func (c *checkedContext) Done() <-chan struct{} {
+	c.checked()
+	return c.Context.Done()
+}
+
+func (c *checkedContext) Err() error {
+	c.checked()
+	return c.Context.Err()
+}
+
+// TestUpdateCancelledAnywhere cancels an update at each point where it, or
+// the backend, looks at its context. It must save every change and succeed,
+// or save none and fail.
+func TestUpdateCancelledAnywhere(t *testing.T) {
+	for name, s := range oneByOneBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			for n := 1; ; n++ {
+				path := "/" + strconv.Itoa(n) + "/"
+				prepareSeveral(t, s, path)
+				ctx := newCheckedContext(t, n)
+				err := updateSeveral(ctx, s, path)
+				if err != nil && !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancelled at check %d: Update = %v, want nil or context.Canceled", n, err)
+				}
+				checkSeveral(t, s, path, err == nil)
+				if t.Failed() {
+					t.Fatalf("cancelled at check %d: Update = %v, with the entries above", n, err)
+				}
+				if ctx.Context.Err() == nil {
+					return // it finished before the nth check
+				}
+			}
+		})
+	}
+}
+
+func TestUpdateFinishesOnceItHasBegunToWrite(t *testing.T) {
+	for name, s := range oneByOneBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			prepareSeveral(t, s, "/a/")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if err := updateSeveral(ctx, &landingSource{Storage: s, after: cancel}, "/a/"); err != nil {
+				t.Errorf("Update = %v, want nil", err)
+			}
+			checkSeveral(t, s, "/a/", true)
+		})
+	}
+}
+
+// slowWrites is storage whose every write takes delay, unless its context is
+// done first, and stores nothing.
+type slowWrites struct {
+	Storage
+	delay time.Duration
+}
+
+func (s *slowWrites) Put(ctx context.Context, _ StorageEntry) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(s.delay):
+		return nil
+	}
+}
+
+func (s *slowWrites) Delete(ctx context.Context, key string) error {
+	return s.Put(ctx, StorageEntry{Key: key})
+}
+
+// TestUpdateGrace checks how long an update that has begun to write goes on
+// once its context is done.
+func TestUpdateGrace(t *testing.T) {
+	const timeout = 10 * time.Second
+	for _, tt := range []struct {
+		name string
+		// delay is how long the storage takes for each of the four changes
+		delay time.Duration
+		// took is how long the update takes
+		took time.Duration
+		err  error
+	}{
+		{"it finishes within the grace period", (timeout + UpdateGrace/2) / 4, timeout + UpdateGrace/2, nil},
+		{"the storage hangs", time.Hour, timeout + UpdateGrace, context.Canceled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				start := time.Now()
+				if err := updateSeveral(ctx, &slowWrites{Storage: &mapStorage{}, delay: tt.delay}, "/a/"); !errors.Is(err, tt.err) {
+					t.Errorf("Update = %v, want %v", err, tt.err)
+				}
+				if took := time.Since(start); took != tt.took {
+					t.Errorf("Update took %v, want %v", took, tt.took)
+				}
+			})
+		})
 	}
 }

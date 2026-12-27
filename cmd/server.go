@@ -191,7 +191,7 @@ func runServer(cmd *cobra.Command) error {
 	// Fail readiness first, and keep serving while load balancers notice.
 	close(draining)
 	time.Sleep(shutdownDelay)
-	if err := shutdown(ctx, server, max(drainPeriod, requestTimeout)+time.Second); err != nil {
+	if err := shutdown(ctx, server, max(drainPeriod, requestTimeout+storage.UpdateGrace)+time.Second); err != nil {
 		logger.ErrorCtx(ctx).Str("error", err.Error()).Msg("server did not shut down cleanly")
 	}
 	return nil
