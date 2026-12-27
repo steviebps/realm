@@ -393,7 +393,7 @@ Server settings:
 | `maxSubtreeChambers` | The most chambers below the root of a subtree read or watch (`?subtree=true`), counting paths that only lead to chambers. The server refuses a larger subtree with 413. Default: `10000`. Refer to [Serve many tenants and locations](#serve-many-tenants-and-locations). |
 | `disableSubtreeCompression` | Turns off gzip for subtree reads and watches (`?subtree=true`), which the server otherwise sends to clients that accept it. Each stream compresses its own copy of every event, so this trades bandwidth for CPU. Default: `false`. |
 | `auth` | Sign-in and API keys. Refer to [Authentication](#authentication). |
-| `webhooks` | URLs the server calls after the values at some chamber paths may have changed, so that a website can refresh the pages it built from them: a list of `name`, `url`, `paths` (up to 500), `secret` (a reference; `realm generate webhook-secret` makes one), and `fallbackSecrets`. A scheduled rule that starts or ends causes a call too. Refer to [Refresh cached pages](#refresh-cached-pages). |
+| `webhooks` | URLs the server calls after the values at some chamber paths may have changed, so that a website can refresh the pages it built from them: a list of `name`, `url`, `paths` (up to 500), `secret` (a reference; `realm generate webhook-secret` makes one), and `fallbackSecrets`. Refer to [Refresh cached pages](#refresh-cached-pages). |
 
 ### Storage backends
 
@@ -1136,9 +1136,14 @@ the default value, and the rollout is kept for when you turn targeting back on.
 ## Refresh cached pages
 
 A website that caches the pages it builds from flags keeps showing the old
-value after a flag changes. A **webhook** fixes that: realm calls your website
-when the values at some chamber paths may have changed, or when a scheduled
-rule starts or ends, and your website drops the pages it built from them.
+value after the flag's value changes. That happens in two ways, and each has
+its own fix:
+
+- **Someone changes a flag.** Nobody knows that ahead, so realm tells your
+  website with a **webhook**: it calls when the values at some chamber paths
+  may have changed, and your website drops the pages it built from them.
+- **A scheduled rule starts or ends.** The SDK knows when, so your website
+  asks it and lets the page expire then. realm makes no call for this.
 
 The example is a Next.js website with a page for each tenant and location,
 whose `ServerClient` uses the path template
@@ -1169,13 +1174,21 @@ website with a cache.
    ```
 
 3. Tag each cached page with the chamber path it reads and every path above
-   it, so that a call for any of them drops the page:
+   it, so that a call for any of them drops the page. Let the page expire when
+   the next schedule starts or ends, if that is before its usual maximum age:
 
    ```ts
-   // app/realm-tags.ts
+   // app/realm-cache.ts
    export function realmTags(path: string): string[] {
      const names = path.split('/').slice(0, -1); // path ends with a slash
      return names.map((_, i) => `realm:${names.slice(0, i + 1).join('/')}/`);
+   }
+
+   // the lifetime of Next.js's 'hours', or until validUntil if that is sooner
+   export function realmLife(validUntil: Date | undefined) {
+     // at least a second, as validUntil may have passed since you asked
+     const left = validUntil ? Math.max(1, Math.ceil((validUntil.getTime() - Date.now()) / 1000)) : Infinity;
+     return { stale: Math.min(300, left), revalidate: Math.min(3600, left), expire: Math.min(86400, left) };
    }
    ```
 
@@ -1183,13 +1196,14 @@ website with a cache.
    // app/banner.tsx
    import { cacheLife, cacheTag } from 'next/cache';
    import { realm } from './realm'; // your ServerClient
-   import { realmTags } from './realm-tags';
+   import { realmLife, realmTags } from './realm-cache';
 
    export async function Banner({ tenantId, locationId }: { tenantId: string; locationId: string }) {
      'use cache';
-     cacheLife('hours');
+     const flags = realm.pin({ attributes: { tenantId, locationId } });
+     cacheLife(realmLife(flags.validUntil()));
      cacheTag(...realmTags(`/prod/tenants/${tenantId}/${locationId}/`));
-     return <p>{realm.string('banner', { attributes: { tenantId, locationId } }, '')}</p>;
+     return <p>{flags.string('banner', '')}</p>;
    }
    ```
 
@@ -1197,6 +1211,12 @@ website with a cache.
    chamber of its own. Don't use `chamberPath(context)`: it returns the
    chamber the page got its values from, so the page would miss the call when
    someone creates a nearer one.
+
+   Render the component inside `<Suspense>`, as in
+   `<Suspense><Banner tenantId={…} locationId={…} /></Suspense>`. Next.js does
+   not prerender what expires within five minutes. Without `<Suspense>`, a
+   schedule that starts or ends that soon can fail `next build`, or make a page
+   that was just dropped answer `500` until then.
 
 4. Handle the call. Check its signature, drop the pages, then answer `2xx`.
    realm's calls follow the
@@ -1233,28 +1253,37 @@ website with a cache.
    then clear the website's cache once. realm calls only about changes made
    after that.
 
-For the calls to work, your website must:
+For pages to stay current, your website must:
 
 - **Keep its SDK streaming**, the default. realm waits two seconds after a
   change before it calls, so that the SDK has the new value first. An SDK that
   polls may not have it for minutes, and the page would be rebuilt with the old
   value.
-- **Give cached pages a maximum age** too, as `cacheLife('hours')` does here.
+- **Give cached pages a maximum age** too, as `realmLife` does here.
   It corrects a page that was built while the SDK was disconnected from realm.
 - **Drop the page from every instance's cache.** A call reaches one instance.
   If each instance of your website has a cache of its own, share the cache or
   pass the call on. For Next.js, refer to its
   [cache handlers](https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheHandlers).
+- **Drop the page from a CDN** too, if one caches your pages, and limit how
+  long it keeps them. Next.js tells a CDN the page's whole lifetime, however
+  little of it is left, so a CDN can keep a page past the start or end of a
+  schedule.
 - **Answer `2xx` only once the pages are dropped.** After any other answer,
   or none within 15 seconds, realm calls again until your website answers
   `2xx`, at most about 5 minutes apart. It may also repeat a call that worked,
   which must do no harm.
 
-If a page stays old, look at the server's `realm.webhook.calls` metric and its
-log. `refused` means that your website answered something other than `2xx`, and
-`unreachable` that it did not answer. No call at all means that the change was outside the
-webhook's `paths`. For how realm sends calls, and how to replace the secret,
-refer to [docs/design/webhooks.md](docs/design/webhooks.md).
+If a page stays old after a schedule starts or ends, check that it uses
+`validUntil` (in Go, `ValidUntil`, called [before you read the
+flags](#use-the-go-sdk)).
+
+If a page stays old after someone changes a flag, look at the server's
+`realm.webhook.calls` metric and its log. `refused` means that your website
+answered something other than `2xx`, and `unreachable` that it did not answer.
+No call at all means that the change was outside the webhook's `paths`. For
+how realm sends calls, and how to replace the secret, refer to
+[docs/design/webhooks.md](docs/design/webhooks.md).
 
 ## Authentication
 

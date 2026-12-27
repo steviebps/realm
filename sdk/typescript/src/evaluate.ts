@@ -229,7 +229,7 @@ export function servingRule(
 /**
  * The first time after now at which a schedule in chamber, one checkChamber
  * accepts, starts or ends, or undefined when none does, as the Go SDK finds
- * it (Chamber.NextScheduleChange). Both are milliseconds since the epoch.
+ * it (nextScheduleChange in pkg/chamber.go). Both are milliseconds since the epoch.
  * Paused rules, which are never evaluated, do not count, and neither do the
  * flags of a type this SDK does not know, which checkChamber leaves unchecked.
  */
