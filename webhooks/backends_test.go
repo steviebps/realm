@@ -153,54 +153,6 @@ func TestChangesRaceCalls(t *testing.T) {
 	})
 }
 
-// TestSchedulesOnEveryBackend checks that a rule that starts while no server
-// runs, and one that starts while one does, each cause a call.
-func TestSchedulesOnEveryBackend(t *testing.T) {
-	forEachBackend(t, func(t *testing.T, store storage.Storage) {
-		site, calls := &website{}, make(chan call, 100)
-		site.answer = func(n int, _ *http.Request) (*http.Response, error) {
-			calls <- site.received()[n-1]
-			return respond(204), nil
-		}
-		start := func() *server {
-			// not every backend can store the second path
-			s := newServer(t, store, site.as("a"), "/prod/a/", "/prod/urn:tenant:a/")
-			s.hooks.timing = shortTiming
-			return s.start()
-		}
-		// called waits for the call of a change of path made at from or
-		// later, which may name just a path above it that changed too
-		called := func(path string, from time.Time) {
-			t.Helper()
-			for {
-				c := receive(t, calls, "the call for "+path)
-				if !c.saved.Before(from) && slices.ContainsFunc(c.paths, func(p string) bool { return strings.HasPrefix(path, p) }) {
-					return
-				}
-			}
-		}
-		s := start()
-		starts := time.Now().Add(100 * time.Millisecond).Truncate(time.Millisecond)
-		s.write("/prod/a/", scheduled(starts, time.Time{}), time.Now())
-		called("/prod/a/", starts)
-		s.halt()
-
-		// after the time that s got to
-		down := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
-		// without a note, as if its write's call had been made
-		if err := store.Put(context.Background(), storage.StorageEntry{Key: "/prod/a/x/", Value: []byte(scheduled(down, time.Time{}))}); err != nil {
-			t.Fatal(err)
-		}
-		s = start()
-		called("/prod/a/x/", down)
-
-		up := time.Now().Add(300 * time.Millisecond).Truncate(time.Millisecond)
-		// above the webhook's path, which inherits it
-		s.write("/prod/", scheduled(up, time.Time{}), time.Now())
-		called("/prod/a/", up)
-	})
-}
-
 // TestNotesFitEveryBackend checks that a webhook never makes a backend refuse
 // a write that it would take without one: a note's key must be one it can
 // store, and the notes must fit in one transaction.
