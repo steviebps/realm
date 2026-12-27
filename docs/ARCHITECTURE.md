@@ -205,6 +205,11 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   a chamber that cannot be parsed with 409 naming it (reads below it fail
   too), checks seals and constraints, records history in the same `Update`,
   and announces the change to the broker.
+- **Webhooks** (`webhooks/`) — for each webhook that hears the changed path,
+  the same `Update` also leaves a note, `/_realm/webhooks/notes/<name>/<path>/`.
+  One server sends them (`sender.go`): on `postgres` and `etcd`, the replica
+  that holds the lease (`lease.go`). Refer to
+  [the design](design/webhooks.md).
 - **Errors** — every handler answers a request that failed the same way,
   `respondErr` (`http/errors.go`). One table, `errorStatus`, gives each
   error its status: the status an error was given where it was made
@@ -488,10 +493,11 @@ Backends can implement optional interfaces (`pkg/storage/txn.go`,
 
 All read-modify-write sequences go through `storage.Update` (or
 `UpdateJSON`): a chamber write with its If-Match check and history entry, the
-catalog, and API keys. `Update` holds a process-wide lock on the keys, so
-writers in one process take turns rather than conflict. On a `Transactional`
-backend it also version-checks the keys it read and retries with jittered
-backoff on conflict with another process, so replicas need no shared lock.
+catalog, API keys, and the webhooks' notes and lease. `Update` holds a
+process-wide lock on the keys, so writers in one process take turns rather
+than conflict. On a `Transactional` backend it also version-checks the keys it
+read and retries with jittered backoff on conflict with another process, so
+replicas need no shared lock.
 On other backends the process-wide lock is all there is, which is why those
 backends are single-replica. A backend can also implement
 **`Locker`** to extend that lock to other processes: `file` takes an exclusive

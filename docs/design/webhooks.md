@@ -106,6 +106,7 @@ configured with.
 ```http
 POST /api/realm HTTP/1.1
 Content-Type: application/json
+User-Agent: realm-webhooks
 webhook-id: msg_Zk3vQ0p8…
 webhook-timestamp: 1794150002
 webhook-signature: v1,K5oZfzN95Z9UVu1EsfQmfVNQhnkZ2pj9o9NDN/H/pI4=
@@ -280,7 +281,8 @@ count, since they are never evaluated.
 
 **It covers the whole chamber**, not only the flags the page reads or the
 rules that match its context. A page may therefore expire when none of its
-values change, and be rebuilt as it was. It never outlives a value it shows.
+values change, and be rebuilt as it was. A page that expires at the time it
+was given never outlives a value it shows.
 
 **The time comes before the values.** Suppose a page read its flags just
 before 5:00, and asked for the time just after. It would hold the old values
@@ -339,25 +341,46 @@ seconds before it lets the site revalidate.
 **Let each page expire when its values do.** Use the sooner of the page's
 maximum age and `validUntil`, as `realmLife` does in the
 [guide](../../README.md#refresh-cached-pages). Tried against Next.js 16.5,
-this has four traps, which the guide covers:
+this has traps, which the guide covers:
 
+- **Keep flag values out of the build.** `next build` saves the values that
+  the prerendered pages read in the route's fallback page as well. When a page
+  is purged or expires, Next.js answers the next visitor from that fallback,
+  without checking the saved values' tags or age: the visitor sees the value
+  from the build. Without `partialPrefetching`, every visitor does. The guide
+  doesn't start the SDK in a build, so `validUntil` is the present, the page
+  expires at once, and nothing is saved.
 - **Put the cached component inside `<Suspense>`.** Next.js does not
-  prerender what expires within five minutes. Without `<Suspense>`, a change
-  that close fails `next build`, and a page dropped by a webhook then answers
-  `500` until the change has passed.
+  prerender what expires within five minutes. In a build without flag values
+  that is every such component. Without `<Suspense>`, `next build` fails, and a
+  page that a webhook drops within five minutes of a schedule's start or end
+  answers `500` until it has passed.
 - **Shorten `expire`, not only `revalidate`.** After `revalidate` alone, the
   first visitor still gets the old page while a new one is built.
 - **Never go below one second.** The time may have passed since the SDK was
-  asked, which would make the age zero or negative.
+  asked, which would make the age zero or negative. A page built in the last
+  second before a change therefore shows the old value for up to a second
+  after it.
+- **Keep `stale` short.** It is how long a visitor's browser may reuse a page
+  as they follow links, and no purge reaches it. Next.js uses 30 seconds at the
+  least, and 5 minutes unless told.
 - **Mind a CDN in front.** Next.js sends a prerendered page's whole lifetime
   as `s-maxage`, however much of it is left. A CDN can then keep the page for
   up to that long again. A website that sets its own headers can send
   `validUntil` as `Expires`, which is a time and not an age.
 
-**Purge after every deployment**, if the build renders pages. A change made
-after the build and before the deployment is announced to the website still
-deployed, which answers `2xx`. The new one starts with the old value, and
-nothing calls it.
+**Purge after what realm cannot announce:**
+
+- **A deployment**, if the build saves flag values. A change made after the
+  build and before the deployment is announced to the website still deployed,
+  which answers `2xx`. The new one starts with the old value, and nothing
+  calls it.
+- **A change of the webhook's `name`, `url`, or `paths`.** While servers with
+  the old config and the new one run side by side, either may be the sender.
+  The old one calls the old `url`, and deletes notes of paths that only the
+  new config lists. Notes belong to a webhook's name, so those left under an
+  old name are never sent.
+- **A restored backup.** It changes values without a write through realm.
 
 **Purge every instance's cache.** A load balancer hands the call to one
 instance. In Next.js, for example, revalidation is local to the instance that
@@ -431,8 +454,10 @@ repeats at most every 5 minutes. A webhook that fails does not fail
 - **Without webhooks**, nothing: no lease, no notes, no reads.
 - **Each write** reads and writes one more small entry for each webhook that
   hears it. On etcd, each counts toward `--max-txn-ops` (128 by default).
-- **The lease** is one small write every 10 seconds. On Postgres and etcd it
-  advances the storage revision, so revisions skip numbers more often.
+- **The lease** is one small write every 10 seconds, and each other replica
+  reads it as often. On Postgres and etcd it advances the storage revision, so
+  revisions skip numbers more often. etcd keeps every version until it is
+  compacted, about 1.3 MB of renewals a day.
 - **Becoming the sender** lists the notes, once.
 - **Schedules** cost the server nothing.
 

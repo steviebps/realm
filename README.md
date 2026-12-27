@@ -490,6 +490,10 @@ Use the `etcd` backend with an etcd v3 cluster (tested with etcd 3.7).
   is restored from an older backup, every stream re-reads its chamber.
   `/readyz` fails when the change feed has not been current for 30 seconds,
   and the `realm.etcd.feed.age` metric reports how long it has not been.
+- Turn on etcd's automatic compaction, for example with
+  `--auto-compaction-retention=1h`. Without it, etcd keeps every old version
+  of every key, including the one that
+  [webhooks write every few seconds](docs/design/webhooks.md#what-it-costs).
 
 ### With Docker
 
@@ -1148,10 +1152,10 @@ its own fix:
 - **A scheduled rule starts or ends.** The SDK knows when, so your website
   asks it and lets the page expire then. realm makes no call for this.
 
-The example is a Next.js website with a page for each tenant and location,
-whose `ServerClient` uses the path template
-[above](#serve-many-tenants-and-locations). The steps are the same for any
-website with a cache.
+The example is a Next.js 16 website with a page for each tenant and location,
+which picks each page's chamber with a
+[path template](#serve-many-tenants-and-locations). The steps are the same for
+any website with a cache.
 
 1. Make a secret. realm signs its calls with it, and your website checks them.
    Give it to both as `REALM_WEBHOOK_SECRET`:
@@ -1176,7 +1180,41 @@ website with a cache.
    }
    ```
 
-3. Tag each cached page with the chamber path it reads and every path above
+3. Turn on Next.js's `'use cache'`, and connect the website to realm:
+
+   ```ts
+   // next.config.ts
+   import type { NextConfig } from 'next';
+
+   const config: NextConfig = {
+     cacheComponents: true, // turns on 'use cache'
+     partialPrefetching: true, // without it, visitors can get values that the build saved
+   };
+   export default config;
+   ```
+
+   ```ts
+   // app/realm.ts
+   import { ServerClient } from '@steviebps/realm-sdk';
+
+   export const realm = new ServerClient({
+     address: process.env.REALM_ADDRESS!,
+     token: process.env.REALM_TOKEN, // a read key, if the server has auth
+     pathTemplate: '/prod/tenants/{tenantId}/{locationId}/',
+   });
+
+   // not in `next build`, which must not save flag values
+   if (process.env.NEXT_PHASE !== 'phase-production-build') {
+     await realm.start().catch(() => {}); // on failure, it retries; getters return fallbacks meanwhile
+   }
+   ```
+
+   Next.js 16.5 can show a value that `next build` saved long after your
+   website dropped the page. So the SDK doesn't start in the build: until it
+   does, `validUntil` is the present, and Next.js doesn't save what expires so
+   soon.
+
+4. Tag each cached page with the chamber path it reads and every path above
    it, so that a call for any of them drops the page. Let the page expire when
    the next schedule starts or ends, if that is before its usual maximum age:
 
@@ -1191,14 +1229,15 @@ website with a cache.
    export function realmLife(validUntil: Date | undefined) {
      // at least a second, as validUntil may have passed since you asked
      const left = validUntil ? Math.max(1, Math.floor((validUntil.getTime() - Date.now()) / 1000)) : Infinity;
-     return { stale: Math.min(300, left), revalidate: Math.min(3600, left), expire: Math.min(86400, left) };
+     // stale: how long a visitor's browser may reuse the page, 30 at the least
+     return { stale: 30, revalidate: Math.min(3600, left), expire: Math.min(86400, left) };
    }
    ```
 
    ```tsx
    // app/banner.tsx
    import { cacheLife, cacheTag } from 'next/cache';
-   import { realm } from './realm'; // your ServerClient
+   import { realm } from './realm';
    import { realmLife, realmTags } from './realm-cache';
 
    export async function Banner({ tenantId, locationId }: { tenantId: string; locationId: string }) {
@@ -1217,14 +1256,14 @@ website with a cache.
 
    Render the component inside `<Suspense>`, as in
    `<Suspense><Banner tenantId={…} locationId={…} /></Suspense>`. Next.js does
-   not prerender what expires within five minutes. Without `<Suspense>`, a
-   schedule that starts or ends that soon can fail `next build`, or make a page
-   that was just dropped answer `500` until then.
+   not prerender what expires within five minutes. In the build every banner
+   does, so without `<Suspense>`, `next build` fails.
 
-4. Handle the call. Check its signature, drop the pages, then answer `2xx`.
+5. Handle the call. Check its signature, drop the pages, then answer `2xx`.
    realm's calls follow the
    [Standard Webhooks](https://www.standardwebhooks.com/) specification, which
-   has libraries for many languages:
+   has libraries for many languages. For this one, run
+   `npm install standardwebhooks`:
 
    ```ts
    // app/api/realm/route.ts
@@ -1252,9 +1291,12 @@ website with a cache.
    }
    ```
 
-5. Deploy the website, restart every realm server with the new config, and
+6. Deploy the website, restart every realm server with the new config, and
    then clear the website's cache. realm calls only about changes made after
    that.
+
+7. Try it: open a page, change its flag in the UI, wait five seconds, and
+   reload. The page shows the new value.
 
 For pages to stay current, your website must:
 
@@ -1264,13 +1306,19 @@ For pages to stay current, your website must:
   value.
 - **Give cached pages a maximum age** too, as `realmLife` does here.
   It corrects a page that was built while the SDK was disconnected from realm.
-- **Clear its cache after every deployment**, if building it renders pages.
-  When someone changes a flag between the build and the deployment, realm
-  calls the website that is still deployed, and the new one starts with the
-  old value. In Next.js, once the new deployment is live, call a route handler
-  of its own that checks a secret and runs
-  `revalidateTag('realm:/prod/tenants/', { expire: 0 })`, once for each of the
-  webhook's `paths`.
+- **Clear its cache when a change could have passed it by:**
+  - After every deployment, if your build saves flag values (the one above
+    doesn't). When someone changes a flag between the build and the
+    deployment, realm calls the website that is still deployed, and the new
+    one starts with the old value.
+  - After you change a webhook's `name`, `url`, or `paths`, once every realm
+    server runs the new config. Changes made meanwhile may be announced as the
+    old config says, or not at all.
+  - After you restore realm's storage from a backup, which makes no call.
+
+  In Next.js, call a route handler of the website's own that checks a secret
+  and runs `revalidateTag('realm:/prod/tenants/', { expire: 0 })`, once for
+  each of the webhook's `paths`.
 - **Drop the page from every instance's cache.** A call reaches one instance.
   If each instance of your website has a cache of its own, share the cache or
   pass the call on. For Next.js, refer to its
@@ -1284,15 +1332,21 @@ For pages to stay current, your website must:
   `2xx`, at most about 5 minutes apart. It may also repeat a call that worked,
   which must do no harm.
 
+A page that is already open in a browser doesn't change by itself. Next.js also
+reuses a page for up to 30 seconds when a visitor follows links on the website,
+whatever the webhook dropped. For values that must change in front of the
+visitor, use the [`BrowserClient`](sdk/typescript/README.md).
+
 If a page stays old after a schedule starts or ends, check that it uses
 `validUntil` (in Go, `ValidUntil`, called [before you read the
 flags](#use-the-go-sdk)).
 
-If a page stays old after someone changes a flag, look at the server's
-`realm.webhook.calls` metric and its log. `refused` means that your website
-answered something other than `2xx`, and `unreachable` that it did not answer.
-No call at all means that the change was outside the webhook's `paths`. For
-how realm sends calls, and how to replace the secret, refer to
+If a page stays old after someone changes a flag, look at the server's log,
+which says when your website could not be reached or answered something other
+than `2xx`. To see the calls that worked too, turn on metrics with
+[`--traces`](#run-in-production) and read `realm.webhook.calls`. When there was
+no call at all, the change was outside the webhook's `paths`. For how realm
+sends calls, and how to replace the secret, refer to
 [docs/design/webhooks.md](docs/design/webhooks.md).
 
 ## Authentication
