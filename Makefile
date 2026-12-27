@@ -103,5 +103,5 @@ tidy: ## Tidy go.mod / go.sum
 
 .PHONY: clean
 clean: ## Remove build artifacts
-	rm -f $(BINARY) $(BINARY).exe server.log
+	rm -f $(BINARY) $(BINARY).exe
 	rm -rf $(UI_DIR)/dist
