@@ -1,6 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserClient, contextKeyOf, RealmError, ServerClient, type EvaluationContext } from '../src/index.js';
+import { defined } from './defined.js';
 import { errorSpy, fakeRealm, fetchFrom } from './fake-realm.js';
 
 const betaOn = { rules: { beta: { type: 'boolean', value: true } } };
@@ -492,8 +493,9 @@ describe('BrowserClient', () => {
     target.dispatchEvent(new Event('online'));
     await vi.waitFor(() => expect(client.isReady()).toBe(true), { timeout: 2000 });
     // half of the second it may wait after the event, not at once or after the backoff
-    expect(realm.requests.at(-1)!.at - online).toBeGreaterThanOrEqual(450);
-    expect(realm.requests.at(-1)!.at - online).toBeLessThan(1200);
+    const waited = defined(realm.requests.at(-1)).at - online;
+    expect(waited).toBeGreaterThanOrEqual(450);
+    expect(waited).toBeLessThan(1200);
   });
 
   it('identify before start only sets the context', async () => {
@@ -832,7 +834,7 @@ describe('refreshing', () => {
     await vi.waitFor(() => expect(realm.requests.filter(isWatch)).toHaveLength(2), { timeout: 5000 });
     const [first, second] = realm.requests.filter(isWatch);
     // without Retry-After, the first retry comes within a second
-    expect(second!.at - first!.at).toBeGreaterThanOrEqual(1900);
+    expect(defined(second).at - defined(first).at).toBeGreaterThanOrEqual(1900);
   });
 
   it('keeps the stream open, and the last values, when an event cannot be used', async () => {
@@ -872,7 +874,7 @@ describe('refreshing', () => {
     await vi.waitFor(() => expect(realm.requests.filter(isWatch)).toHaveLength(3), { timeout: 5000 });
     const [a, b, c] = realm.requests.filter(isWatch).map((r) => r.at);
     // the wait doubled: the events did not reset the backoff
-    expect(c! - b!).toBeGreaterThan(1.5 * (b! - a!));
+    expect(defined(c) - defined(b)).toBeGreaterThan(1.5 * (defined(b) - defined(a)));
   });
 
   it('closes a watch response that is not an event stream', async () => {
@@ -1050,7 +1052,7 @@ describe('contexts from JavaScript', () => {
     const client = new BrowserClient({ address: realm.address, context: ctx, streaming: false });
     cleanup.push(() => client.stop());
     await client.start();
-    expect(JSON.parse(realm.requests[0]!.body)).toEqual({ key: '42', attributes: { build: '123', paid: 'true', plan: 'pro' } });
+    expect(JSON.parse(defined(realm.requests[0]).body)).toEqual({ key: '42', attributes: { build: '123', paid: 'true', plan: 'pro' } });
     // still the context as given, to compare with
     expect(client.contextKey()).toBe(contextKeyOf(ctx));
   });
@@ -1068,7 +1070,7 @@ describe('json', () => {
     const value = client.json('quota', undefined, { max: 0, tiers: [] as string[] });
     value.max = 99;
     value.tiers.push('b');
-    (client.allFlags().quota!.value as { max: number }).max = 98;
+    (defined(client.allFlags().quota).value as { max: number }).max = 98;
     expect(client.json('quota', undefined, {})).toEqual({ max: 3, tiers: ['a'] });
     const fallback = { max: 0 };
     expect(client.json('missing', undefined, fallback)).toBe(fallback);

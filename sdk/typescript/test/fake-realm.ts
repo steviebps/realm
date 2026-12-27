@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { vi } from 'vitest';
 import { BrowserClient, type EvaluationContext, type StorageAdapter } from '../src/index.js';
+import { defined } from './defined.js';
 
 /** A fetch that answers with what respond returns, without a network, and rejects when it throws. */
 export function fetchFrom(respond: (url: URL, init?: RequestInit) => Response): typeof fetch {
@@ -50,7 +51,7 @@ export async function fakeRealm() {
   const serve = async (req: IncomingMessage, res: ServerResponse) => {
     let body = '';
     for await (const chunk of req) body += chunk;
-    const request = { method: req.method!, url: req.url!, auth: req.headers.authorization, body, at: Date.now() };
+    const request = { method: defined(req.method), url: defined(req.url), auth: req.headers.authorization, body, at: Date.now() };
     requests.push(request);
     if (hang) return; // never respond, like a server behind a dead network
     if (intercept?.(request, res)) return;
@@ -59,9 +60,9 @@ export async function fakeRealm() {
       res.end(JSON.stringify({ errors: ['not allowed'] }));
       return;
     }
-    const isEvaluate = req.url!.startsWith('/v1/evaluate/');
+    const isEvaluate = request.url.startsWith('/v1/evaluate/');
     const payload = () => JSON.stringify(isEvaluate ? evaluate(body) : chamber);
-    if (req.url!.endsWith('?watch=true')) {
+    if (request.url.endsWith('?watch=true')) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const stream = {
         res,

@@ -9,6 +9,7 @@ import {
   RealmError,
   Transport,
 } from '../src/transport.js';
+import { defined } from './defined.js';
 import { fakeRealm } from './fake-realm.js';
 
 let cleanup: (() => unknown)[] = [];
@@ -21,7 +22,7 @@ afterEach(async () => {
 function random(...values: number[]) {
   const spy = vi.spyOn(Math, 'random');
   for (const v of values) spy.mockReturnValueOnce(v);
-  spy.mockReturnValue(values.at(-1)!);
+  spy.mockReturnValue(defined(values.at(-1)));
   cleanup.push(() => spy.mockRestore());
 }
 

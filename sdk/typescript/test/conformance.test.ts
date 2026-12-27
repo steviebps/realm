@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { bucket, clauseMatches, evaluateChamber, nextScheduleChange, ruleName, scaleBucket, servingRule } from '../src/evaluate.js';
 import { RealmError } from '../src/transport.js';
 import type { Chamber, EvaluationContext, Operator } from '../src/types.js';
+import { defined } from './defined.js';
 
 // The cases the Go SDK runs too (pkg/conformance_test.go).
 const conformance = JSON.parse(readFileSync(new URL('../../conformance/evaluation.json', import.meta.url), 'utf8')) as {
@@ -58,7 +59,7 @@ describe('conformance', () => {
       const now = cc.now === undefined ? undefined : Date.parse(cc.now);
       const rules = Object.fromEntries(
         Object.keys(cc.rules ?? {}).map((key) => {
-          const flag = c.chamber.rules[key]!;
+          const flag = defined(c.chamber.rules[key]);
           return [key, ruleName(flag, servingRule(key, flag, cc.context, c.defaults, now))];
         }),
       );
@@ -66,7 +67,7 @@ describe('conformance', () => {
 
       if (cc.nextChange !== undefined) {
         const next = cc.nextChange === null ? undefined : Date.parse(cc.nextChange);
-        expect(nextScheduleChange(c.chamber, now!)).toBe(next);
+        expect(nextScheduleChange(c.chamber, defined(now))).toBe(next);
       }
     });
   });

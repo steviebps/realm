@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { registerSchema, validate, type Validator } from '@hyperjump/json-schema/openapi-3-2';
 import type { ServerSentEvent } from '../src/sse.js';
+import { defined } from './defined.js';
 
 type Json = Record<string, unknown>;
 
@@ -59,11 +60,11 @@ export function templateFor(path: string): string | undefined {
   let best: string | undefined;
   let bestLiteral = -1;
   for (const template of Object.keys(spec.paths)) {
-    const [literal, ...rest] = template.split(/\{[^}]+\}/);
-    const matches = rest.length === 0 ? path === literal : path.startsWith(literal!);
-    if (matches && literal!.length > bestLiteral) {
+    const [literal = '', ...rest] = template.split(/\{[^}]+\}/);
+    const matches = rest.length === 0 ? path === literal : path.startsWith(literal);
+    if (matches && literal.length > bestLiteral) {
       best = template;
-      bestLiteral = literal!.length;
+      bestLiteral = literal.length;
     }
   }
   return best;
@@ -101,7 +102,7 @@ const validators = new Map<string, Promise<Validator>>();
 export async function check(value: unknown, ...path: string[]): Promise<string[]> {
   const uri = `${base}openapi.json#` + at(path).parts.map((p) => '/' + encodeURIComponent(escape(p))).join('');
   if (!validators.has(uri)) validators.set(uri, validate(uri));
-  const output = (await validators.get(uri)!)(value as never, 'DETAILED') as Output;
+  const output = (await defined(validators.get(uri)))(value as never, 'DETAILED') as Output;
   if (output.valid) return [];
   const errors: string[] = [];
   const walk = (o: Output) => {
@@ -159,7 +160,7 @@ export async function checkExchange(x: Exchange): Promise<string[]> {
   }
 
   const content = (at(response).node.content ?? {}) as Record<string, Json>;
-  const mediaType = (x.headers.get('content-type') ?? '').split(';')[0]!.trim();
+  const mediaType = defined((x.headers.get('content-type') ?? '').split(';')[0]).trim();
   if (!Object.keys(content).length) {
     if (x.body !== '') problems.push(`${where}: a body where the document describes none`);
     return problems;

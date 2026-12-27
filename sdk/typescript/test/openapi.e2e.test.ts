@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { readEvents, type ServerSentEvent } from '../src/sse.js';
 import { checkExchange, type Exchange, operations, seen } from './contract.js';
+import { defined } from './defined.js';
 
 // Checks a real server's responses and stream events against the OpenAPI
 // document, sdk/schema/openapi.json, through every operation it describes.
@@ -48,7 +49,7 @@ async function send(
   if (res.headers.get('content-type')?.startsWith('text/event-stream')) {
     const events: ServerSentEvent[] = [];
     await readEvents(
-      res.body!,
+      defined(res.body),
       (event) => {
         events.push(event);
         if (until?.(events)) abort.abort();
@@ -85,11 +86,11 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
   it('serves the contract, its reference, health, and readiness', async () => {
     const doc = await send(`${address}/v1/openapi.json`);
     expect(doc.status).toBe(200);
-    expect((await send(`${address}/v1/openapi.json`, { headers: { 'If-None-Match': doc.headers.get('etag')! } })).status).toBe(304);
+    expect((await send(`${address}/v1/openapi.json`, { headers: { 'If-None-Match': defined(doc.headers.get('etag')) } })).status).toBe(304);
     expect((await send(`${address}/v1/realm.schema.json`)).status).toBe(200);
     const docs = await send(`${address}/v1/docs`);
     expect(docs.status).toBe(200);
-    expect((await send(`${address}/v1/docs`, { headers: { 'If-None-Match': docs.headers.get('etag')! } })).status).toBe(304);
+    expect((await send(`${address}/v1/docs`, { headers: { 'If-None-Match': defined(docs.headers.get('etag')) } })).status).toBe(304);
     expect((await send(`${address}/healthz`)).status).toBe(200);
     expect((await send(`${address}/readyz`)).status).toBe(200);
     // every API response points to the document
@@ -117,7 +118,7 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
     const patched = await send(`${base}child/`, {
       method: 'PATCH',
       ...json({ rules: { more: { type: 'number', value: 1 } } }),
-      headers: { 'If-Match': own.headers.get('etag')!, 'Content-Type': 'application/json', 'X-Realm-On-Behalf-Of': 'manager@tenant.example' },
+      headers: { 'If-Match': defined(own.headers.get('etag')), 'Content-Type': 'application/json', 'X-Realm-On-Behalf-Of': 'manager@tenant.example' },
     });
     expect(patched.status).toBe(204);
     expect((await send(`${base}none/`, { method: 'PATCH', ...json({ rules: {} }) })).status).toBe(400);
@@ -137,7 +138,7 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
       },
     });
     expect((await deletion)?.status).toBe(204);
-    expect(events!.map((e) => e.event)).toContain('synced');
+    expect(defined(events).map((e) => e.event)).toContain('synced');
   });
 
   it('evaluates flags, and streams them', async () => {
@@ -154,9 +155,9 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
     const history = `${address}/v1/history/contract/child/`;
     const list = await send(history);
     expect(list.status).toBe(200);
-    const [latest] = dataOf<{ revision: number; onBehalfOf?: string }[]>(list);
-    expect(latest!.onBehalfOf).toBe('manager@tenant.example');
-    expect((await send(`${history}?revision=${latest!.revision}`)).status).toBe(200);
+    const latest = defined(dataOf<{ revision: number; onBehalfOf?: string }[]>(list)[0]);
+    expect(latest.onBehalfOf).toBe('manager@tenant.example');
+    expect((await send(`${history}?revision=${latest.revision}`)).status).toBe(200);
     expect((await send(`${history}?revision=0`)).status).toBe(400);
     expect((await send(`${history}?revision=999999`)).status).toBe(404);
   });
@@ -252,7 +253,7 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
     const history = `${adminAddress}/v1/history/contract-delegate/`;
     const [latest] = dataOf<{ revision: number; actor: string; onBehalfOf?: string }[]>(await send(history, { token }));
     expect(latest).toMatchObject({ actor: `key:contract-delegate (${key.id})`, onBehalfOf: 'manager@tenant.example' });
-    const one = dataOf<{ onBehalfOf?: string }>(await send(`${history}?revision=${latest!.revision}`, { token }));
+    const one = dataOf<{ onBehalfOf?: string }>(await send(`${history}?revision=${defined(latest).revision}`, { token }));
     expect(one.onBehalfOf).toBe('manager@tenant.example');
 
     expect((await send(chamber, { method: 'DELETE', token, headers: naming('manager@tenant.example') })).status).toBe(204);
@@ -271,7 +272,7 @@ describe.skipIf(!adminAddress || !adminKey)('a server with auth answers as its O
     expect(page.signingKey).toMatch(/^[0-9a-f]{16}$/);
     expect(page.entries.map((e) => e.kind)).toEqual(['keyRevoked', 'keyCreated']);
     expect(page.entries.every((e) => e.signedBy === page.signingKey)).toBe(true);
-    expect((await send(`${adminAddress}/v1/access?before=${page.entries[1]!.seq}`, { token: adminKey })).status).toBe(200);
+    expect((await send(`${adminAddress}/v1/access?before=${defined(page.entries[1]).seq}`, { token: adminKey })).status).toBe(200);
     expect((await send(`${adminAddress}/v1/access?limit=some`, { token: adminKey })).status).toBe(400);
     expect((await send(`${adminAddress}/v1/access`, { token })).status).toBe(401);
 

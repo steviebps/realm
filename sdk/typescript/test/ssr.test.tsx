@@ -16,6 +16,7 @@ import {
 import { RealmProvider, useAllFlags, useBoolFlag, useJsonFlag, useRealmStatus, useStringFlag } from '../src/react.js';
 import { storageKey } from '../src/storage.js';
 import { settled } from './act.js';
+import { defined } from './defined.js';
 import { fakeRealm, memoryStorage } from './fake-realm.js';
 
 // The fake server turns every flag on for the key `vip`; this chamber's
@@ -91,7 +92,7 @@ async function hydrate(server: () => ReactNode, browser: () => ReactNode) {
   await settled(() => {
     root = hydrateRoot(container, browser(), { onRecoverableError: (e) => void errors.push(e) });
   });
-  cleanup.push(() => act(() => root!.unmount()));
+  cleanup.push(() => act(() => defined(root).unmount()));
   return { html, text: () => container.textContent, errors };
 }
 

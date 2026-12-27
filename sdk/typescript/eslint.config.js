@@ -9,6 +9,7 @@ export default defineConfig(
     files: ['{src,test}/**/*.{ts,tsx}'],
     extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked, reactHooks.configs.flat.recommended],
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
+    rules: { '@typescript-eslint/no-non-null-assertion': 'error' },
   },
   {
     files: ['src/**'],

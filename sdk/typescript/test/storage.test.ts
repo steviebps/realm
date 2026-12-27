@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserClient, contextKeyOf, indexedDbAdapter, localStorageAdapter, type EvaluationContext, type StorageAdapter } from '../src/index.js';
 import { decodeFlags, maxStoredContexts, recentKey, storageKey } from '../src/storage.js';
+import { defined } from './defined.js';
 import { fakeRealm, memoryStorage, seedStorage } from './fake-realm.js';
 
 let cleanup: (() => unknown)[] = [];
@@ -318,7 +319,7 @@ describe('BrowserClient storage', () => {
       storage.items.set(list, raw);
       await seed(realm.address, storage, { key: 'u1' });
       expect(storage.items.get(other), raw).toBe('kept');
-      expect((JSON.parse(storage.items.get(list)!) as string[])[0]).toMatch(/^[0-9a-f]{40}$/);
+      expect((JSON.parse(defined(storage.items.get(list))) as string[])[0]).toMatch(/^[0-9a-f]{40}$/);
     }
   });
 
@@ -417,16 +418,16 @@ describe('BrowserClient startingValues', () => {
     expect(changed).not.toHaveBeenCalled();
 
     // the same object until what storage holds changes
-    expect(client.startingValues({ key: 'vip' })!.flags).toBe(starting!.flags);
+    expect(defined(client.startingValues({ key: 'vip' })).flags).toBe(defined(starting).flags);
     storage.items.set(storageKey(`${realm.address}/v1/evaluate/prod/web/`, { key: 'vip' }), JSON.stringify({ flags: betaFalse }));
-    const changedValues = client.startingValues({ key: 'vip' });
+    const changedValues = defined(client.startingValues({ key: 'vip' }));
     expect(changedValues).toEqual({ flags: betaFalse, source: 'cache' });
-    expect(client.startingValues({ key: 'vip' })!.flags).toBe(changedValues!.flags);
+    expect(defined(client.startingValues({ key: 'vip' })).flags).toBe(changedValues.flags);
 
     // identify serves that very object
     await client.identify({ key: 'vip' });
     expect(client.source()).toBe('cache');
-    expect(client.allFlags()).toBe(changedValues!.flags);
+    expect(client.allFlags()).toBe(changedValues.flags);
   });
 
   it("share the client's own flags with a context evaluated alike", async () => {
@@ -437,7 +438,7 @@ describe('BrowserClient startingValues', () => {
     const client = new BrowserClient({ address: realm.address, path: '/prod/web/', context: { key: 'u1' }, storage, fetch: offline, onError: () => {} });
     const own = client.allFlags();
     expect(client.startingValues({ key: 'u2' })).toEqual({ flags: betaFalse, source: 'cache' });
-    expect(client.startingValues({ key: 'u2' })!.flags).toBe(own);
+    expect(defined(client.startingValues({ key: 'u2' })).flags).toBe(own);
     await client.identify({ key: 'u2' });
     expect(client.allFlags()).toBe(own);
   });

@@ -447,7 +447,9 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   channel, an event, or `synctest.Wait`; a timeout that only ends a test
   that would otherwise hang is fine. The TypeScript SDK's tests wait with
   `vi.waitFor` or a promise, or advance a fake clock (`vi.useFakeTimers`);
-  its lint refuses a promise that waits on `setTimeout`. Before disabling a lint rule on a
+  its lint refuses a promise that waits on `setTimeout`. It refuses non-null
+  assertions too: sources use a type or a guard, and tests
+  `defined(value)` (`test/defined.ts`). Before disabling a lint rule on a
   line, run that line to show the rule is wrong there, and give the reason
   in the directive.
 - **Wait for the last thing you check.** Before asserting, a test waits for
