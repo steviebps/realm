@@ -3,21 +3,27 @@
 Status: built ([#141](https://github.com/steviebps/realm/issues/141)):
 `webhooks/`, and the notes in `http/write.go`. To set one up, follow
 [Refresh cached pages](../../README.md#refresh-cached-pages) in the README.
+Not built yet: [`validUntil`](#schedules). Until it is, realm also calls the
+website when a schedule starts or ends ([Build order](#build-order), steps 4
+and 5).
 
 A website that caches the pages it builds from flag values keeps showing the
 old value after someone changes a flag, or after a scheduled rule starts or
 ends. An SDK keeps the website's flags current, but nothing tells its page
-cache that a page is out of date.
+cache that a page is out of date. The two cases differ in who knows:
 
-A **webhook** closes that gap. realm calls a URL when the values at some paths
-may have changed, and the website purges the pages it built from them.
+- **Nobody knows ahead that someone will change a flag.** realm must tell the
+  website. A **webhook** does: realm calls a URL when the values at some paths
+  may have changed, and the website purges the pages it built from them.
+- **The website's SDK already knows when a schedule starts or ends.** It holds
+  the rules. So [the SDK says when](#schedules), and the website lets the page
+  expire then. realm calls nobody.
 
 ## Goals
 
 - Every change a webhook covers reaches its URL, even when the website, or
   realm, is down when the change is made.
-- Scheduled rules refresh pages on time, though nothing is written when they
-  start or end.
+- Scheduled rules refresh pages on time, even while realm is down.
 - A burst of edits costs the website one call, not one per edit.
 - A website that is down costs realm little, however long it stays down.
 - An install without webhooks pays nothing.
@@ -113,10 +119,9 @@ webhook-signature: v1,K5oZfzN95Z9UVu1EsfQmfVNQhnkZ2pj9o9NDN/H/pI4=
 - **`data.paths`**: values **at or below** each path may have changed. Paths
   are canonical and sorted, and none is below another. A call holds at most
   500; the rest follow in the next call.
-- **`timestamp`**: when realm saved the newest of the changes, or saw its
-  schedule start or end.
-- **`type`**: `chambers.changed`, for writes and schedules alike. A receiver
-  answers `2xx` to a type it does not know, which a newer server may send.
+- **`timestamp`**: when realm saved the newest of the changes.
+- **`type`**: `chambers.changed`. A receiver answers `2xx` to a type it does
+  not know, which a newer server may send.
 
 There is nothing else in it: no flag keys, no values, and nothing about who
 made the change.
@@ -257,27 +262,60 @@ keeps no lease.
 
 ## Schedules
 
-When a rule's `schedule` starts or ends, values change with no write. The
-sender leaves the notes for those moments:
+When a rule's `schedule` starts or ends, values change with no write, and no
+call. The SDKs that evaluate locally, the Go SDK and the `ServerClient`, tell
+the application how long its values hold:
 
-- It holds in memory the next schedule bound of each chamber a webhook hears.
-  It reads the chambers when it becomes the sender, and a chamber again when
-  it changes.
-- When a bound passes, it leaves a note for the chamber that defines the
-  rule. From there the note is like any other.
-- It then saves the time up to which it has handled bounds, at
-  `/_realm/webhooks/schedules/`. The next sender starts from that time (or
-  from now, if that is earlier or no time is saved), so bounds that pass
-  while no server is running still get their notes. If it stops between the
-  two steps, the next sender leaves the same notes again.
+| SDK | Call | When no change is scheduled |
+|---|---|---|
+| TypeScript | `realm.pin(context).validUntil()` | `undefined` |
+| Go | `rlm.ValidUntil(ctx)` | the zero `time.Time` |
 
-`Chamber.NextScheduleChange`, which evaluation streams already use, finds the
-bound. Paused rules don't count, since they are never evaluated. Recurring
-schedules ([#140](https://github.com/steviebps/realm/issues/140)) will only
-change how the next bound is computed.
+1. At 1:00, the website builds a page. The SDK says its values hold until
+   5:00, when a rule starts.
+2. The website caches the page until 5:00.
+3. The first visit after 5:00 finds no page, and builds one with the new value.
 
-Bounds are judged by the sender's clock, and each host that evaluates flags
-uses its own. The two seconds a note takes to settle cover small differences.
+**What it returns.** The next time a schedule starts or ends in the chamber
+that the context gets, parents' flags included. This is what
+`Chamber.NextScheduleChange` finds, which evaluation streams use already.
+Paused rules don't count, since they are never evaluated.
+
+**It covers the whole chamber**, not only the flags the page reads or the
+rules that match its context. A page may therefore expire when none of its
+values change, and be rebuilt as it was. It never outlives a value it shows.
+
+**The time comes before the values.** Suppose a page read its flags just
+before 5:00, and asked for the time just after. It would hold the old values
+and be told that nothing else is scheduled, so it would keep them.
+
+- `pin` looks up the time when it pins the chamber, so any later order is
+  safe. This is why `validUntil` exists only there, and not on the
+  `ServerClient`.
+- In Go, call `ValidUntil` before reading flags. A context pins a chamber but
+  no time, since a long-lived one must still see schedules start and end.
+
+If the time passes while the page is being built, the page expires at once,
+which is a needless rebuild and not a stale page.
+
+Before the SDK's first load there is no chamber and so no time to give, as
+when nothing is scheduled. The page's maximum age covers that case.
+
+**Values can change sooner.** Someone may edit a flag, or the schedule itself.
+That is a write, so the webhook calls, and the rebuilt page gets the new time.
+`validUntil` does not replace the webhook.
+
+**One clock.** The website's host judges when a rule starts, and when the page
+expires. No clock of realm's is involved.
+
+**Browsers are not told.** The `BrowserClient`, the evaluation endpoint, and
+`ServerClient.initialState` do not carry the time. It would tell every visitor
+that something is about to change, where
+[evaluation](evaluation.md) reveals values and not rules. Browsers get the new
+values on their stream at the time, as now.
+
+Recurring schedules ([#140](https://github.com/steviebps/realm/issues/140))
+will change how the next time is computed, now in both SDKs.
 
 ## What the website must do
 
@@ -296,6 +334,42 @@ seconds before it lets the site revalidate.
 - **Give cached pages a maximum age** as well. While a website's stream is
   down, its SDK can miss the two seconds. A maximum age bounds how long a page
   built then can last.
+
+**Let each page expire when its values do.** Use the sooner of the page's
+maximum age and `validUntil`. In Next.js, with the guide's `realmTags`:
+
+```ts
+// how long to cache a page whose values hold until validUntil
+export function pageLife(validUntil: Date | undefined) {
+  const left = validUntil ? Math.max(1, Math.ceil((validUntil.getTime() - Date.now()) / 1000)) : Infinity;
+  return { stale: Math.min(300, left), revalidate: Math.min(3600, left), expire: Math.min(86400, left) };
+}
+```
+
+```tsx
+async function Banner({ tenantId, locationId }: { tenantId: string; locationId: string }) {
+  'use cache';
+  const flags = realm.pin({ attributes: { tenantId, locationId } });
+  cacheLife(pageLife(flags.validUntil()));
+  cacheTag(...realmTags(`/prod/tenants/${tenantId}/${locationId}/`));
+  return <p>{flags.string('banner', '')}</p>;
+}
+```
+
+Tried against Next.js 16.5, this has four traps, which the guide must cover:
+
+- **Put the cached component inside `<Suspense>`.** Next.js does not
+  prerender what expires within five minutes. Without `<Suspense>`, a change
+  that close fails `next build`, and a page dropped by a webhook then answers
+  `500` until the change has passed.
+- **Shorten `expire`, not only `revalidate`.** After `revalidate` alone, the
+  first visitor still gets the old page while a new one is built.
+- **Never go below one second.** The time may have passed since the SDK was
+  asked, which would make the age zero or negative.
+- **Mind a CDN in front.** Next.js sends a prerendered page's whole lifetime
+  as `s-maxage`, however much of it is left. A CDN can then keep the page for
+  up to that long again. A website that sets its own headers can send
+  `validUntil` as `Expires`, which is a time and not an age.
 
 **Purge every instance's cache.** A load balancer hands the call to one
 instance. In Next.js, for example, revalidation is local to the instance that
@@ -343,6 +417,9 @@ Purging twice must do no harm, since realm may repeat a call.
   a website often is. A URL set through the API would let any admin make realm
   call hosts inside its network, which is why flag platforms that offer that
   must refuse private addresses, as Unleash does.
+- **What an expiry reveals.** A page that expires at 5:00, by its
+  `Cache-Control` or `Expires` header, hints that something changes then. A
+  short maximum age hides the time until it is that close.
 - **What a call reveals.** Chamber paths. Use `https` where paths are
   sensitive: the signature proves who sent a call and does not hide it.
 - **What a forged note can do.** Someone who can write realm's storage can
@@ -368,7 +445,8 @@ repeats at most every 5 minutes. A webhook that fails does not fail
   hears it. On etcd, each counts toward `--max-txn-ops` (128 by default).
 - **The lease** is one small write every 10 seconds. On Postgres and etcd it
   advances the storage revision, so revisions skip numbers more often.
-- **Becoming the sender** reads the chambers the webhooks hear, once.
+- **Becoming the sender** lists the notes, once.
+- **Schedules** cost the server nothing.
 
 ## Why it is built this way
 
@@ -384,19 +462,41 @@ says that delivery is not guaranteed. Unleash 8.4 retries once. A page that
 missed its refresh stays out of date until something else purges it, so realm
 keeps trying. It can afford to, because notes merge.
 
+**An expiry, rather than a call, for schedules.** realm first called at each
+start and end too. For that, the sender had to read every chamber the
+webhooks hear, keep each one that has a schedule, and store how far it had
+got, only to announce what the website's SDK knew. A call can also come late,
+or not at all while realm is down. Content systems take the time from the
+content: TYPO3 [computes a page's cache
+lifetime](https://api.typo3.org/main/classes/TYPO3-CMS-Frontend-Cache-CacheLifetimeCalculator.html)
+from the next start or end time of the records on it, and Drupal gives a page
+the [lowest maximum
+age](https://www.drupal.org/docs/drupal-apis/cache-api/cache-max-age) of its
+parts.
+
+What this gives up:
+
+- The website must ask for the time wherever it caches. Where it forgets, the
+  page stays old until its maximum age. The same is true of a forgotten tag
+  and the webhook, so one helper can set both.
+- A cache that cannot expire one page at its own time, or a site that rebuilds
+  only when called, needs a short maximum age or a timer of its own. Drupal's
+  own page cache is such a cache: it ignores the maximum age.
+
+Keeping the calls as a second way would cover both, and hide a missing
+`validUntil` until the day a call is late.
+
 **A lease, rather than every replica calling.** Repeated calls are harmless,
 so replicas could race, with a random delay to thin them out. But a website
-that is down would then get every replica's retries, and every replica would
-have to follow every schedule. Client-go's
+that is down would then get every replica's retries. Client-go's
 [leader election](https://pkg.go.dev/k8s.io/client-go/tools/leaderelection)
 judges a lease the same way, by the local clock, and gives the same warning
 that two leaders can overlap.
 
 **No revision in the call.** A website could wait until its SDK's
-`revision()` reached the call's. But schedule bounds have no revision, a
-view's revision can go down after a delete
-([ARCHITECTURE.md](../ARCHITECTURE.md)), and some storage tracks none. The
-website would need a timeout anyway. A field can be added later without
+`revision()` reached the call's. But a view's revision can go down after a
+delete ([ARCHITECTURE.md](../ARCHITECTURE.md)), and some storage tracks none.
+The website would need a timeout anyway. A field can be added later without
 breaking a receiver.
 
 ## Build order
@@ -416,6 +516,25 @@ Each step is a pull request that starts from its failing tests.
      retries, and the lease on `testing/synctest`'s clock; a real call in
      `make e2e`, checked with the `standardwebhooks` library.
 2. **Calls at schedule bounds**, including one that passes while no server is
-   running.
+   running. Step 5 removes them.
 3. **A receiver guide** in the README, from
    [What the website must do](#what-the-website-must-do).
+4. **`validUntil`** in both SDKs.
+   - Contract: `sdk/conformance/evaluation.json` gains the next change of a
+     chamber at a given time, which both SDKs must agree on: starts, ends,
+     several flags, paused rules, a bound at that very time, and none left.
+   - Tests: a bound that passes between the pin and a read; a path template,
+     where contexts get chambers with different schedules; and Go's reads,
+     which must stay free of allocations.
+5. **No calls at schedule bounds.** In one pull request, so that the guide
+   never describes a gap:
+   - Remove `webhooks/schedules.go`, its tests, its stored progress, and what
+     only it uses (`Chambers.Affecting`).
+   - Contract: `timestamp` in `realm.schema.json` and `types.ts`, and the
+     webhook in `openapi.json`, no longer mention schedules.
+   - The README's guide gains `pageLife`, `<Suspense>`, and the CDN's trap,
+     run against a real Next.js website.
+
+No release has webhooks yet, so step 5 breaks no install. A server that ran
+an unreleased build keeps one small unused entry,
+`/_realm/webhooks/schedules/`.
