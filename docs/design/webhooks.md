@@ -3,8 +3,6 @@
 Status: built ([#141](https://github.com/steviebps/realm/issues/141)):
 `webhooks/`, and the notes in `http/write.go`. To set one up, follow
 [Refresh cached pages](../../README.md#refresh-cached-pages) in the README.
-Not done yet: realm still calls the website when a schedule starts or ends
-too, until step 5 of the [Build order](#build-order).
 
 A website that caches the pages it builds from flag values keeps showing the
 old value after someone changes a flag, or after a scheduled rule starts or
@@ -276,9 +274,9 @@ the application how long its values hold:
 3. The first visit after 5:00 finds no page, and builds one with the new value.
 
 **What it returns.** The next time a schedule starts or ends in the chamber
-that the context gets, parents' flags included. This is what
-`Chamber.NextScheduleChange` finds, which evaluation streams use too.
-Paused rules don't count, since they are never evaluated.
+that the context gets, parents' flags included. Evaluation streams re-send at
+the same time (`nextScheduleChange` in `pkg/chamber.go`). Paused rules don't
+count, since they are never evaluated.
 
 **It covers the whole chamber**, not only the flags the page reads or the
 rules that match its context. A page may therefore expire when none of its
@@ -335,27 +333,9 @@ seconds before it lets the site revalidate.
   built then can last.
 
 **Let each page expire when its values do.** Use the sooner of the page's
-maximum age and `validUntil`. In Next.js, with the guide's `realmTags`:
-
-```ts
-// how long to cache a page whose values hold until validUntil
-export function pageLife(validUntil: Date | undefined) {
-  const left = validUntil ? Math.max(1, Math.ceil((validUntil.getTime() - Date.now()) / 1000)) : Infinity;
-  return { stale: Math.min(300, left), revalidate: Math.min(3600, left), expire: Math.min(86400, left) };
-}
-```
-
-```tsx
-async function Banner({ tenantId, locationId }: { tenantId: string; locationId: string }) {
-  'use cache';
-  const flags = realm.pin({ attributes: { tenantId, locationId } });
-  cacheLife(pageLife(flags.validUntil()));
-  cacheTag(...realmTags(`/prod/tenants/${tenantId}/${locationId}/`));
-  return <p>{flags.string('banner', '')}</p>;
-}
-```
-
-Tried against Next.js 16.5, this has four traps, which the guide must cover:
+maximum age and `validUntil`, as `realmLife` does in the
+[guide](../../README.md#refresh-cached-pages). Tried against Next.js 16.5,
+this has four traps, which the guide covers:
 
 - **Put the cached component inside `<Suspense>`.** Next.js does not
   prerender what expires within five minutes. Without `<Suspense>`, a change
@@ -515,7 +495,7 @@ Each step is a pull request that starts from its failing tests.
      retries, and the lease on `testing/synctest`'s clock; a real call in
      `make e2e`, checked with the `standardwebhooks` library.
 2. **Calls at schedule bounds**, including one that passes while no server is
-   running. Step 5 removes them.
+   running. Step 5 removed them.
 3. **A receiver guide** in the README, from
    [What the website must do](#what-the-website-must-do).
 4. **`validUntil`** in both SDKs.
@@ -525,15 +505,10 @@ Each step is a pull request that starts from its failing tests.
    - Tests: a bound that passes between the pin and a read; a path template,
      where contexts get chambers with different schedules; and Go's reads,
      which must stay free of allocations.
-5. **No calls at schedule bounds.** In one pull request, so that the guide
-   never describes a gap:
-   - Remove `webhooks/schedules.go`, its tests, its stored progress, and what
-     only it uses (`Chambers.Affecting`).
-   - Contract: `timestamp` in `realm.schema.json` and `types.ts`, and the
-     webhook in `openapi.json`, no longer mention schedules.
-   - The README's guide gains `pageLife`, `<Suspense>`, and the CDN's trap,
-     run against a real Next.js website.
+5. **No calls at schedule bounds.** Remove what step 2 added, and add
+   `validUntil`, `<Suspense>`, and the CDN's trap to the guide, run against a
+   real Next.js website.
 
-No release has webhooks yet, so step 5 breaks no install. A server that ran
-an unreleased build keeps one small unused entry,
+No release had webhooks before step 5, so it breaks no install. A server that
+ran an unreleased build keeps one small unused entry,
 `/_realm/webhooks/schedules/`.

@@ -2,13 +2,15 @@ package webhooks
 
 import "sync"
 
-// changes are the paths changed since the sender last read them.
+// maxChanges bounds how many changed paths are remembered one by one until
+// the sender reads their notes, by a server that is not the sender too; past
+// it, the sender lists every note, in one scan.
+const maxChanges = 100
+
+// changes are the paths whose notes changed since the sender last read them.
 type changes struct {
 	// signal holds one pending signal that something changed.
 	signal chan struct{}
-	// max bounds how many paths are remembered one by one, by a server that
-	// is not the sender too; past it, the sender reads everything.
-	max int
 
 	mu sync.Mutex
 	// dirty holds the changed paths. all is set when any may have changed,
@@ -17,18 +19,16 @@ type changes struct {
 	all   bool
 }
 
-func newChanges(max int) *changes {
-	return &changes{signal: make(chan struct{}, 1), max: max, dirty: map[string]struct{}{}}
+func newChanges() *changes {
+	return &changes{signal: make(chan struct{}, 1), dirty: map[string]struct{}{}}
 }
 
-func (c *changes) wake(paths ...string) {
+func (c *changes) wake(path string) {
 	c.mu.Lock()
-	for _, p := range paths {
-		if len(c.dirty) < c.max {
-			c.dirty[p] = struct{}{}
-		} else {
-			c.all = true
-		}
+	if len(c.dirty) < maxChanges {
+		c.dirty[path] = struct{}{}
+	} else {
+		c.all = true
 	}
 	c.mu.Unlock()
 	c.notify()
@@ -60,25 +60,4 @@ func (c *changes) take() (paths []string, all bool) {
 	c.all = false
 	clear(c.dirty)
 	return paths, all
-}
-
-// drain calls read for each path that changed since the last drain, or
-// readAll when any may have. When a call fails, it returns the error, and
-// what was not read counts as changed still.
-func (c *changes) drain(read func(path string) error, readAll func() error) error {
-	paths, all := c.take()
-	if all {
-		err := readAll()
-		if err != nil {
-			c.wakeAll()
-		}
-		return err
-	}
-	for i, p := range paths {
-		if err := read(p); err != nil {
-			c.wake(paths[i:]...)
-			return err
-		}
-	}
-	return nil
 }
