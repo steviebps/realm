@@ -284,8 +284,7 @@ func cacheTier(name string) (StorageCreator, error) {
 	return sourcable(name)
 }
 
-// Get implements [Storage]. The cache answers when it can, and the source
-// otherwise. Either way the entry carries no Version (see
+// Get implements [Storage]. The entry carries no Version (see
 // [CacheableStorage]).
 func (c *CacheableStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry, error) {
 	ctx, span := c.tracer.Start(ctx, "CacheableStorage Get", trace.WithAttributes(attribute.String("realm.cacheable.logicalPath", logicalPath)))
@@ -414,8 +413,7 @@ func (c *CacheableStorage) invalidateLocked(ctx context.Context, key string) err
 	return err
 }
 
-// Put implements [Storage]. It writes to the source, then drops the key from
-// the cache, whether or not the write succeeded.
+// Put implements [Storage].
 func (c *CacheableStorage) Put(ctx context.Context, e StorageEntry) error {
 	ctx, span := c.tracer.Start(ctx, "CacheableStorage Put", trace.WithAttributes(attribute.String("realm.cacheable.entry.key", e.Key)))
 	defer span.End()
@@ -431,8 +429,7 @@ func (c *CacheableStorage) Put(ctx context.Context, e StorageEntry) error {
 	return err
 }
 
-// Delete implements [Storage]. The source decides whether the entry existed;
-// the key is dropped from the cache either way.
+// Delete implements [Storage].
 func (c *CacheableStorage) Delete(ctx context.Context, logicalPath string) error {
 	ctx, span := c.tracer.Start(ctx, "CacheableStorage Delete", trace.WithAttributes(attribute.String("realm.cacheable.logicalPath", logicalPath)))
 	defer span.End()
@@ -451,7 +448,7 @@ func (c *CacheableStorage) Delete(ctx context.Context, logicalPath string) error
 	return err
 }
 
-// List implements [Storage] by listing the source. The cache is not read.
+// List implements [Storage] from the source alone.
 func (c *CacheableStorage) List(ctx context.Context, prefix string) ([]string, error) {
 	ctx, span := c.tracer.Start(ctx, "CacheableStorage List", trace.WithAttributes(attribute.String("realm.cacheable.prefix", prefix)))
 	defer span.End()
@@ -489,8 +486,7 @@ func (c *CacheableStorage) LockUpdate(ctx context.Context, keys []string) (func(
 	return func() {}, nil
 }
 
-// Close implements [Storage]. It closes the cache and the source, and joins
-// their errors.
+// Close implements [Storage] for the cache and the source.
 func (c *CacheableStorage) Close(ctx context.Context) error {
 	return errors.Join(c.cache.Close(ctx), c.source.Close(ctx))
 }

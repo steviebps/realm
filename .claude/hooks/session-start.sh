@@ -18,11 +18,11 @@ go mod download || echo "[session-start] warning: 'go mod download' failed; cont
 echo "[session-start] warming build cache..."
 go build ./... >/dev/null 2>&1 || echo "[session-start] warning: 'go build ./...' failed; continuing"
 
-# Build the golangci-lint that 'make lint' runs (the version in
-# .golangci-lint-version), so the first lint of a session does not wait for
-# it. Best-effort: 'make lint' builds it itself if this fails.
+# Build the golangci-lint that 'make lint' runs, so the first lint of a
+# session does not wait for it. Best-effort: 'make lint' builds it itself if
+# this fails.
 echo "[session-start] building golangci-lint..."
-go run "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(cat .golangci-lint-version)" version >/dev/null 2>&1 \
+make lint-tool >/dev/null 2>&1 \
   || echo "[session-start] warning: could not build golangci-lint; 'make lint' will try again"
 
 # Best-effort UI build so binaries built with '-tags=ui' compile. The React

@@ -14,17 +14,15 @@ linters:
     - nolintlint
     - revive
   settings:
-    # Only the two rules on doc comments: every exported name and every
-    # package has one, and it starts with the name (CLAUDE.md, "Comment only
-    # what the code cannot say", which says what it should hold).
+    # Only revive's rules on doc comments (CLAUDE.md, "Comment only what the
+    # code cannot say").
     revive:
       rules:
         - name: exported
           arguments:
             - disableStutteringCheck
+            - checkPublicInterface
         - name: package-comments
-    # A //nolint names its linter and says why, and one that silences
-    # nothing is reported.
     nolintlint:
       require-explanation: true
       require-specific: true
@@ -34,13 +32,15 @@ linters:
           files:
             - $all
             # an application of its own: it shows the SDK, not realm's logging
-            - "!**/examples/**"
+            - "!${base-path}/examples/**"
           deny:
             - pkg: log$
-              desc: 'log through the context instead: logging.Ctx(ctx), then logger.InfoCtx(ctx) or ErrorCtx(ctx) (helper/logging), so that the line carries its trace and request ID'
+              desc: &use-logging 'log through the context instead: logging.Ctx(ctx), then logger.InfoCtx(ctx) or ErrorCtx(ctx) (helper/logging), so that the line carries its trace and request ID'
+            - pkg: log/slog
+              desc: *use-logging
+            - pkg: github.com/rs/zerolog/log
+              desc: *use-logging
         test-libraries:
-          files:
-            - $test
           deny:
             - pkg: github.com/stretchr/testify
               desc: &stdlib-tests "tests use the standard library's testing package only: compare with ==, reflect.DeepEqual, or slices.Equal, and write a fake by hand (CLAUDE.md, Testing norms)"
@@ -57,8 +57,8 @@ linters:
             - pkg: gotest.tools
               desc: *stdlib-tests
     forbidigo:
-      # with types, so that the builtins are told from a field or variable
-      # named print
+      # with types: for each pkg below, and so that a field named print is
+      # not the builtin
       analyze-types: true
       forbid:
         - pattern: ^fmt\.Print(|f|ln)$
@@ -66,12 +66,23 @@ linters:
         - pattern: ^(print|println)$
           pkg: ^$
           msg: *no-print
-        # The two below hold in http/ only (see exclusions): each names the
-        # files that own what it refuses.
-        - pattern: ^http\.(ResponseWriter\.WriteHeader|Error|NotFound)$
+        # even where a //nolint lets the package be imported
+        - pattern: ^log\.(Print|Fatal|Panic)(|f|ln)$
+          pkg: ^log$
+          msg: *no-print
+        - pattern: ^os\.Std(out|err)$
+          pkg: ^os$
+          msg: *no-print
+        # The rest hold in http/ only (see exclusions).
+        - pattern: \.WriteHeader$
+          msg: &status 'answer a failed request with respondErr(ctx, w, err), and add its status to errorStatus (http/errors.go); answer any other with a handle function of http/respond.go'
+        - pattern: ^http\.(Error|NotFound|Redirect|ServeFile|ServeFileFS|NotFoundHandler|RedirectHandler|TimeoutHandler)$
           pkg: ^net/http$
-          msg: 'answer a failed request with respondErr(ctx, w, err), and add its status to errorStatus (http/errors.go); answer any other with handleOk, handleOkJSON, or handleJSON (http/respond.go)'
-        - pattern: ^storage\.Update(JSON)?$
+          msg: *status
+        - pattern: ^http\.(writeError|respondJSON|respondData)$
+          pkg: ^github\.com/steviebps/realm/http$
+          msg: *status
+        - pattern: ^storage\.(Update(JSON)?|\w+\.(Put|Delete|Txn))$
           pkg: ^github\.com/steviebps/realm/pkg/storage$
           msg: 'change a chamber through chamberWriter.Write (http/write.go), which also records history and leaves the webhooks'' notes; metadata changes belong in http/meta.go'
   exclusions:
@@ -83,13 +94,11 @@ linters:
       # an npm package that ships Go files
       - node_modules
     rules:
-      # A test's name says what it checks. Only this rule is excused: a
-      # package without a comment is reported at its first file, which may
-      # be a test.
-      - path: _test\.go
+      # where a process's output and the loggers' default writers are set up
+      - path: ^(helper/logging/|pkg/realm\.go$|scripts/|examples/)|_test\.go$
         linters:
-          - revive
-        text: '^exported:'
+          - forbidigo
+        text: use of `(os\.Std|log\.)
       # Who may write a response's status, and who may change storage, are
       # rules of the server's handlers, which tests are free of. Each text
       # is a part of the rule's message above.
@@ -105,10 +114,14 @@ linters:
         linters:
           - forbidigo
         text: respondErr
-      - path: ^http/(write|meta)\.go$
+      - path: ^http/write\.go$
         linters:
           - forbidigo
         text: chamberWriter\.Write
+      - path: ^http/meta\.go$
+        linters:
+          - forbidigo
+        text: storage\.UpdateJSON.*chamberWriter\.Write
 
 formatters:
   enable:

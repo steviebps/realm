@@ -21,44 +21,61 @@ func createResponseWithErrors(data json.RawMessage, errors []string) api.HTTPErr
 	return response
 }
 
-// handleOk responds 200 with body as JSON, or 204 when body is nil.
-func handleOk(w http.ResponseWriter, body interface{}) {
+// A handler answers a request that succeeded with one of the handle
+// functions below. None takes a status, so that no handler picks a failure's
+// by hand: a failed request is answered with respondErr.
+
+// handleNoContent responds 204.
+func handleNoContent(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
-	if body == nil {
-		w.WriteHeader(http.StatusNoContent)
-	} else {
-		w.WriteHeader(http.StatusOK)
-		_ = utils.WriteInterfaceWith(w, body, true)
-	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleOkJSON marshals v as the response data, or responds 500 if it cannot.
+// handleCreated responds 201 with no data.
+func handleCreated(w http.ResponseWriter) {
+	respondJSON(w, http.StatusCreated, nil)
+}
+
+// handleOkJSON responds 200 with v as the response's data, or 500 if v
+// cannot be marshaled.
 func handleOkJSON(ctx context.Context, w http.ResponseWriter, v any) {
-	handleJSON(ctx, w, http.StatusOK, v)
+	respondData(ctx, w, http.StatusOK, v)
 }
 
-// handleJSON marshals v as the response data with status, or responds 500 if
-// it cannot.
-func handleJSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
+// handleCreatedJSON responds 201 with v as the response's data, or 500 if v
+// cannot be marshaled.
+func handleCreatedJSON(ctx context.Context, w http.ResponseWriter, v any) {
+	respondData(ctx, w, http.StatusCreated, v)
+}
+
+// handleOkRaw responds 200 with data, which is JSON already, as the
+// response's data.
+func handleOkRaw(w http.ResponseWriter, data json.RawMessage) {
+	respondJSON(w, http.StatusOK, createResponseWithErrors(data, nil))
+}
+
+func respondData(ctx context.Context, w http.ResponseWriter, status int, v any) {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		respondErr(ctx, w, err)
 		return
 	}
-	handleWithStatus(w, status, createResponseWithErrors(raw, nil))
+	respondJSON(w, status, createResponseWithErrors(raw, nil))
 }
 
-// handleWithStatus responds with status and body as JSON. A failed request
-// is answered with respondErr instead.
-func handleWithStatus(w http.ResponseWriter, status int, body interface{}) {
+func respondJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = utils.WriteInterfaceWith(w, body, true)
 }
 
-// respondText responds with status and a line of plain text, for the
-// probes, which read no envelope.
-func respondText(w http.ResponseWriter, status int, text string) {
+// respondProbe answers a health probe, which reads the status and no
+// envelope: 200 when healthy, 503 otherwise, with text as a line.
+func respondProbe(w http.ResponseWriter, healthy bool, text string) {
+	status := http.StatusOK
+	if !healthy {
+		status = http.StatusServiceUnavailable
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write([]byte(text + "\n"))

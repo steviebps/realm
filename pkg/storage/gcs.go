@@ -242,7 +242,7 @@ func (s *GCSStorage) listRange(ctx context.Context, prefix, start string, add fu
 	}
 }
 
-// Close implements [Storage], closing the client.
+// Close implements [Storage].
 func (s *GCSStorage) Close(ctx context.Context) error {
 	return s.client.Close()
 }

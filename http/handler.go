@@ -33,7 +33,7 @@ import (
 )
 
 // DefaultHandlerTimeout is the request timeout of a handler whose config
-// sets none (see [HandlerConfig]).
+// sets none (see [HandlerConfig.RequestTimeout]).
 const DefaultHandlerTimeout = 10 * time.Second
 
 var uiExists = true
@@ -46,13 +46,14 @@ var errorCounter, _ = meter.Int64Counter(
 	metric.WithUnit("{call}"))
 
 // HandlerConfig is what [NewHandler] builds the server's handler from. Only
-// Chambers is required. RequestTimeout bounds each request that is not a
-// watch stream; zero or less means [DefaultHandlerTimeout].
+// Chambers is required.
 type HandlerConfig struct {
 	// Chambers are the chambers the server serves (see storage.Open), and
 	// the storage that holds them, which also holds history, the catalog,
 	// and API keys.
-	Chambers       *storage.Chambers
+	Chambers *storage.Chambers
+	// RequestTimeout bounds each request that is not a watch stream. Zero
+	// or less means [DefaultHandlerTimeout].
 	RequestTimeout time.Duration
 	// Auth enables authentication. When nil every request is allowed.
 	Auth *auth.Config
@@ -432,9 +433,9 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 					w.Header().Set("ETag", res.ETag)
 				}
 				if status == http.StatusCreated {
-					handleWithStatus(w, status, nil)
+					handleCreated(w)
 				} else {
-					handleOk(w, nil)
+					handleNoContent(w)
 				}
 			}
 		}
@@ -460,7 +461,7 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 					w.Header().Set("ETag", res.ETag)
 				}
 				setRevision(w, res.Revision)
-				handleWithStatus(w, http.StatusOK, createResponseWithErrors(res.Data, nil))
+				handleOkRaw(w, res.Data)
 			}
 			return
 
@@ -541,7 +542,7 @@ func setRevision(w http.ResponseWriter, rev uint64) {
 
 // handleHealth reports that the server is up and serving requests.
 func handleHealth(w http.ResponseWriter, _ *http.Request) {
-	respondText(w, http.StatusOK, "ok")
+	respondProbe(w, true, "ok")
 }
 
 // readyTimeout bounds the storage check behind GET /readyz.
@@ -588,17 +589,17 @@ func handleReady(strg storage.Storage, draining <-chan struct{}) http.HandlerFun
 	return func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-draining:
-			respondText(w, http.StatusServiceUnavailable, "draining")
+			respondProbe(w, false, "draining")
 			return
 		default:
 		}
 		if err := check(r.Context()); err != nil {
 			logging.Ctx(r.Context()).WarnCtx(r.Context()).Str("error", err.Error()).Msg("readiness check failed")
 			// the cause can name storage internals: it is logged, not sent
-			respondText(w, http.StatusServiceUnavailable, "storage unavailable")
+			respondProbe(w, false, "storage unavailable")
 			return
 		}
-		respondText(w, http.StatusOK, "ok")
+		respondProbe(w, true, "ok")
 	}
 }
 

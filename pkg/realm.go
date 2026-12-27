@@ -1,9 +1,8 @@
 // Package realm is realm's Go SDK, and the model of flags it shares with the
 // server. A [Realm] keeps a snapshot of a chamber's flags current, by
 // streaming or polling a realm server, and evaluates them in the process:
-// its getters ([Realm.Bool], [Realm.String], [Realm.Float64],
-// [Realm.CustomValue]) return the value a request's [EvaluationContext]
-// receives. The model is a [Chamber] of flags, each a [Flag]: a default
+// its getters ([Realm.Bool] and the like) return the value a request's
+// [EvaluationContext] receives. The model is a [Chamber] of flags, each a [Flag]: a default
 // value (a [Rule]) with ordered targeting ([TargetingRule]). [ParseChamber]
 // decodes a chamber strictly, as the server does for writes.
 package realm

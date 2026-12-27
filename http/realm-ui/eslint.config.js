@@ -6,8 +6,6 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';
 import prettierRecommended from 'eslint-plugin-prettier/recommended';
 
-// request unwraps the API's envelope and turns each failure into the error
-// the UI shows; a request sent another way shows the user neither.
 const useRequest = "Send API requests through request (src/api.ts): it reads the response's envelope and errors.";
 
 export default defineConfig(
@@ -35,19 +33,16 @@ export default defineConfig(
         'error',
         { name: 'fetch', message: useRequest },
         { name: 'XMLHttpRequest', message: useRequest },
+        { name: 'EventSource', message: useRequest },
+        { name: 'WebSocket', message: useRequest },
       ],
       'no-restricted-properties': [
         'error',
         { object: 'window', property: 'fetch', message: useRequest },
         { object: 'globalThis', property: 'fetch', message: useRequest },
+        { object: 'self', property: 'fetch', message: useRequest },
+        { object: 'navigator', property: 'sendBeacon', message: useRequest },
       ],
-    },
-  },
-  {
-    files: ['src/api.ts'],
-    rules: {
-      'no-restricted-globals': 'off',
-      'no-restricted-properties': 'off',
     },
   },
   {

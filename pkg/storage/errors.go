@@ -8,9 +8,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// NotFoundError is the error for an entry that does not exist: every
-// backend's Get and Delete return one, as a pointer, for a key that holds no
-// entry. Key names what is missing.
+// NotFoundError is what a [Storage]'s Get and Delete return, as a pointer,
+// for a key that holds no entry.
 type NotFoundError struct {
 	Key string
 }

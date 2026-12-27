@@ -75,13 +75,21 @@ fmt: ## Format all Go code
 vet: ## Run go vet
 	go vet ./...
 
-# The golangci-lint that CI's lint job runs too: both read the version from
-# .golangci-lint-version, so a rule never passes here and fails there. go run
-# builds it once and keeps it in the build cache.
-GOLANGCI_LINT = go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(shell cat .golangci-lint-version)
+# make lint runs the golangci-lint version that CI's lint job runs: both
+# read it from .golangci-lint-version. It is built once into .bin/, under a
+# name that holds its version, so a new version builds a new one.
+GOLANGCI_LINT = .bin/golangci-lint-$(shell cat .golangci-lint-version)
+
+.bin/golangci-lint-%:
+	GOBIN=$(CURDIR)/.bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$*
+	mv .bin/golangci-lint $@
+
+.PHONY: lint-tool
+lint-tool: ## Build the golangci-lint that make lint runs
+	@$(MAKE) --no-print-directory $(GOLANGCI_LINT)
 
 .PHONY: lint
-lint: ## Run golangci-lint (see .golangci.yml) and scripts/sleepcheck
+lint: lint-tool ## Run golangci-lint (see .golangci.yml) and scripts/sleepcheck
 	$(GOLANGCI_LINT) run
 	go run ./scripts/sleepcheck
 
