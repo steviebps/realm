@@ -5,7 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"log"
+	"log" //nolint:depguard // http.Server.ErrorLog takes a *log.Logger: serverErrorLog makes one that writes to the structured log
 	"net"
 	"net/http"
 	"net/url"

@@ -215,6 +215,17 @@ func (c *transactionalCacheable) Txn(ctx context.Context, checks []Check, ops []
 	return err
 }
 
+// NewCacheableStorageWithConf creates the storage [StorageOptions] lists as
+// "cacheable": [NewCacheableStorage] over two backends, each a type of
+// [SourcableStorageOptions]. Options:
+//
+//	source  (required) the storage type that holds the entries
+//	cache   the storage type that caches them (default bigcache)
+//
+// Both are created from conf, so an option both read, such as path, has one
+// value for the two. A bigcache cache expires its entries (see
+// [DefaultBigCacheLifeWindow]). boltdb cannot be both, as the two would open
+// the same database file.
 func NewCacheableStorageWithConf(conf map[string]string) (Storage, error) {
 	cache, ok := conf["cache"]
 	if !ok || cache == "" {
@@ -273,6 +284,8 @@ func cacheTier(name string) (StorageCreator, error) {
 	return sourcable(name)
 }
 
+// Get implements [Storage]. The entry carries no Version (see
+// [CacheableStorage]).
 func (c *CacheableStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry, error) {
 	ctx, span := c.tracer.Start(ctx, "CacheableStorage Get", trace.WithAttributes(attribute.String("realm.cacheable.logicalPath", logicalPath)))
 	defer span.End()
@@ -400,6 +413,7 @@ func (c *CacheableStorage) invalidateLocked(ctx context.Context, key string) err
 	return err
 }
 
+// Put implements [Storage].
 func (c *CacheableStorage) Put(ctx context.Context, e StorageEntry) error {
 	ctx, span := c.tracer.Start(ctx, "CacheableStorage Put", trace.WithAttributes(attribute.String("realm.cacheable.entry.key", e.Key)))
 	defer span.End()
@@ -415,6 +429,7 @@ func (c *CacheableStorage) Put(ctx context.Context, e StorageEntry) error {
 	return err
 }
 
+// Delete implements [Storage].
 func (c *CacheableStorage) Delete(ctx context.Context, logicalPath string) error {
 	ctx, span := c.tracer.Start(ctx, "CacheableStorage Delete", trace.WithAttributes(attribute.String("realm.cacheable.logicalPath", logicalPath)))
 	defer span.End()
@@ -433,6 +448,7 @@ func (c *CacheableStorage) Delete(ctx context.Context, logicalPath string) error
 	return err
 }
 
+// List implements [Storage] from the source alone.
 func (c *CacheableStorage) List(ctx context.Context, prefix string) ([]string, error) {
 	ctx, span := c.tracer.Start(ctx, "CacheableStorage List", trace.WithAttributes(attribute.String("realm.cacheable.prefix", prefix)))
 	defer span.End()
@@ -470,6 +486,7 @@ func (c *CacheableStorage) LockUpdate(ctx context.Context, keys []string) (func(
 	return func() {}, nil
 }
 
+// Close implements [Storage] for the cache and the source.
 func (c *CacheableStorage) Close(ctx context.Context) error {
 	return errors.Join(c.cache.Close(ctx), c.source.Close(ctx))
 }

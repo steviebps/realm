@@ -80,6 +80,7 @@ func NewS3Storage(conf map[string]string) (Storage, error) {
 	}, nil
 }
 
+// Get implements [Storage].
 func (s *S3Storage) Get(ctx context.Context, logicalPath string) (*StorageEntry, error) {
 	ctx, span := s.tracer.Start(ctx, "S3Storage Get", trace.WithAttributes(attribute.String("realm.s3.logicalPath", logicalPath)))
 	defer span.End()
@@ -115,6 +116,7 @@ func (s *S3Storage) Get(ctx context.Context, logicalPath string) (*StorageEntry,
 	return &StorageEntry{Key: logicalPath, Value: value}, nil
 }
 
+// Put implements [Storage].
 func (s *S3Storage) Put(ctx context.Context, e StorageEntry) error {
 	ctx, span := s.tracer.Start(ctx, "S3Storage Put", trace.WithAttributes(attribute.String("realm.s3.entry.key", e.Key)))
 	defer span.End()
@@ -141,6 +143,9 @@ func (s *S3Storage) Put(ctx context.Context, e StorageEntry) error {
 	return nil
 }
 
+// Delete implements [Storage]. It asks whether the key exists in a request
+// of its own, before the delete: of two concurrent deletes of a key, both
+// may succeed.
 func (s *S3Storage) Delete(ctx context.Context, logicalPath string) error {
 	ctx, span := s.tracer.Start(ctx, "S3Storage Delete", trace.WithAttributes(attribute.String("realm.s3.logicalPath", logicalPath)))
 	defer span.End()
@@ -173,6 +178,7 @@ func (s *S3Storage) Delete(ctx context.Context, logicalPath string) error {
 	return nil
 }
 
+// List implements [Storage].
 func (s *S3Storage) List(ctx context.Context, prefix string) ([]string, error) {
 	ctx, span := s.tracer.Start(ctx, "S3Storage List", trace.WithAttributes(attribute.String("realm.s3.prefix", prefix)))
 	defer span.End()
@@ -250,6 +256,7 @@ func (s *S3Storage) listRange(ctx context.Context, prefix, start string, add fun
 	return nil
 }
 
+// Close implements [Storage]. The S3 client has nothing to close.
 func (s *S3Storage) Close(ctx context.Context) error {
 	return nil
 }

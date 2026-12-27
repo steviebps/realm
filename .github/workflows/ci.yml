@@ -179,7 +179,8 @@ jobs:
         run: go mod tidy -diff
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.15
+          # the version make lint runs too
+          version-file: .golangci-lint-version
       # the rest of make lint
       - name: Tests do not sleep on the real clock
         run: go run ./scripts/sleepcheck

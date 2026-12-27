@@ -1,3 +1,6 @@
+// Package client is the HTTP client of a realm server that the CLI and the
+// Go SDK share: it addresses chambers by path, authenticates with an API
+// key, and opens the streams that watch them.
 package client
 
 import (
@@ -23,10 +26,18 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// DefaultClientTimeout bounds each request of a client whose config sets no
+// timeout.
 const DefaultClientTimeout = 15 * time.Second
 
+// HttpClientConfig is what [NewHttpClient] makes a client from.
 type HttpClientConfig struct {
+	// Address is the server's URL. Only its scheme and host (with a port, if
+	// any) are used.
 	Address string
+	// Timeout bounds each request, the reading of its response's body
+	// included, except the watch streams, which have no bound. Zero or less
+	// means [DefaultClientTimeout].
 	Timeout time.Duration
 	// Token is an API key sent as a bearer token. Servers with
 	// authentication enabled require one.
@@ -37,6 +48,10 @@ type HttpClientConfig struct {
 	Transport http.RoundTripper
 }
 
+// HttpClient sends requests to one realm server. Each carries realm's
+// User-Agent, the config's token as a bearer API key, and the user its
+// context names ([WithOnBehalfOf]), unless the request already sets them.
+// It is safe for concurrent use.
 type HttpClient struct {
 	underlying *http.Client
 	// streaming is used for long-lived watch connections and therefore has no
@@ -82,6 +97,9 @@ func moduleVersion() string {
 	return strings.TrimPrefix(m.Version, "v")
 }
 
+// NewHttpClient returns a client of the server at c.Address. It returns an
+// error when the address is empty or is not a URL with a scheme and a host.
+// It sets a c.Timeout of zero or less to [DefaultClientTimeout].
 func NewHttpClient(c *HttpClientConfig) (*HttpClient, error) {
 	if c.Address == "" {
 		return nil, errors.New("address must not be empty")
@@ -190,6 +208,9 @@ func (c *HttpClient) NewAPIRequest(ctx context.Context, method string, apiPath s
 	return http.NewRequestWithContext(ctx, method, c.address.Scheme+"://"+c.address.Host+"/"+strings.TrimPrefix(apiPath, "/"), body)
 }
 
+// Do sends r within the client's timeout, adding what every request of the
+// client carries (see [HttpClient]) and the trace context of r's context.
+// The caller must close the returned response body.
 func (c *HttpClient) Do(r *http.Request) (*http.Response, error) {
 	ctx, span := c.tracer.Start(r.Context(), "client Do", trace.WithAttributes(attribute.String("realm.client.path", r.URL.Path), attribute.String("realm.client.method", r.Method), attribute.String("realm.client.host", r.URL.Host)))
 	defer span.End()
@@ -258,6 +279,9 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// PerformRequest sends a request for the chamber at path: it is
+// [HttpClient.NewRequest], then [HttpClient.Do]. The caller must close the
+// returned response body.
 func (c *HttpClient) PerformRequest(ctx context.Context, method string, path string, body io.Reader) (*http.Response, error) {
 	logger := logging.Ctx(ctx)
 	logger.DebugCtx(ctx).Str("method", method).Str("path", path).Msg("performing a new request")

@@ -39,10 +39,14 @@ func (r Role) String() string {
 	return roleNames[r]
 }
 
+// MarshalText implements [encoding.TextMarshaler]: a role is written, in
+// JSON too, as its name ([Role.String]).
 func (r Role) MarshalText() ([]byte, error) {
 	return []byte(r.String()), nil
 }
 
+// UnmarshalText implements [encoding.TextUnmarshaler]. It refuses text that
+// is not exactly a role's name.
 func (r *Role) UnmarshalText(b []byte) error {
 	for i, name := range roleNames {
 		if string(b) == name {
@@ -95,8 +99,10 @@ func (a Access) delegates() bool {
 type Kind string
 
 const (
+	// KindUser is a user who signed in through a provider.
 	KindUser Kind = "user"
-	KindKey  Kind = "key"
+	// KindKey is an API key.
+	KindKey Kind = "key"
 	// KindAdminKey is an admin key whose hash the server config lists
 	// (Config.AdminKeyHashes). It acts with RoleAdmin.
 	KindAdminKey Kind = "adminKey"

@@ -27,6 +27,8 @@ const ConfigFileName = "realm.json"
 // systems; the container image mounts its config here. A variable for tests.
 var systemConfigDir = "/etc/realm"
 
+// RealmConfig is the contents of realm's config file. Reading one refuses a
+// field it does not name.
 type RealmConfig struct {
 	Client ClientConfig `json:"client,omitempty"`
 	Server ServerConfig `json:"server,omitempty"`
@@ -42,6 +44,8 @@ func NewDefaultServerConfig() RealmConfig {
 	}
 }
 
+// ServerConfig is the "server" section of the config file: what the server
+// command serves, and how.
 type ServerConfig struct {
 	StorageType    string            `json:"storage"`
 	StorageOptions map[string]string `json:"options"`
@@ -75,6 +79,9 @@ type ServerConfig struct {
 	DisableSubtreeCompression bool `json:"disableSubtreeCompression,omitempty"`
 }
 
+// ClientConfig is the "client" section of the config file: the server the
+// client commands call. The --address and --token flags, then [AddressEnv]
+// and [TokenEnv], take precedence over it.
 type ClientConfig struct {
 	Address string `json:"address"`
 	// Token is an API key; it may reference an environment variable as ${NAME}.

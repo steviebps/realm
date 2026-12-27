@@ -1,3 +1,9 @@
+// Package storage keeps what a realm server stores. [Storage] is the
+// key-value interface its backends implement, and [StorageOptions] names
+// them. [Update] is the read-modify-write of entries, atomic on a
+// [Transactional] backend. [Chambers], which [Open] returns for a server,
+// reads the chambers a backend holds, each as written or merged with those
+// it inherits from.
 package storage
 
 import (
@@ -8,6 +14,7 @@ import (
 	"unicode"
 )
 
+// StorageEntry is the value a [Storage] holds at a key.
 type StorageEntry struct {
 	Key   string
 	Value json.RawMessage
@@ -16,17 +23,21 @@ type StorageEntry struct {
 	Version uint64
 }
 
-// Storage is the interface for all storage backends
+// Storage is the interface every storage backend implements.
 type Storage interface {
-	// Get retrieves the entry by key from the underlying storage
+	// Get returns the entry at key, or a [*NotFoundError] when there is
+	// none.
 	Get(ctx context.Context, key string) (*StorageEntry, error)
-	// Put adds the entry to the underlying storage
+	// Put stores the entry at its key, replacing any entry there.
 	Put(ctx context.Context, e StorageEntry) error
-	// Delete removes the entry by key from the underlying storage
+	// Delete removes the entry at key, or returns a [*NotFoundError] when
+	// there is none.
 	Delete(ctx context.Context, key string) error
-	// List returns a slice of paths at the specified prefix
+	// List returns the names directly beneath prefix, sorted: "." when an
+	// entry exists at prefix itself, and "<child>/" for each child that has
+	// entries at or beneath it.
 	List(ctx context.Context, prefix string) ([]string, error)
-	// Close releases any resources held by the storage backend
+	// Close releases what the backend holds.
 	Close(ctx context.Context) error
 }
 

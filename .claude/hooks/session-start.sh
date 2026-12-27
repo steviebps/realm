@@ -18,19 +18,12 @@ go mod download || echo "[session-start] warning: 'go mod download' failed; cont
 echo "[session-start] warming build cache..."
 go build ./... >/dev/null 2>&1 || echo "[session-start] warning: 'go build ./...' failed; continuing"
 
-# Ensure golangci-lint is available for 'make lint'. Best-effort: a lint tool
-# is not required for the session to function.
-if ! command -v golangci-lint >/dev/null 2>&1; then
-  echo "[session-start] installing golangci-lint..."
-  go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.5.0 \
-    || echo "[session-start] warning: could not install golangci-lint; 'make lint' may be unavailable"
-  # go install drops binaries in GOBIN or GOPATH/bin; make sure it's on PATH.
-  GOBIN_DIR="$(go env GOBIN)"
-  [ -z "$GOBIN_DIR" ] && GOBIN_DIR="$(go env GOPATH)/bin"
-  if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -d "$GOBIN_DIR" ]; then
-    echo "export PATH=\"$GOBIN_DIR:\$PATH\"" >> "$CLAUDE_ENV_FILE"
-  fi
-fi
+# Build the golangci-lint that 'make lint' runs, so the first lint of a
+# session does not wait for it. Best-effort: 'make lint' builds it itself if
+# this fails.
+echo "[session-start] building golangci-lint..."
+make lint-tool >/dev/null 2>&1 \
+  || echo "[session-start] warning: could not build golangci-lint; 'make lint' will try again"
 
 # Best-effort UI build so binaries built with '-tags=ui' compile. The React
 # build is slow and network-dependent, so failures never fail the session.

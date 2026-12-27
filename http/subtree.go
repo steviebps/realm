@@ -107,7 +107,6 @@ func (s *subtrees) serve(w http.ResponseWriter, r *http.Request, root string) {
 	span.SetAttributes(attribute.String("realm.server.contentEncoding", contentEncoding(w)))
 	rc := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
 	if _, err := io.WriteString(w, `{"data":{"chambers":[`); err != nil {
 		return
 	}

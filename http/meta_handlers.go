@@ -158,7 +158,7 @@ func handleCatalog(meta *metaStore) http.Handler {
 				fail(err)
 				return
 			}
-			handleOk(w, nil)
+			handleNoContent(w)
 
 		case http.MethodPatch:
 			body, ok := readBody()
@@ -207,7 +207,7 @@ func handleCatalog(meta *metaStore) http.Handler {
 				fail(err)
 				return
 			}
-			handleOk(w, nil)
+			handleNoContent(w)
 
 		default:
 			fail(errMethodNotAllowed)

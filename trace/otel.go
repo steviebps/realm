@@ -1,3 +1,5 @@
+// Package trace sets up realm's OpenTelemetry: the global trace and metric
+// providers, and where they export to.
 package trace
 
 import (

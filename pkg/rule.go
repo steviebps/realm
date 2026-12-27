@@ -20,6 +20,9 @@ type Rule struct {
 
 type ruleAlias Rule
 
+// UnmarshalJSON implements [json.Unmarshaler]. It refuses a rule of a known
+// type whose value is missing, null, or not of that type; a rule of a type
+// this version of realm does not know decodes as [Rule] describes.
 func (t *Rule) UnmarshalJSON(b []byte) error {
 	var raw json.RawMessage
 	alias := ruleAlias{
@@ -93,6 +96,10 @@ func knownType(t string) bool {
 	return slices.Contains(flagTypes, t)
 }
 
+// UnsupportedTypeError reports a flag type this version of realm does not
+// know, where one cannot be accepted: [ParseChamber] returns one wrapped,
+// and [Flag.ParseConstraints] one as it is, both as a pointer. Reads keep
+// such a flag instead (see [Rule]).
 type UnsupportedTypeError struct {
 	RuleType string
 }

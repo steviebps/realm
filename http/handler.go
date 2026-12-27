@@ -1,9 +1,10 @@
+// Package http serves realm over HTTP: [NewHandler] returns the server's
+// handler, with the API below /v1/, the health probes, and the UI at /ui/.
 package http
 
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +23,6 @@ import (
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/sdk/schema"
-	"github.com/steviebps/realm/utils"
 	"github.com/steviebps/realm/webhooks"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
@@ -32,6 +32,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// DefaultHandlerTimeout is the request timeout of a handler whose config
+// sets none (see [HandlerConfig.RequestTimeout]).
 const DefaultHandlerTimeout = 10 * time.Second
 
 var uiExists = true
@@ -43,11 +45,15 @@ var errorCounter, _ = meter.Int64Counter(
 	metric.WithDescription("Number of Error Responses."),
 	metric.WithUnit("{call}"))
 
+// HandlerConfig is what [NewHandler] builds the server's handler from. Only
+// Chambers is required.
 type HandlerConfig struct {
 	// Chambers are the chambers the server serves (see storage.Open), and
 	// the storage that holds them, which also holds history, the catalog,
 	// and API keys.
-	Chambers       *storage.Chambers
+	Chambers *storage.Chambers
+	// RequestTimeout bounds each request that is not a watch stream. Zero
+	// or less means [DefaultHandlerTimeout].
 	RequestTimeout time.Duration
 	// Auth enables authentication. When nil every request is allowed.
 	Auth *auth.Config
@@ -84,6 +90,9 @@ const DefaultMaxStreams = 10000
 // maxRequestBody bounds every request body (evaluation has a smaller limit).
 const maxRequestBody = 4 << 20
 
+// RealmHandler returns a handler that pins rlm's current chamber snapshot to
+// each request's context (see [realm.Realm.NewContext]) before h serves it,
+// so that every flag read with that context sees the same chamber.
 func RealmHandler(rlm *realm.Realm, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		req := r.WithContext(rlm.NewContext(r.Context()))
@@ -91,6 +100,14 @@ func RealmHandler(rlm *realm.Realm, h http.Handler) http.Handler {
 	})
 }
 
+// NewHandler returns the handler of a realm server: its routes, behind the
+// request lifecycle, tracing, and, when config.Auth is set, authentication.
+// It returns an error when config.Chambers is nil or [auth.New] fails for
+// config.Auth.
+//
+// The handler logs to the logger ctx carries. On storage that reports every
+// change (see [storage.ChangeFeed]), it watches the changes until ctx is
+// done.
 func NewHandler(ctx context.Context, config HandlerConfig) (http.Handler, error) {
 	if config.Chambers == nil {
 		return nil, fmt.Errorf("chambers cannot be nil")
@@ -329,50 +346,6 @@ func wrapCommonHandler(next http.Handler) http.Handler {
 	})
 }
 
-func createResponseWithErrors(data json.RawMessage, errors []string) api.HTTPErrorAndDataResponse {
-	response := api.HTTPErrorAndDataResponse{}
-	if data != nil {
-		response.Data = data
-	}
-	if len(errors) > 0 {
-		response.Errors = errors
-	}
-
-	return response
-}
-
-func handleOk(w http.ResponseWriter, body interface{}) {
-	w.Header().Set("Content-Type", "application/json")
-	if body == nil {
-		w.WriteHeader(http.StatusNoContent)
-	} else {
-		w.WriteHeader(http.StatusOK)
-		_ = utils.WriteInterfaceWith(w, body, true)
-	}
-}
-
-// handleOkJSON marshals v as the response data, or responds 500 if it cannot.
-func handleOkJSON(ctx context.Context, w http.ResponseWriter, v any) {
-	handleJSON(ctx, w, http.StatusOK, v)
-}
-
-// handleJSON marshals v as the response data with status, or responds 500 if
-// it cannot.
-func handleJSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		respondErr(ctx, w, err)
-		return
-	}
-	handleWithStatus(w, status, createResponseWithErrors(raw, nil))
-}
-
-func handleWithStatus(w http.ResponseWriter, status int, body interface{}) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = utils.WriteInterfaceWith(w, body, true)
-}
-
 func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, trees *subtrees) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
@@ -460,9 +433,9 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 					w.Header().Set("ETag", res.ETag)
 				}
 				if status == http.StatusCreated {
-					handleWithStatus(w, status, nil)
+					handleCreated(w)
 				} else {
-					handleOk(w, nil)
+					handleNoContent(w)
 				}
 			}
 		}
@@ -488,7 +461,7 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 					w.Header().Set("ETag", res.ETag)
 				}
 				setRevision(w, res.Revision)
-				handleWithStatus(w, http.StatusOK, createResponseWithErrors(res.Data, nil))
+				handleOkRaw(w, res.Data)
 			}
 			return
 
@@ -569,8 +542,7 @@ func setRevision(w http.ResponseWriter, rev uint64) {
 
 // handleHealth reports that the server is up and serving requests.
 func handleHealth(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte("ok\n"))
+	respondProbe(w, true, "ok")
 }
 
 // readyTimeout bounds the storage check behind GET /readyz.
@@ -615,22 +587,19 @@ func handleReady(strg storage.Storage, draining <-chan struct{}) http.HandlerFun
 		return lastErr
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		select {
 		case <-draining:
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte("draining\n"))
+			respondProbe(w, false, "draining")
 			return
 		default:
 		}
 		if err := check(r.Context()); err != nil {
 			logging.Ctx(r.Context()).WarnCtx(r.Context()).Str("error", err.Error()).Msg("readiness check failed")
-			w.WriteHeader(http.StatusServiceUnavailable)
 			// the cause can name storage internals: it is logged, not sent
-			_, _ = w.Write([]byte("storage unavailable\n"))
+			respondProbe(w, false, "storage unavailable")
 			return
 		}
-		_, _ = w.Write([]byte("ok\n"))
+		respondProbe(w, true, "ok")
 	}
 }
 

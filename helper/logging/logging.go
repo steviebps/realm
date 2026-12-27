@@ -1,3 +1,6 @@
+// Package logging is realm's logger: a zerolog logger that travels in a
+// context ([TracedLogger.WithContext], [Ctx]) and adds a context's trace to
+// the lines logged with it ([TracedLogger.InfoCtx] and the like).
 package logging
 
 import (
@@ -96,16 +99,20 @@ func (l *TracedLogger) addTraceContext(ctx context.Context, event *zerolog.Event
 	return event
 }
 
-// With creates a child logger with additional fields
+// With starts a child logger: add its fields to the returned context, and
+// make the logger with its Logger method.
 func (l *TracedLogger) With() zerolog.Context {
 	return l.Logger.With()
 }
 
+// WithContext returns a copy of ctx that carries l, for [Ctx] to return.
 func (l TracedLogger) WithContext(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, loggerContextKey, &l)
 	return l.Logger.WithContext(ctx)
 }
 
+// Ctx returns the logger ctx carries (see [TracedLogger.WithContext]), or,
+// when it carries none, a logger that writes nothing. It never returns nil.
 func Ctx(ctx context.Context) *TracedLogger {
 	if l, ok := ctx.Value(loggerContextKey).(*TracedLogger); ok {
 		return l

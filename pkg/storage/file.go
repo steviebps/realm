@@ -58,6 +58,9 @@ const (
 // UTF-16 units, and a name of 255 bytes has no more than 255 of them).
 const maxNameBytes = 255
 
+// NewFileStorage creates storage that keeps its entries beneath the directory
+// conf["path"], which must be set. The directory need not exist: the first
+// write creates it.
 func NewFileStorage(conf map[string]string) (Storage, error) {
 	if conf["path"] == "" {
 		return nil, fmt.Errorf("'path' must be set")
@@ -151,6 +154,7 @@ func maxPathBytes() int {
 	}
 }
 
+// Get implements [Storage].
 func (f *FileStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry, error) {
 	ctx, span := f.tracer.Start(ctx, "FileStorage Get", trace.WithAttributes(attribute.String("realm.file.logicalPath", logicalPath)))
 	defer span.End()
@@ -186,6 +190,7 @@ func (f *FileStorage) Get(ctx context.Context, logicalPath string) (*StorageEntr
 	return &StorageEntry{Key: logicalPath, Value: value}, nil
 }
 
+// Put implements [Storage].
 func (f *FileStorage) Put(ctx context.Context, e StorageEntry) error {
 	ctx, span := f.tracer.Start(ctx, "FileStorage Put", trace.WithAttributes(attribute.String("realm.file.entry.key", e.Key)))
 	defer span.End()
@@ -286,6 +291,7 @@ func mkdirAllSync(dir string) error {
 	return nil
 }
 
+// Delete implements [Storage].
 func (f *FileStorage) Delete(ctx context.Context, logicalPath string) error {
 	ctx, span := f.tracer.Start(ctx, "FileStorage Delete", trace.WithAttributes(attribute.String("realm.file.logicalPath", logicalPath)))
 	defer span.End()
@@ -342,6 +348,9 @@ func (f *FileStorage) pruneEmptyDirs(dir string) string {
 	return dir
 }
 
+// List implements [Storage], except that a child is any directory directly
+// beneath prefix, with or without entries. It returns nil when prefix has no
+// directory.
 func (f *FileStorage) List(ctx context.Context, prefix string) ([]string, error) {
 	ctx, span := f.tracer.Start(ctx, "FileStorage List", trace.WithAttributes(attribute.String("realm.file.prefix", prefix)))
 	defer span.End()
@@ -412,6 +421,7 @@ func (f *FileStorage) List(ctx context.Context, prefix string) ([]string, error)
 	return slices.Compact(names), nil
 }
 
+// Close implements [Storage]. FileStorage has nothing to release.
 func (f *FileStorage) Close(ctx context.Context) error {
 	return nil
 }

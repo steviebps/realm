@@ -14,13 +14,16 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Chamber is a struct that holds metadata and rules
+// Chamber is a namespace of flags: Rules holds each [Flag] by its key.
 type Chamber struct {
 	Rules map[string]*Flag `json:"rules"`
 }
 
 type chamberAlias Chamber
 
+// UnmarshalJSON implements [json.Unmarshaler], leniently, as reads are
+// ([ParseChamber] is the strict form). It leaves Rules empty rather than nil
+// when the chamber holds no flags.
 func (c *Chamber) UnmarshalJSON(b []byte) error {
 	var alias chamberAlias
 	if err := json.Unmarshal(b, &alias); err != nil {

@@ -66,6 +66,7 @@ func NewGCSStorage(conf map[string]string) (Storage, error) {
 	}, nil
 }
 
+// Get implements [Storage].
 func (s *GCSStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry, error) {
 	ctx, span := s.tracer.Start(ctx, "GCSStorage Get", trace.WithAttributes(attribute.String("realm.gcs.logicalPath", logicalPath)))
 	defer span.End()
@@ -94,6 +95,7 @@ func (s *GCSStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry
 	return &StorageEntry{Key: logicalPath, Value: value}, nil
 }
 
+// Put implements [Storage].
 func (s *GCSStorage) Put(ctx context.Context, e StorageEntry) error {
 	ctx, span := s.tracer.Start(ctx, "GCSStorage Put", trace.WithAttributes(attribute.String("realm.gcs.entry.key", e.Key)))
 	defer span.End()
@@ -129,6 +131,7 @@ func (s *GCSStorage) Put(ctx context.Context, e StorageEntry) error {
 	return nil
 }
 
+// Delete implements [Storage].
 func (s *GCSStorage) Delete(ctx context.Context, logicalPath string) error {
 	ctx, span := s.tracer.Start(ctx, "GCSStorage Delete", trace.WithAttributes(attribute.String("realm.gcs.logicalPath", logicalPath)))
 	defer span.End()
@@ -163,6 +166,7 @@ func gcsError(logicalPath string, err error) error {
 	return err
 }
 
+// List implements [Storage].
 func (s *GCSStorage) List(ctx context.Context, prefix string) ([]string, error) {
 	ctx, span := s.tracer.Start(ctx, "GCSStorage List", trace.WithAttributes(attribute.String("realm.gcs.prefix", prefix)))
 	defer span.End()
@@ -238,6 +242,7 @@ func (s *GCSStorage) listRange(ctx context.Context, prefix, start string, add fu
 	}
 }
 
+// Close implements [Storage].
 func (s *GCSStorage) Close(ctx context.Context) error {
 	return s.client.Close()
 }

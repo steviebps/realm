@@ -99,6 +99,7 @@ export type Reply<T> = { data: T; etag: string | null; status: number };
  */
 export const request = async <T>(url: string, options: RequestOptions<T> = {}): Promise<Reply<T>> => {
   const { method = 'GET', body, headers, orElse } = options;
+  // eslint-disable-next-line no-restricted-globals -- the one place the UI calls the API
   const res = await fetch(url, {
     method,
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -256,6 +257,7 @@ export const signInURL = (provider: string) =>
 
 /** Ends the session. An error status is ignored: the caller reloads who is signed in either way. */
 export const signOut = async () => {
+  // eslint-disable-next-line no-restricted-globals -- request would throw for the error status this ignores
   await fetch('/v1/auth/logout', { method: 'POST' });
 };
 

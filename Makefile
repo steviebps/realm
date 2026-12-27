@@ -75,9 +75,22 @@ fmt: ## Format all Go code
 vet: ## Run go vet
 	go vet ./...
 
+# make lint runs the golangci-lint version that CI's lint job runs: both
+# read it from .golangci-lint-version. It is built once into .bin/, under a
+# name that holds its version, so a new version builds a new one.
+GOLANGCI_LINT = .bin/golangci-lint-$(shell cat .golangci-lint-version)
+
+.bin/golangci-lint-%:
+	GOBIN=$(CURDIR)/.bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$*
+	mv .bin/golangci-lint $@
+
+.PHONY: lint-tool
+lint-tool: ## Build the golangci-lint that make lint runs
+	@$(MAKE) --no-print-directory $(GOLANGCI_LINT)
+
 .PHONY: lint
-lint: ## Run golangci-lint (see .golangci.yml) and scripts/sleepcheck
-	golangci-lint run
+lint: lint-tool ## Run golangci-lint (see .golangci.yml) and scripts/sleepcheck
+	$(GOLANGCI_LINT) run
 	go run ./scripts/sleepcheck
 
 .PHONY: vuln

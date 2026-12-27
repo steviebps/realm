@@ -42,7 +42,9 @@ func Options(t testing.TB, name string) map[string]string {
 
 // Store is the part of a storage.Storage that Clear uses.
 type Store interface {
+	// List is storage.Storage's List.
 	List(ctx context.Context, prefix string) ([]string, error)
+	// Delete is storage.Storage's Delete.
 	Delete(ctx context.Context, key string) error
 }
 

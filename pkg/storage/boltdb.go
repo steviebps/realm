@@ -98,6 +98,7 @@ func NewBoltStorage(conf map[string]string) (Storage, error) {
 	}, nil
 }
 
+// Get implements [Storage].
 func (b *BoltStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry, error) {
 	ctx, span := b.tracer.Start(ctx, "BoltStorage Get", trace.WithAttributes(attribute.String("realm.bolt.logicalPath", logicalPath)))
 	defer span.End()
@@ -144,6 +145,7 @@ func (b *BoltStorage) Get(ctx context.Context, logicalPath string) (*StorageEntr
 	return &StorageEntry{Key: logicalPath, Value: file, Version: version}, nil
 }
 
+// Put implements [Storage].
 func (b *BoltStorage) Put(ctx context.Context, e StorageEntry) error {
 	ctx, span := b.tracer.Start(ctx, "BoltStorage Put", trace.WithAttributes(attribute.String("realm.bolt.entry.key", e.Key)))
 	defer span.End()
@@ -181,6 +183,7 @@ func (b *BoltStorage) Put(ctx context.Context, e StorageEntry) error {
 	return nil
 }
 
+// Delete implements [Storage].
 func (b *BoltStorage) Delete(ctx context.Context, logicalPath string) error {
 	ctx, span := b.tracer.Start(ctx, "BoltStorage Delete", trace.WithAttributes(attribute.String("realm.bolt.logicalPath", logicalPath)))
 	defer span.End()
@@ -218,6 +221,7 @@ func (b *BoltStorage) Delete(ctx context.Context, logicalPath string) error {
 	return nil
 }
 
+// List implements [Storage].
 func (b *BoltStorage) List(ctx context.Context, prefix string) ([]string, error) {
 	ctx, span := b.tracer.Start(ctx, "BoltStorage List", trace.WithAttributes(attribute.String("realm.bolt.prefix", prefix)))
 	defer span.End()
@@ -412,6 +416,7 @@ func (b *BoltStorage) Txn(ctx context.Context, checks []Check, ops []Op) error {
 	return err
 }
 
+// Close implements [Storage]. Closing again does nothing.
 func (b *BoltStorage) Close(ctx context.Context) error {
 	return b.db.Close()
 }

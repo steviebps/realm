@@ -214,6 +214,7 @@ func (s *EtcdStorage) key(k string) string {
 	return s.prefix + etcdPath(k)
 }
 
+// Get implements [Storage].
 func (s *EtcdStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry, error) {
 	ctx, span := s.tracer.Start(ctx, "EtcdStorage Get", trace.WithAttributes(attribute.String("realm.etcd.logicalPath", logicalPath)))
 	defer span.End()
@@ -236,6 +237,8 @@ func (s *EtcdStorage) Get(ctx context.Context, logicalPath string) (*StorageEntr
 	return &StorageEntry{Key: logicalPath, Value: kv.Value, Version: uint64(kv.ModRevision)}, nil
 }
 
+// Put implements [Storage]. Its error wraps [ErrTooLarge] when etcd refuses
+// the entry for its size.
 func (s *EtcdStorage) Put(ctx context.Context, e StorageEntry) error {
 	ctx, span := s.tracer.Start(ctx, "EtcdStorage Put", trace.WithAttributes(attribute.String("realm.etcd.entry.key", e.Key)))
 	defer span.End()
@@ -254,6 +257,7 @@ func (s *EtcdStorage) Put(ctx context.Context, e StorageEntry) error {
 	return nil
 }
 
+// Delete implements [Storage].
 func (s *EtcdStorage) Delete(ctx context.Context, logicalPath string) error {
 	ctx, span := s.tracer.Start(ctx, "EtcdStorage Delete", trace.WithAttributes(attribute.String("realm.etcd.logicalPath", logicalPath)))
 	defer span.End()

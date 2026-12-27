@@ -9,13 +9,119 @@ linters:
     - unused
     - misspell
     - unconvert
+    - depguard
+    - forbidigo
+    - nolintlint
+    - revive
+  settings:
+    # Only revive's rules on doc comments (CLAUDE.md, "Comment only what the
+    # code cannot say").
+    revive:
+      rules:
+        - name: exported
+          arguments:
+            - disableStutteringCheck
+            - checkPublicInterface
+        - name: package-comments
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    depguard:
+      rules:
+        logging:
+          files:
+            - $all
+            # an application of its own: it shows the SDK, not realm's logging
+            - "!${base-path}/examples/**"
+          deny:
+            - pkg: log$
+              desc: &use-logging 'log through the context instead: logging.Ctx(ctx), then logger.InfoCtx(ctx) or ErrorCtx(ctx) (helper/logging), so that the line carries its trace and request ID'
+            - pkg: log/slog
+              desc: *use-logging
+            - pkg: github.com/rs/zerolog/log
+              desc: *use-logging
+        test-libraries:
+          deny:
+            - pkg: github.com/stretchr/testify
+              desc: &stdlib-tests "tests use the standard library's testing package only: compare with ==, reflect.DeepEqual, or slices.Equal, and write a fake by hand (CLAUDE.md, Testing norms)"
+            - pkg: github.com/onsi
+              desc: *stdlib-tests
+            - pkg: github.com/google/go-cmp
+              desc: *stdlib-tests
+            - pkg: github.com/golang/mock
+              desc: *stdlib-tests
+            - pkg: go.uber.org/mock
+              desc: *stdlib-tests
+            - pkg: github.com/frankban/quicktest
+              desc: *stdlib-tests
+            - pkg: gotest.tools
+              desc: *stdlib-tests
+    forbidigo:
+      # with types: for each pkg below, and so that a field named print is
+      # not the builtin
+      analyze-types: true
+      forbid:
+        - pattern: ^fmt\.Print(|f|ln)$
+          msg: &no-print 'log through the context instead (logging.Ctx(ctx), helper/logging); a command writes its output to cmd.OutOrStdout() with fmt.Fprint, so that tests can read it'
+        - pattern: ^(print|println)$
+          pkg: ^$
+          msg: *no-print
+        # even where a //nolint lets the package be imported
+        - pattern: ^log\.(Print|Fatal|Panic)(|f|ln)$
+          pkg: ^log$
+          msg: *no-print
+        - pattern: ^os\.Std(out|err)$
+          pkg: ^os$
+          msg: *no-print
+        # The rest hold in http/ only (see exclusions).
+        - pattern: \.WriteHeader$
+          msg: &status 'answer a failed request with respondErr(ctx, w, err), and add its status to errorStatus (http/errors.go); answer any other with a handle function of http/respond.go'
+        - pattern: ^http\.(Error|NotFound|Redirect|ServeFile|ServeFileFS|NotFoundHandler|RedirectHandler|TimeoutHandler)$
+          pkg: ^net/http$
+          msg: *status
+        - pattern: ^http\.(writeError|respondJSON|respondData)$
+          pkg: ^github\.com/steviebps/realm/http$
+          msg: *status
+        - pattern: ^storage\.(Update(JSON)?|\w+\.(Put|Delete|Txn))$
+          pkg: ^github\.com/steviebps/realm/pkg/storage$
+          msg: 'change a chamber through chamberWriter.Write (http/write.go), which also records history and leaves the webhooks'' notes; metadata changes belong in http/meta.go'
   exclusions:
     generated: lax
     presets:
-      - comments
       - std-error-handling
     paths:
       - http/realm-ui
+      # an npm package that ships Go files
+      - node_modules
+    rules:
+      # where a process's output and the loggers' default writers are set up
+      - path: ^(helper/logging/|pkg/realm\.go$|scripts/|examples/)|_test\.go$
+        linters:
+          - forbidigo
+        text: use of `(os\.Std|log\.)
+      # Who may write a response's status, and who may change storage, are
+      # rules of the server's handlers, which tests are free of. Each text
+      # is a part of the rule's message above.
+      - path-except: ^http/
+        linters:
+          - forbidigo
+        text: respondErr|chamberWriter\.Write
+      - path: ^http/.*_test\.go$
+        linters:
+          - forbidigo
+        text: respondErr|chamberWriter\.Write
+      - path: ^http/(errors|respond|lifecycle)\.go$
+        linters:
+          - forbidigo
+        text: respondErr
+      - path: ^http/write\.go$
+        linters:
+          - forbidigo
+        text: chamberWriter\.Write
+      - path: ^http/meta\.go$
+        linters:
+          - forbidigo
+        text: storage\.UpdateJSON.*chamberWriter\.Write
 
 formatters:
   enable:

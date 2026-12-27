@@ -165,14 +165,14 @@ func handleKeys(keys *auth.KeyStore) http.Handler {
 				fail(err)
 				return
 			}
-			handleJSON(ctx, w, http.StatusCreated, createdKey{Key: key, Token: token})
+			handleCreatedJSON(ctx, w, createdKey{Key: key, Token: token})
 
 		case r.Method == http.MethodDelete && id != "":
 			if err := keys.Revoke(ctx, id, auth.FromContext(ctx).Actor()); err != nil {
 				fail(err)
 				return
 			}
-			handleOk(w, nil)
+			handleNoContent(w)
 
 		default:
 			fail(errMethodNotAllowed)
@@ -212,14 +212,14 @@ func handleGrants(grants *auth.GrantStore) http.Handler {
 				fail(err)
 				return
 			}
-			handleJSON(ctx, w, http.StatusCreated, g)
+			handleCreatedJSON(ctx, w, g)
 
 		case r.Method == http.MethodDelete && id != "":
 			if err := grants.Remove(ctx, id, auth.FromContext(ctx).Actor()); err != nil {
 				fail(err)
 				return
 			}
-			handleOk(w, nil)
+			handleNoContent(w)
 
 		default:
 			fail(errMethodNotAllowed)
