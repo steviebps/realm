@@ -298,6 +298,9 @@ and be told that nothing else is scheduled, so it would keep them.
 If the time passes while the page is being built, the page expires at once,
 which is a needless rebuild and not a stale page.
 
+Before the SDK's first load there is no chamber and so no time to give, as
+when nothing is scheduled. The page's maximum age covers that case.
+
 **Values can change sooner.** Someone may edit a flag, or the schedule itself.
 That is a write, so the webhook calls, and the rebuilt page gets the new time.
 `validUntil` does not replace the webhook.
