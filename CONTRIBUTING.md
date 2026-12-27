@@ -106,8 +106,7 @@ These mirror `CLAUDE.md`, which has more detail and recipes:
 - Keep PRs focused; describe the change and how you verified it.
 - Ensure `make test-race` and `make lint` are green.
 - CI (`.github/workflows/ci.yml`) runs the Go tests with `-race` on Linux,
-  macOS, and Windows, and each Go test a pull request adds or edits 20
-  times on all three; the Postgres tests; lint and a `go mod tidy` check; the
+  macOS, and Windows; the Postgres tests; lint and a `go mod tidy` check; the
   TypeScript SDK on Node 22 and 24, plus a smoke test of its build on Node 18
   (the oldest it supports); the UI build with the embedded-UI Go
   build; and `scripts/e2e.sh` against a real server. `ci-ok` sums them up.
