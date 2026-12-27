@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestValidateFileKey checks which keys the file backend refuses before it
@@ -324,10 +325,12 @@ func TestFileLockUpdateHonorsContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := b.(Locker).LockUpdate(ctx, nil); err == nil {
-		t.Fatal("expected LockUpdate to give up when its context is done while the store is locked")
+	for name, s := range map[string]Storage{"another process": b, "the same process": a} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		if _, err := s.(Locker).LockUpdate(ctx, nil); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("LockUpdate from %s while the store is locked = %v, want context.DeadlineExceeded", name, err)
+		}
+		cancel()
 	}
 	unlock()
 

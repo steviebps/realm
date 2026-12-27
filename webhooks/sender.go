@@ -185,9 +185,9 @@ func (s *sender) read(ctx context.Context, path string) (entry *storage.StorageE
 		return storage.GetOptional(ctx, s.store, key)
 	}
 	// An Update of this storage saves the note, then the chamber, and holds
-	// the note's lock until both are: wait for it by taking the lock. ctx does
-	// not end that wait; the write's own deadline does, storage.UpdateGrace
-	// later at most.
+	// the note's lock until both are: wait for it by taking the lock. A write
+	// normally ends well within storageTimeout; if one does not, this read
+	// fails, and run reads every note again.
 	err = storage.Update(ctx, s.store, []string{key}, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
 		entry = cur[key]
 		return nil, nil

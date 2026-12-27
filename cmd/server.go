@@ -145,6 +145,10 @@ func runServer(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	// before the webhooks take their lease: a signal nobody waits for ends the
+	// process without releasing it
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	// stopped once the server has shut down, and before the storage closes
 	defer runInBackground(ctx, hooks.Run)()
 
@@ -179,8 +183,6 @@ func runServer(cmd *cobra.Command) error {
 		}
 	}()
 
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	select {
 	case err := <-served:
 		return err
