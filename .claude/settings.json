@@ -3,7 +3,6 @@
     "allow": [
       "Bash(make build)",
       "Bash(make build-ui)",
-      "Bash(make ui)",
       "Bash(make test)",
       "Bash(make test-race)",
       "Bash(make test-backends)",

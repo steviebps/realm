@@ -31,11 +31,10 @@ that fits:
    and no rule says it yet. Name the file it belongs in and write the
    sentence.
 3. **Nothing.** It was about this task alone, or a rule already says it and
-   no tool could hold it. Name that rule: a second sentence would not have
-   stopped the mistake either.
+   no tool could hold it. Name that rule.
 
 ## 3. Propose, then stop
 
 Show a table: the correction, its sort, and the change. The user picks.
 Make only what they pick, as its own change under "How a change is made",
-and show each new check fail on the mistake it is for.
+and add a check the way "What holds each rule" says.
