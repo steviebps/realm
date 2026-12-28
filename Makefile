@@ -49,6 +49,10 @@ stress: ## Repeat tests to find flakes: make stress PKG=./http RUN=TestName
 	@test -n "$(PKG)" && test -n "$(RUN)" || { echo "usage: make stress PKG=<one package> RUN=<test pattern>"; exit 2; }
 	go test -race -count=50 -cpu=1,4 -p 1 -shuffle=on -timeout=30m -run '$(value RUN)' $(PKG)
 
+.PHONY: test-backends
+test-backends: ## Run what CI's postgres and etcd jobs run, against servers scripts/backends.sh starts
+	./scripts/backends.sh go test -race -count=1 ./pkg/storage/... ./http/... ./webhooks/...
+
 .PHONY: sdk-test
 sdk-test: ## Lint, typecheck, and test the TypeScript SDK
 	cd sdk/typescript && npm ci && npm run lint && npm run typecheck && npm test && npm run build

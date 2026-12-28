@@ -25,6 +25,15 @@ echo "[session-start] building golangci-lint..."
 make lint-tool >/dev/null 2>&1 \
   || echo "[session-start] warning: could not build golangci-lint; 'make lint' will try again"
 
+# Install the benchstat the alloc-guard agent compares benchmark runs with:
+# it may not download one. Its version is pinned so two sessions agree; bump
+# it by hand. Best-effort: without it the agent compares medians by hand.
+if ! command -v benchstat >/dev/null; then
+  echo "[session-start] installing benchstat..."
+  GOBIN="$HOME/.local/bin" go install golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce >/dev/null 2>&1 \
+    || echo "[session-start] warning: could not install benchstat"
+fi
+
 # Best-effort UI build so binaries built with '-tags=ui' compile. The React
 # build is slow and network-dependent, so failures never fail the session.
 # 'npm ci' installs exactly what package-lock.json lists and never rewrites

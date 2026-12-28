@@ -61,3 +61,6 @@ skill.
   (`http/replicas_test.go`) run against whichever of the two is set. The
   webhooks' tests (`webhooks/backends_test.go`) run on every backend the
   variables above name.
+- `make test-backends` runs the Postgres and etcd tests against servers
+  `scripts/backends.sh` starts. Nothing here starts an S3 or a GCS: their
+  tests run only in CI.

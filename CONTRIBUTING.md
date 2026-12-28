@@ -61,6 +61,7 @@ Common tasks are in the `Makefile` (`make help` lists them):
 | `make test` | `go test ./...` |
 | `make test-race` | `go test -race -count=1 ./...` — **the CI gate** |
 | `make stress PKG=./http RUN=TestName` | repeat one package's tests to find flakes |
+| `make test-backends` | what CI's `postgres` and `etcd` jobs run, against a PostgreSQL and an etcd it starts (`scripts/backends.sh`) |
 | `make lint` | `golangci-lint run` (config in `.golangci.yml`), then `scripts/sleepcheck` (no test sleeps on the real clock) |
 | `make fmt` | `gofmt -w -s .` |
 | `make vet` | `go vet ./...` |
