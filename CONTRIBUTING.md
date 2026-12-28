@@ -6,8 +6,9 @@ day-to-day workflow, and the conventions the codebase follows.
 ## Prerequisites
 
 - **Go** 1.27.3+, the version `go.mod` requires (CI uses the same).
-- **Node** 22.18+ and npm — only needed to build the embedded web UI
-  (`http/realm-ui`). Not required for backend-only work.
+- **Node** and npm, for the web UI (`http/realm-ui`), the TypeScript SDK
+  (`sdk/typescript`), and `make e2e`: a current release of a line CI runs
+  (each job's `node-version` in `.github/workflows/ci.yml`).
 - Nothing to install for `make lint`: the first time, it builds the
   golangci-lint version in `.golangci-lint-version`, the one CI runs, into
   `.bin/` (about a minute).
@@ -63,6 +64,10 @@ Common tasks are in the `Makefile` (`make help` lists them):
 | `make stress PKG=./http RUN=TestName` | repeat one package's tests to find flakes |
 | `make test-backends` | what CI's `postgres` and `etcd` jobs run, against a PostgreSQL and an etcd it starts (`scripts/backends.sh`) |
 | `make lint` | `golangci-lint run` (config in `.golangci.yml`), then `scripts/sleepcheck` (no test sleeps on the real clock) |
+| `make sdk-test` | lint, typecheck, test, and build the TypeScript SDK |
+| `make ui-test` | lint and test the web UI |
+| `make e2e` | build realm, then run `scripts/e2e.sh` against a real server |
+| `make vuln` | `govulncheck ./...` |
 | `make fmt` | `gofmt -w -s .` |
 | `make vet` | `go vet ./...` |
 | `make bench` | run benchmarks |
@@ -75,6 +80,10 @@ make fmt
 make test-race
 make lint
 ```
+
+and whichever of `make sdk-test`, `make ui-test`, `make test-backends`, and
+`make e2e` the Verify step of "How a change is made" in `CLAUDE.md` names
+for what the change touches.
 
 ## Code conventions
 
@@ -100,21 +109,19 @@ backend, a route) are in `.claude/skills/`:
 - Run `-race` locally; it is what CI enforces.
 - Add `RunParallel` benchmarks for hot evaluation paths (see
   `pkg/rule_test.go`, `pkg/targeting_test.go`).
-- For changes to evaluation or the server, verify end to end (run the server,
-  `PUT`/`GET` a chamber, exercise the SDK), not just unit tests.
-  "How a change is made" in `CLAUDE.md` lists the checks for each kind of
-  change.
+- For changes to evaluation or the server, run `make e2e`, and try by hand
+  what it does not cover (run the server, `POST` and `GET` a chamber,
+  exercise the SDK).
 
 ## Pull requests
 
-- Keep PRs focused; describe the change and how you verified it.
+- Keep PRs focused, and fill in the PR template
+  (`.github/pull_request_template.md`).
 - Ensure `make test-race` and `make lint` are green.
-- CI (`.github/workflows/ci.yml`) runs the Go tests with `-race` on Linux,
-  macOS, and Windows; the Postgres tests; lint and a `go mod tidy` check; the
-  TypeScript SDK on Node 22 and 24, plus a smoke test of its build on Node 18
-  (the oldest it supports); the UI build with the embedded-UI Go
-  build; and `scripts/e2e.sh` against a real server. `ci-ok` sums them up.
-  CodeQL scans the Go and TypeScript code.
+- CI (`.github/workflows/ci.yml`) must be green: the Go tests on three
+  operating systems, the storage backends, lint, the TypeScript SDK, the UI,
+  and an end-to-end run. Its `ci-ok` job passes only when every job in its
+  `needs` list has. `codeql-analysis.yml` and `docker.yml` run beside it.
 - Releases: see [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Where to start
