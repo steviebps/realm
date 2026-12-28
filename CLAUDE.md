@@ -237,8 +237,8 @@ the places the change must reach.
 A rule in this file, or in a directory's `CLAUDE.md`, with a row here fails a
 check when a change breaks it. A rule without a row is held by review alone.
 When the same correction is made twice, give the rule a check and a row, and
-show the check fail on the mistake it is for. The `corrections` skill, run
-at a session's end, proposes them.
+show the check fail on the mistake it is for. The `corrections` skill, which
+the user runs at a session's end, proposes them.
 
 | Rule | Check | Runs in |
 |---|---|---|
@@ -320,13 +320,15 @@ When nobody is there to answer (a scheduled run, a PR you are watching),
 finish what these rules let you start, and stop at what they leave to the
 user.
 
-- **Yours:** a small change, from its red test to its open PR; and the CI
-  and conflicts of a PR you opened (the `steward` skill).
+- **Yours:** a small change, through to its open PR; and the CI and
+  conflicts of a PR you opened (the `steward` skill).
 - **The user's:** the plan of a medium or large change; anything the
   contract already says; making a check weaker (a skipped test, a lint
   exception, a workflow's job); merging, approving, or closing a PR; a
   release or a tag; deleting a branch, or data you did not create;
-  `.claude/settings.json`; and these rules.
-- **When you stop:** do everything that does not depend on the answer, then
-  ask once, with what you found and what you recommend. Never guess the
-  answer, and never reach the same end another way.
+  `.claude/settings.json`; and what a `CLAUDE.md` or a skill asks of you.
+- **When you stop:** do everything that does not depend on the answer, and
+  push nothing that does. Then ask once, in your last message and in the
+  PR's description when there is one, with what you found and what you
+  recommend. Never guess the answer, take a comment on GitHub for it, or
+  reach the same end another way.
