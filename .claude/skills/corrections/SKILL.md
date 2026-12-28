@@ -19,20 +19,20 @@ out none because it is small or unflattering.
 
 ## 2. Sort each one
 
-Take the first that fits:
+First find whether a rule already says it: in the root `CLAUDE.md`, the
+`CLAUDE.md` of the directory it is about, or a skill. Then take the first
+that fits:
 
 1. **A check.** A tool could have refused the mistake: a linter rule, a
    test, a script that `make lint` or CI runs. Name the check, and the
-   mistake it would fail on.
-2. **A rule.** Only a reader could have caught it, and it will come up
-   again. Name the file it belongs in (the `CLAUDE.md` of the directory it
-   is about, a skill, or the PR template) and write the sentence.
-3. **Nothing.** It was about this task alone, or an existing rule already
-   says it. Name that rule: breaking a rule that exists calls for a check,
-   not for a second sentence.
-
-"What holds each rule" in the root `CLAUDE.md` lists the checks there are,
-and says a correction made twice gets one.
+   mistake it would fail on. "What holds each rule" in the root `CLAUDE.md`
+   lists the checks there are.
+2. **A rule.** Only a reader could have caught it, it will come up again,
+   and no rule says it yet. Name the file it belongs in and write the
+   sentence.
+3. **Nothing.** It was about this task alone, or a rule already says it and
+   no tool could hold it. Name that rule: a second sentence would not have
+   stopped the mistake either.
 
 ## 3. Propose, then stop
 

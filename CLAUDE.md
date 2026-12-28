@@ -326,7 +326,8 @@ user.
   contract already says; making a check weaker (a skipped test, a lint
   exception, a workflow's job); merging, approving, or closing a PR; a
   release or a tag; deleting a branch, or data you did not create;
-  `.claude/settings.json`; and what a `CLAUDE.md` or a skill asks of you.
+  `.claude/settings.json`; and changing what a `CLAUDE.md` or a skill asks
+  (a fact in one that your change makes wrong is yours to fix).
 - **When you stop:** do everything that does not depend on the answer, and
   push nothing that does. Then ask once, in your last message and in the
   PR's description when there is one, with what you found and what you
