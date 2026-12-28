@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -37,7 +39,16 @@ var clientKeysCreate = &cobra.Command{
 		path, _ := flags.GetString("path")
 		catalog, _ := flags.GetBool("catalog")
 		delegate, _ := flags.GetBool("delegate")
-		body, err := json.Marshal(auth.NewKeyRequest{Name: name, Access: auth.Access(access), Path: path, Catalog: catalog, Delegate: delegate})
+		var attrs map[string]string
+		if flags.Changed("attr") {
+			rawAttrs, _ := flags.GetStringArray("attr")
+			var err error
+			attrs, err = parseKeyAttributes(rawAttrs)
+			if err != nil {
+				return err
+			}
+		}
+		body, err := json.Marshal(auth.NewKeyRequest{Name: name, Access: auth.Access(access), Path: path, Catalog: catalog, Delegate: delegate, Attributes: attrs})
 		if err != nil {
 			return err
 		}
@@ -59,6 +70,9 @@ var clientKeysCreate = &cobra.Command{
 				capability := ""
 				if k.Catalog {
 					capability = ", which may label catalog values"
+				}
+				if len(k.Attributes) > 0 {
+					capability += ", fixing " + formatKeyAttributes(k.Attributes)
 				}
 				cmd.PrintErrf("created %s key %q (%s) for %s%s — the token is shown only once:\n", kind, k.Name, k.ID, k.Path, capability)
 				_, err := fmt.Fprintln(cmd.OutOrStdout(), created.Token)
@@ -83,9 +97,9 @@ var clientKeysList = &cobra.Command{
 				}
 				w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 				// the capabilities come last, so the columns before them stay where they were
-				_, _ = fmt.Fprintln(w, "ID\tNAME\tACCESS\tPATH\tCREATED\tBY\tCATALOG\tDELEGATE")
+				_, _ = fmt.Fprintln(w, "ID\tNAME\tACCESS\tPATH\tCREATED\tBY\tCATALOG\tDELEGATE\tATTRIBUTES")
 				for _, k := range list {
-					_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.Name, k.Access, k.Path, k.CreatedAt.Format("2006-01-02 15:04"), k.CreatedBy, yesNo(k.Catalog), yesNo(k.Delegate))
+					_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.Name, k.Access, k.Path, k.CreatedAt.Format("2006-01-02 15:04"), k.CreatedBy, yesNo(k.Catalog), yesNo(k.Delegate), formatKeyAttributes(k.Attributes))
 				}
 				return w.Flush()
 			},
@@ -99,6 +113,37 @@ func yesNo(has bool) string {
 		return "yes"
 	}
 	return "no"
+}
+
+func parseKeyAttributes(raw []string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	attrs := make(map[string]string, len(raw))
+	for _, entry := range raw {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			return nil, fmt.Errorf("invalid --attr %q: want name=value", entry)
+		}
+		attrs[name] = value
+	}
+	return attrs, nil
+}
+
+func formatKeyAttributes(attrs map[string]string) string {
+	if len(attrs) == 0 {
+		return "-"
+	}
+	names := make([]string, 0, len(attrs))
+	for name := range attrs {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	parts := make([]string, len(names))
+	for i, name := range names {
+		parts[i] = name + "=" + attrs[name]
+	}
+	return strings.Join(parts, ", ")
 }
 
 var clientKeysRevoke = &cobra.Command{
@@ -122,6 +167,7 @@ func init() {
 	clientKeysCreate.Flags().String("path", "/", "chamber path the key is limited to, including its children")
 	clientKeysCreate.Flags().Bool("catalog", false, `let a "read" or "write" key label values in the attribute catalog, whatever its path`)
 	clientKeysCreate.Flags().Bool("delegate", false, "let a write key name the user it acts for (X-Realm-On-Behalf-Of), which history records as the key's claim")
+	clientKeysCreate.Flags().StringArray("attr", nil, "fix an evaluation context attribute as name=value (evaluate keys only; repeatable)")
 	_ = clientKeysCreate.MarkFlagRequired("name")
 
 	clientKeys.AddCommand(clientKeysCreate, clientKeysList, clientKeysRevoke)

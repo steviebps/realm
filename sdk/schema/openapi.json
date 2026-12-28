@@ -2205,6 +2205,13 @@
           "delegate": {
             "description": "Whether a key may name the user it acts for (a delegate key). Present, and true, only when it may.",
             "type": "boolean"
+          },
+          "attributes": {
+            "description": "Fixed evaluation context attributes on an evaluate key, merged over any attribute of the same name in an evaluation request.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -2305,6 +2312,13 @@
             "description": "Whether the key may name the user it acts for in the chamber writes it makes (`X-Realm-On-Behalf-Of`): a delegate key. Present, and true, only on delegate keys.",
             "type": "boolean"
           },
+          "attributes": {
+            "description": "Fixed evaluation context attributes on an evaluate key, merged over any attribute of the same name in an evaluation request. Omitted when none are set.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -2349,6 +2363,13 @@
           "delegate": {
             "description": "Creates a delegate key, which may name the user it acts for in the chamber writes it makes (`X-Realm-On-Behalf-Of`). Only `write` keys may be delegate keys (otherwise 400). Fixed for the key's life: to change it, create a key and revoke the old one.",
             "type": "boolean"
+          },
+          "attributes": {
+            "description": "Fixed evaluation context attributes merged over any attribute of the same name in an evaluation request. Only `evaluate` keys may have them (otherwise 400). Fixed for the key's life: to change them, create a key and revoke the old one.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         },
         "required": [

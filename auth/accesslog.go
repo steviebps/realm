@@ -272,7 +272,9 @@ func (v *accessView) apply(e *Entry, hash, current string) {
 	switch e.Kind {
 	case EntryKeyCreated:
 		if e.Key != nil {
-			v.state.Keys[e.Key.ID] = *e.Key
+			k := *e.Key
+			k.Attributes = maps.Clone(k.Attributes)
+			v.state.Keys[k.ID] = k
 		}
 	case EntryKeyRevoked:
 		if e.Key != nil {
@@ -300,9 +302,10 @@ func (v *accessView) apply(e *Entry, hash, current string) {
 }
 
 func (st *AccessState) clone() AccessState {
-	keys := maps.Clone(st.Keys)
-	if keys == nil {
-		keys = map[string]Key{}
+	keys := make(map[string]Key, len(st.Keys))
+	for id, k := range st.Keys {
+		k.Attributes = maps.Clone(k.Attributes)
+		keys[id] = k
 	}
 	grants := maps.Clone(st.Grants)
 	if grants == nil {

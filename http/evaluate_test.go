@@ -435,3 +435,161 @@ func TestEvaluateStreamSendsAtScheduleBounds(t *testing.T) {
 		t.Errorf("window closed early, %s before its end", end.Sub(now))
 	}
 }
+
+func TestEvaluateKeyFixedAttributes(t *testing.T) {
+	srv := newAuthTestServer(t)
+	admin := srv.signIn(t, "admin@example.com")
+
+	// Seed a parent chamber with rules on tenantId, locationId, plan, and key.
+	const chamber = `{"rules":{
+		"entitlement":{"type":"string","value":"none","targeting":[
+			{"clauses":[{"attribute":"tenantId","op":"in","values":["t-42"]}],"value":"tenant-42"},
+			{"clauses":[{"attribute":"tenantId","op":"in","values":["t-99"]}],"value":"tenant-99"}
+		]},
+		"kiosk":{"type":"boolean","value":false,"targeting":[
+			{"clauses":[
+				{"attribute":"tenantId","op":"in","values":["t-42"]},
+				{"attribute":"locationId","op":"in","values":["loc-7"]}
+			],"value":true}
+		]},
+		"tier":{"type":"string","value":"free","targeting":[
+			{"clauses":[{"attribute":"plan","op":"in","values":["pro"]}],"value":"pro"}
+		]},
+		"device":{"type":"string","value":"unknown","targeting":[
+			{"clauses":[{"attribute":"key","op":"in","values":["device-7"]}],"value":"pinned-device"},
+			{"clauses":[{"attribute":"key","op":"in","values":["other-user"]}],"value":"spoofed-user"}
+		]}
+	}}`
+	if status, out := call(t, admin, http.MethodPost, srv.URL+"/v1/chambers/prod/", chamber, ""); status != http.StatusCreated {
+		t.Fatalf("seed chamber = %d %v", status, out.Errors)
+	}
+
+	// Non-evaluate keys cannot fix attributes.
+	if status, _ := call(t, admin, http.MethodPost, srv.URL+"/v1/keys",
+		`{"name":"bad-read","access":"read","path":"/prod/","attributes":{"tenantId":"t-42"}}`, ""); status != http.StatusBadRequest {
+		t.Fatalf("read key with attributes = %d, want 400", status)
+	}
+
+	pinned := srv.mintKey(t, admin, `{"name":"tablet-loc-7","access":"evaluate","path":"/prod/","attributes":{"tenantId":"t-42","locationId":"loc-7"}}`)
+	pinnedKeyAttr := srv.mintKey(t, admin, `{"name":"kiosk-key","access":"evaluate","path":"/prod/","attributes":{"key":"device-7","tenantId":"t-42"}}`)
+	plain := srv.mintKey(t, admin, `{"name":"open-eval","access":"evaluate","path":"/prod/"}`)
+
+	if pinned.Key.Attributes["tenantId"] != "t-42" || pinned.Key.Attributes["locationId"] != "loc-7" {
+		t.Fatalf("created key attributes = %v", pinned.Key.Attributes)
+	}
+	if len(plain.Key.Attributes) != 0 {
+		t.Fatalf("plain key attributes = %v, want empty", plain.Key.Attributes)
+	}
+
+	// Key listing and /v1/auth/me expose fixed attributes.
+	if status, out := call(t, admin, http.MethodGet, srv.URL+"/v1/keys", "", ""); status != http.StatusOK ||
+		!strings.Contains(string(out.Data), `"tenantId":"t-42"`) ||
+		strings.Count(string(out.Data), `"attributes":`) != 2 {
+		t.Errorf("GET /v1/keys = %d %s", status, out.Data)
+	}
+	if status, out := call(t, nil, http.MethodGet, srv.URL+"/v1/auth/me", "", pinned.Token); status != http.StatusOK ||
+		!strings.Contains(string(out.Data), `"tenantId":"t-42"`) {
+		t.Errorf("GET /v1/auth/me = %d %s", status, out.Data)
+	}
+
+	evalURL := srv.URL + "/v1/evaluate/prod/"
+	tests := []struct {
+		name  string
+		token string
+		body  string
+		want  map[string]any
+	}{
+		{
+			name:  "browser cannot override fixed tenantId, non-fixed plan is kept",
+			token: pinned.Token,
+			body:  `{"key":"other-user","attributes":{"tenantId":"t-99","locationId":"loc-9","plan":"pro"}}`,
+			want:  map[string]any{"entitlement": "tenant-42", "kiosk": true, "tier": "pro", "device": "spoofed-user"},
+		},
+		{
+			name:  "empty body still evaluates with fixed attributes",
+			token: pinned.Token,
+			body:  "",
+			want:  map[string]any{"entitlement": "tenant-42", "kiosk": true, "tier": "free", "device": "unknown"},
+		},
+		{
+			name:  "fixed key attribute overrides request key",
+			token: pinnedKeyAttr.Token,
+			body:  `{"key":"other-user","attributes":{"tenantId":"t-99"}}`,
+			want:  map[string]any{"entitlement": "tenant-42", "kiosk": false, "tier": "free", "device": "pinned-device"},
+		},
+		{
+			name:  "evaluate key without fixed attributes honors request body",
+			token: plain.Token,
+			body:  `{"key":"other-user","attributes":{"tenantId":"t-99","plan":"pro"}}`,
+			want:  map[string]any{"entitlement": "tenant-99", "kiosk": false, "tier": "pro", "device": "spoofed-user"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, out := call(t, nil, http.MethodPost, evalURL, tt.body, tt.token)
+			if status != http.StatusOK {
+				t.Fatalf("status = %d (%v)", status, out.Errors)
+			}
+			var got struct {
+				Flags map[string]struct {
+					Value any `json:"value"`
+				} `json:"flags"`
+			}
+			if err := json.Unmarshal(out.Data, &got); err != nil {
+				t.Fatalf("unmarshal %s: %v", out.Data, err)
+			}
+			for flag, wantVal := range tt.want {
+				if got.Flags[flag].Value != wantVal {
+					t.Errorf("flag %q = %v, want %v (full: %s)", flag, got.Flags[flag].Value, wantVal, out.Data)
+				}
+			}
+		})
+	}
+
+	// Evaluation streams re-evaluate with the same merged context.
+	streamChamber := srv.URL + "/v1/chambers/prod/stream/"
+	if status, out := call(t, admin, http.MethodPost, streamChamber,
+		`{"rules":{"entitlement":{"type":"string","value":"none","targeting":[
+			{"clauses":[{"attribute":"tenantId","op":"in","values":["t-42"]}],"value":"tenant-42"},
+			{"clauses":[{"attribute":"tenantId","op":"in","values":["t-99"]}],"value":"tenant-99"}
+		]}}}`, ""); status != http.StatusCreated {
+		t.Fatalf("seed stream chamber = %d %v", status, out.Errors)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/evaluate/prod/stream/?watch=true",
+		strings.NewReader(`{"key":"u1","attributes":{"tenantId":"t-99"}}`))
+	req.Header.Set("Authorization", "Bearer "+pinned.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream status = %d", resp.StatusCode)
+	}
+	events := dataEvents(bufio.NewScanner(resp.Body))
+	if first := waitData(t, events, 2*time.Second); !strings.Contains(first, `"tenant-42"`) {
+		t.Fatalf("initial stream event = %s, want tenant-42", first)
+	}
+
+	// A write changing only t-99 does not affect the stream; a write changing t-42 does.
+	if status, out := call(t, admin, http.MethodPost, streamChamber,
+		`{"rules":{"entitlement":{"type":"string","value":"none","targeting":[
+			{"clauses":[{"attribute":"tenantId","op":"in","values":["t-42"]}],"value":"tenant-42"},
+			{"clauses":[{"attribute":"tenantId","op":"in","values":["t-99"]}],"value":"tenant-99-updated"}
+		]}}}`, ""); status != http.StatusCreated {
+		t.Fatalf("update t-99 = %d %v", status, out.Errors)
+	}
+	if status, out := call(t, admin, http.MethodPost, streamChamber,
+		`{"rules":{"entitlement":{"type":"string","value":"none","targeting":[
+			{"clauses":[{"attribute":"tenantId","op":"in","values":["t-42"]}],"value":"tenant-42-updated"},
+			{"clauses":[{"attribute":"tenantId","op":"in","values":["t-99"]}],"value":"tenant-99-updated"}
+		]}}}`, ""); status != http.StatusCreated {
+		t.Fatalf("update t-42 = %d %v", status, out.Errors)
+	}
+	if next := waitData(t, events, 2*time.Second); !strings.Contains(next, `"tenant-42-updated"`) {
+		t.Fatalf("next stream event = %s, want tenant-42-updated", next)
+	}
+}

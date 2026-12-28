@@ -736,6 +736,154 @@ func TestDelegateKeys(t *testing.T) {
 
 }
 
+func TestKeyFixedAttributes(t *testing.T) {
+	ctx := context.Background()
+	strg := newStorage(t)
+	keys := keysOn(t, strg)
+
+	tooMany := make(map[string]string, 65)
+	for i := range 65 {
+		tooMany[fmt.Sprintf("a%d", i)] = "v"
+	}
+
+	tests := []struct {
+		name    string
+		req     NewKeyRequest
+		refused string
+		want    map[string]string
+	}{
+		{
+			name: "evaluate key with fixed attributes",
+			req: NewKeyRequest{
+				Name:       "tablet-loc-7",
+				Access:     AccessEvaluate,
+				Path:       "/prod/tenants/t-42/loc-7/",
+				Attributes: map[string]string{"tenantId": "t-42", "locationId": "loc-7"},
+			},
+			want: map[string]string{"tenantId": "t-42", "locationId": "loc-7"},
+		},
+		{
+			name: "evaluate key with empty attribute value",
+			req: NewKeyRequest{
+				Name:       "blank-plan",
+				Access:     AccessEvaluate,
+				Attributes: map[string]string{"plan": ""},
+			},
+			want: map[string]string{"plan": ""},
+		},
+		{
+			name: "evaluate key with empty map stores nil",
+			req:  NewKeyRequest{Name: "plain-eval", Access: AccessEvaluate, Attributes: map[string]string{}},
+			want: nil,
+		},
+		{
+			name: "read key with empty map is allowed",
+			req:  NewKeyRequest{Name: "plain-read", Access: AccessRead, Attributes: map[string]string{}},
+			want: nil,
+		},
+		{
+			name:    "read key cannot fix attributes",
+			req:     NewKeyRequest{Name: "sdk", Access: AccessRead, Attributes: map[string]string{"tenantId": "t-1"}},
+			refused: "only evaluate keys may fix attributes",
+		},
+		{
+			name:    "write key cannot fix attributes",
+			req:     NewKeyRequest{Name: "ci", Access: AccessWrite, Attributes: map[string]string{"tenantId": "t-1"}},
+			refused: "only evaluate keys may fix attributes",
+		},
+		{
+			name:    "empty attribute name is refused",
+			req:     NewKeyRequest{Name: "bad-name", Access: AccessEvaluate, Attributes: map[string]string{"": "t-1"}},
+			refused: "attribute names must be between 1 and 128 characters",
+		},
+		{
+			name:    "padded attribute name is refused",
+			req:     NewKeyRequest{Name: "padded", Access: AccessEvaluate, Attributes: map[string]string{" tenantId ": "t-1"}},
+			refused: "surrounding whitespace",
+		},
+		{
+			name:    "overlong attribute name is refused",
+			req:     NewKeyRequest{Name: "long-name", Access: AccessEvaluate, Attributes: map[string]string{strings.Repeat("a", 129): "v"}},
+			refused: "attribute names must be between 1 and 128 characters",
+		},
+		{
+			name:    "overlong attribute value is refused",
+			req:     NewKeyRequest{Name: "long-val", Access: AccessEvaluate, Attributes: map[string]string{"tenantId": strings.Repeat("x", 257)}},
+			refused: "value must be at most 256 characters",
+		},
+		{
+			name:    "too many attributes are refused",
+			req:     NewKeyRequest{Name: "many", Access: AccessEvaluate, Attributes: tooMany},
+			refused: "at most 64 entries",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key, token, err := keys.Create(ctx, tt.req, "admin@example.com")
+			if tt.refused != "" {
+				if !errors.Is(err, ErrInvalidKeyRequest) || !strings.Contains(err.Error(), tt.refused) {
+					t.Fatalf("Create = %v, want ErrInvalidKeyRequest saying %q", err, tt.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(key.Attributes, tt.want) {
+				t.Fatalf("created key Attributes = %v, want %v", key.Attributes, tt.want)
+			}
+			// mutating the returned map must not affect the stored key
+			if key.Attributes != nil {
+				key.Attributes["tampered"] = "yes"
+			}
+			got, err := keysOn(t, strg).Verify(ctx, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(got.Attributes, tt.want) || !maps.Equal(got.Principal().FixedAttributes(), tt.want) {
+				t.Errorf("verified Attributes = %v (principal %v), want %v", got.Attributes, got.Principal().FixedAttributes(), tt.want)
+			}
+		})
+	}
+
+	// listings include "attributes" only on keys that have them
+	list, err := keys.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(b), `"attributes":`); n != 2 {
+		t.Errorf("List = %s, want two keys with \"attributes\"", b)
+	}
+}
+
+func TestPrincipalFixedAttributes(t *testing.T) {
+	attrs := map[string]string{"tenantId": "t-42"}
+	tests := []struct {
+		name string
+		p    *Principal
+		want map[string]string
+	}{
+		{"evaluate key with attributes", &Principal{Kind: KindKey, ID: "k1", Access: AccessEvaluate, Path: "/", Attributes: attrs}, attrs},
+		{"evaluate key without attributes", &Principal{Kind: KindKey, ID: "k2", Access: AccessEvaluate, Path: "/"}, nil},
+		{"read key with attributes is ignored", &Principal{Kind: KindKey, ID: "k3", Access: AccessRead, Path: "/", Attributes: attrs}, nil},
+		{"write key with attributes is ignored", &Principal{Kind: KindKey, ID: "k4", Access: AccessWrite, Path: "/", Attributes: attrs}, nil},
+		{"anonymous", Anonymous, nil},
+		{"nil principal", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.p.FixedAttributes(); !maps.Equal(got, tt.want) {
+				t.Errorf("FixedAttributes() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCanNameUser(t *testing.T) {
 	tests := []struct {
 		name string

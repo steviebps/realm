@@ -95,6 +95,13 @@ func (a Access) delegates() bool {
 	return a == AccessWrite
 }
 
+// fixesAttributes reports whether keys with access a may fix evaluation
+// context attributes (see Key.Attributes): evaluate keys only, as read and
+// write keys can read chambers directly and evaluate any context themselves.
+func (a Access) fixesAttributes() bool {
+	return a == AccessEvaluate
+}
+
 // Kind identifies how a principal authenticated.
 type Kind string
 
@@ -146,6 +153,9 @@ type Principal struct {
 	// Delegate applies to API keys: a delegate key may name the user it
 	// acts for in the changes it makes (see OnBehalfOf).
 	Delegate bool `json:"delegate,omitempty"`
+	// Attributes applies to evaluate keys: fixed evaluation context attributes
+	// merged over any attribute of the same name in an evaluation request.
+	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
 // Anonymous is the principal of every request when authentication is off.
@@ -243,6 +253,15 @@ func (p *Principal) IsAdmin() bool {
 // else, so it never writes.
 func (p *Principal) IsEvaluateKey() bool {
 	return p != nil && p.Kind == KindKey && p.Access == AccessEvaluate
+}
+
+// FixedAttributes returns the evaluation context attributes fixed by p, or nil
+// when p is not an evaluate key with fixed attributes.
+func (p *Principal) FixedAttributes() map[string]string {
+	if p != nil && p.Kind == KindKey && p.Access.fixesAttributes() && len(p.Attributes) > 0 {
+		return p.Attributes
+	}
+	return nil
 }
 
 // IsSecretKey reports whether p presented a key that must never reach a
