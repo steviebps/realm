@@ -1,4 +1,36 @@
 {
+  "permissions": {
+    "allow": [
+      "Bash(make build)",
+      "Bash(make build-ui)",
+      "Bash(make test)",
+      "Bash(make test-race)",
+      "Bash(make test-backends)",
+      "Bash(make lint)",
+      "Bash(make vet)",
+      "Bash(make vuln)",
+      "Bash(make fmt)",
+      "Bash(make tidy)",
+      "Bash(make sdk-test)",
+      "Bash(make ui-test)",
+      "Bash(make e2e)",
+      "Bash(go build *)",
+      "Bash(go test *)",
+      "Bash(./scripts/dev-server.sh *)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr list *)",
+      "Bash(gh pr diff *)",
+      "Bash(gh pr checks *)",
+      "Bash(gh run view *)",
+      "Bash(gh run list *)",
+      "Bash(gh issue view *)",
+      "Bash(gh issue list *)"
+    ],
+    "ask": [
+      "Bash(go *exec*)",
+      "Bash(go *-vettool*)"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {
