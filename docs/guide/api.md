@@ -61,6 +61,20 @@ serves it at `/v1/openapi.json`. Every API response links to it with a
 | `GET /v1/openapi.json` | Returns the OpenAPI document of the API, which describes every route above and the rest (the catalog, keys, and sign-in). |
 | `GET /v1/docs` | Shows the OpenAPI document and the wire schema as a reference page: every operation, with an example `curl` command, and every type. |
 
+**Writes are checked.** The server refuses a write with an unknown field, a
+name repeated within an object, a value of the wrong type, or a value outside
+the flag's constraints. Send `If-Match` and it also refuses a write based on a
+stale read.
+
+**Other languages** can call the evaluation endpoint directly:
+
+```bash
+curl -X POST http://localhost:8080/v1/evaluate/prod/web/ \
+  -H "Authorization: Bearer $REALM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"key": "user-123", "attributes": {"tenantId": "acme"}}'
+```
+
 On storage that tracks revisions (`postgres`, `etcd`, and `boltdb` without a
 cache), chamber reads and evaluations carry an `X-Realm-Revision` header, and
 each event of a stream carries the same revision as its `id`. It is the

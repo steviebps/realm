@@ -9,6 +9,11 @@ One tag releases everything, at one version:
 | Container image (`linux/amd64`, `linux/arm64`), with provenance and an SBOM | `ghcr.io/steviebps/realm` | `docker/build-push-action` |
 | TypeScript SDK, with npm provenance | [`@steviebps/realm-sdk`](https://www.npmjs.com/package/@steviebps/realm-sdk) | `npm publish`, once enabled (see [npm](#npm)) |
 
+The archives and the image (in `/usr/share/doc/realm/`) also carry
+`THIRD_PARTY_NOTICES.md`: the licenses of the Go modules and UI packages built
+into realm, written by `go run ./scripts/notices` after the UI is built. The
+running server serves the UI's part at `/ui/licenses.md`.
+
 Pushing a tag such as `v0.3.0` runs `.github/workflows/release.yml`. It runs
 every CI check again on the tagged commit (`ci.yml`), and only if they pass
 does it publish the artifacts above, in parallel.

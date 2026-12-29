@@ -102,6 +102,8 @@ docker run -p 8080:8080 \
   ghcr.io/steviebps/realm
 ```
 
+- The image is multi-arch (`linux/amd64`, `linux/arm64`). The `latest` tag and
+  the semver tags are releases. The `edge` tag follows `master`.
 - The image runs as a non-root user.
 - To require authentication without setting up sign-in, set a server secret
   and an admin key's hash (refer to
