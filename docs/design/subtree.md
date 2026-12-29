@@ -341,6 +341,11 @@ the servers start:
 
 Every client then gets a full snapshot.
 
+Moving realm to another database is like a restore, because a position says
+nothing about the new database's changes. Where the revision cannot be raised,
+turn resuming off (`resumeStreamsFor` at `"0"`) for as long as a position lasts,
+6 hours by default.
+
 ### How the server does it
 
 - **Storage** has an optional interface beside `Watchable`, `Resumable`, which
