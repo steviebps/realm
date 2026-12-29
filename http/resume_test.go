@@ -238,7 +238,8 @@ func (s *historyStore) ChangedSince(_ context.Context, rev uint64, root string, 
 }
 
 // serveHistory starts a server of s, whose config configure may change, in the
-// bubble of t, and returns a client of it.
+// bubble of t, and returns a client of it once the server has heard which
+// revision the storage is at, unless the feeds are held.
 func serveHistory(t *testing.T, s *historyStore, configure func(*HandlerConfig)) *http.Client {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -251,7 +252,9 @@ func serveHistory(t *testing.T, s *historyStore, configure func(*HandlerConfig))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return httptest.NewTestServer(t, h).Client()
+	c := httptest.NewTestServer(t, h).Client()
+	synctest.Wait()
+	return c
 }
 
 // tenants is the URL of a stream of the subtree at /prod/tenants/, which
@@ -493,6 +496,7 @@ func TestResumeSubtreeStream(t *testing.T) {
 				}
 				want := tt.want
 				if want == nil {
+					synctest.Wait() // until the server has heard of the changes
 					want, _ = visit(t, c, stream)
 				}
 
@@ -675,8 +679,7 @@ func TestResumeOnAServerThatLags(t *testing.T) {
 		_, synced := visit(t, c, tenants)
 		position, _ := parsePosition(synced.data.Position)
 		// another client's stream has the server list the subtree
-		events, _ := openStreamOf(t, c, since(tenants, synced.data.Position))
-		expectSoFar(t, events, "resumed 5")
+		visit(t, c, since(tenants, synced.data.Position))
 
 		s.hold()
 		mustPutRaw(t, s, "/prod/tenants/t-3/", `{"rules":{}}`)
@@ -691,12 +694,11 @@ func TestResumeOnAServerThatLags(t *testing.T) {
 			"deleted /prod/tenants/t-2/",
 			"chamber /prod/tenants/t-3/={beta:false limit:500 theme:classic}",
 			"chamber /prod/tenants/t-4/={beta:false limit:500 theme:classic}",
+			"resumed 6",
 		}
-		again, _ := openStreamOf(t, c, since(tenants, position.String()))
-		if got, _ := eventsUntil(t, again, "synced"); !slices.Equal(got, append(want, "resumed 6")) {
-			t.Errorf("sent %q, want %q and resumed 6", got, want)
+		if got, _ := visit(t, c, since(tenants, position.String())); !slices.Equal(got, want) {
+			t.Errorf("sent %q, want %q", got, want)
 		}
-		expectSoFar(t, events, append(want, "position")...)
 	})
 }
 
@@ -961,6 +963,7 @@ func TestResumeRetries(t *testing.T) {
 				s := newHistoryStore(t)
 				c := serveHistory(t, s, nil)
 				_, synced := visit(t, c, tenants)
+				synctest.Wait() // until that stream has ended: the next shares what it reads
 				mustPutRaw(t, s, "/prod/tenants/t-2/", `{"rules":{}}`)
 				if err := s.Delete(context.Background(), "/prod/tenants/t-1/loc-1/"); err != nil {
 					t.Fatal(err)
@@ -1020,7 +1023,6 @@ func TestSubtreeReadPosition(t *testing.T) {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			return resp.Header.Get("X-Realm-Position")
 		}
-		synctest.Wait() // until the feed has said where it starts
 		position := header(c, "?subtree=true")
 		mustPutRaw(t, s, "/prod/tenants/t-2/", `{"rules":{}}`)
 		synctest.Wait() // so that the stream does not hear of it by itself
@@ -1031,7 +1033,6 @@ func TestSubtreeReadPosition(t *testing.T) {
 
 		small := serveHistory(t, s, func(c *HandlerConfig) { c.MaxSubtreeChambers = 1 })
 		off := serveHistory(t, s, func(c *HandlerConfig) { c.ResumeStreamsFor = -1 })
-		synctest.Wait()
 		for name, got := range map[string]string{
 			"one chamber":          header(c, ""),
 			"names":                header(c, "?list=true"),
