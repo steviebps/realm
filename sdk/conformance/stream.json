@@ -1,5 +1,5 @@
 {
-  "description": "How an SDK applies the events of a subtree stream (see docs/design/subtree.md) to the views it holds. Each case starts with the views a read delivered ('held': subtree entries, as GET ?subtree=true returns them), opens a stream, applies 'events' in order, and expects 'views': each held path's 'msg' flag value, and its revision when 'revisions' names it. An event's 'data' is sent as written when it is a string (so it may be invalid JSON), and as JSON otherwise. An event an SDK cannot use is skipped and logged or reported; one without a path also ends the stream in both SDKs, as from a server that does not stream subtrees, and is retried after minutes: the cases check only the views. A stream's synced event drops the paths the stream did not send only when the stream is known to have sent the whole subtree: no event's path went unread, and it sent at least the 'chambers' synced counts.",
+  "description": "How an SDK applies the events of a subtree stream (see docs/design/subtree.md) to the views it holds. Each case starts with the views a read delivered ('held': subtree entries, as GET ?subtree=true returns them), opens a stream, applies 'events' in order, and expects 'views': each held path's 'msg' flag value, and its revision when 'revisions' names it. An event's 'data' is sent as written when it is a string (so it may be invalid JSON), and as JSON otherwise. An event an SDK cannot use is skipped and logged or reported; one without a path also ends the stream in both SDKs, as from a server that does not stream subtrees, and is retried after minutes: the cases check only the views. A stream's synced event drops the paths the stream did not send only when the stream is known to have sent the whole subtree: no event's path went unread, and it sent at least the 'chambers' synced counts. Two fields are for resuming. 'position' is the position the read that delivered 'held' carried in X-Realm-Position. 'streams', in place of 'events', are streams opened one after another: each asks with 'since', the position the SDK then holds (without it, the SDK must hold none and ask for everything), and applies its 'events'. 'closes' says that the SDK itself ends the stream at the last of them; at every other event, it must not. An entry with 'read' instead of 'event' is a poll that arrives while the stream is open: its views, and its 'position' if it carried one. A synced event that says 'resumed' never drops a path the stream did not send: the SDK compares its 'chambers' with the paths it then knows of, which are those it holds a view of and those whose view could not be built.",
   "cases": [
     {
       "name": "the first synced replaces the views with the snapshot",
@@ -154,6 +154,486 @@
         {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}, "bad": {"type": "boolean", "value": false, "targeting": [{"value": true, "rollout": {"percentage": 150}}]}}}},
         {"event": "chamber", "data": {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": 5}}}},
         {"event": "synced", "data": {"chambers": 3}}
+      ],
+      "views": {"/r/": "r2", "/r/x/": "x"}
+    },
+    {
+      "name": "a path deleted during a snapshot goes, though the snapshot may have left others out",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}],
+      "events": [
+        {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+        {"event": "deleted", "data": {"path": "/r/x/"}},
+        {"event": "synced", "data": {"chambers": 3}}
+      ],
+      "views": {"/r/": "r2", "/r/y/": "y"}
+    },
+    {
+      "name": "a stream continues from the position of the read, and the next from that of its synced",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p2"}}
+        ]},
+        {"since": "p2", "events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x"}
+    },
+    {
+      "name": "a read without a position asks for everything, and the next stream continues from that of its synced",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "streams": [
+        {"events": [
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+          {"event": "synced", "data": {"chambers": 1, "position": "p1"}}
+        ]},
+        {"since": "p1", "events": []}
+      ],
+      "views": {"/r/": "r2"}
+    },
+    {
+      "name": "a position is sent back as it was given",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}],
+      "position": "p/1?a=b&since=c+d%20e f",
+      "streams": [
+        {"since": "p/1?a=b&since=c+d%20e f", "events": []}
+      ],
+      "views": {"/r/": "r"}
+    },
+    {
+      "name": "a position event replaces the position",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 1, "resumed": true, "position": "p2"}},
+          {"event": "position", "data": {"position": "p3"}}
+        ]},
+        {"since": "p3", "events": []}
+      ],
+      "views": {"/r/": "r"}
+    },
+    {
+      "name": "a position event that brings none keeps the position",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 1, "resumed": true, "position": "p2"}},
+          {"event": "position", "data": "{not json"},
+          {"event": "position", "data": {}}
+        ]},
+        {"since": "p2", "events": []}
+      ],
+      "views": {"/r/": "r"}
+    },
+    {
+      "name": "a full snapshot replaces the position, and drops the paths it did not send, though the stream asked to continue",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+          {"event": "synced", "data": {"chambers": 1, "position": "p2"}}
+        ]},
+        {"since": "p2", "events": []}
+      ],
+      "views": {"/r/": "r2"}
+    },
+    {
+      "name": "a full snapshot without a position drops the one held",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+          {"event": "synced", "data": {"chambers": 1}}
+        ]},
+        {"events": []}
+      ],
+      "views": {"/r/": "r2"}
+    },
+    {
+      "name": "a read replaces the position",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"read": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}], "position": "p2"}
+        ]},
+        {"since": "p2", "events": []}
+      ],
+      "views": {"/r/": "r2", "/r/x/": "x"}
+    },
+    {
+      "name": "a read without a position drops the one held",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"read": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}]}
+        ]},
+        {"events": []}
+      ],
+      "views": {"/r/": "r2"}
+    },
+    {
+      "name": "a stream that ends before synced changes nothing, the position included",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "chamber", "data": {"path": "/r/w/", "rules": {"msg": {"type": "string", "value": "w"}}}},
+          {"event": "position", "data": {"position": "p2"}},
+          {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}}}},
+          {"event": "chamber", "data": "{not json"},
+          {"event": "deleted", "data": {"path": "/r/y/"}}
+        ]},
+        {"since": "p1", "events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x", "/r/y/": "y"}
+    },
+    {
+      "name": "the views and deletions of a resumed stream apply together at synced, and the others stay",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}, {"path": "/r/z/", "rules": {"msg": {"type": "string", "value": "z"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "chamber", "id": "8", "data": {"path": "/r/w/", "rules": {"msg": {"type": "string", "value": "w"}}}},
+          {"event": "chamber", "id": "9", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}}}},
+          {"event": "deleted", "data": {"path": "/r/y/"}},
+          {"event": "synced", "data": {"chambers": 4, "resumed": true, "position": "p2"}}
+        ]},
+        {"since": "p2", "events": []}
+      ],
+      "views": {"/r/": "r", "/r/w/": "w", "/r/x/": "x2", "/r/z/": "z"},
+      "revisions": {"/r/w/": 8, "/r/x/": 9}
+    },
+    {
+      "name": "the changes of a resumed stream apply in the order they came",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}, {"path": "/r/z/", "rules": {"msg": {"type": "string", "value": "z"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}}}},
+          {"event": "deleted", "data": {"path": "/r/x/"}},
+          {"event": "deleted", "data": {"path": "/r/y/"}},
+          {"event": "chamber", "data": {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y2"}}}},
+          {"event": "deleted", "data": {"path": "/r/z/"}},
+          {"event": "chamber", "data": {"path": "/r/z/", "error": "broken"}},
+          {"event": "synced", "data": {"chambers": 3, "resumed": true, "position": "p2"}}
+        ]},
+        {"since": "p2", "events": []}
+      ],
+      "views": {"/r/": "r", "/r/y/": "y2"}
+    },
+    {
+      "name": "a resumed stream begins afresh, whatever the one before it had sent",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}}}},
+          {"event": "deleted", "data": {"path": "/r/y/"}}
+        ]},
+        {"since": "p1", "events": [
+          {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x3"}}}},
+          {"event": "synced", "data": {"chambers": 3, "resumed": true, "position": "p2"}}
+        ]},
+        {"since": "p2", "events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x3", "/r/y/": "y"}
+    },
+    {
+      "name": "changes after a resumed synced apply as they arrive",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 3, "resumed": true, "position": "p2"}},
+          {"event": "chamber", "id": "5", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}}}},
+          {"event": "position", "data": {"position": "p3"}},
+          {"event": "deleted", "data": {"path": "/r/y/"}},
+          {"event": "chamber", "data": {"path": "/r/w/", "rules": {"msg": {"type": "string", "value": "w"}}}},
+          {"event": "position", "data": {"position": "p4"}}
+        ]},
+        {"since": "p4", "events": []}
+      ],
+      "views": {"/r/": "r", "/r/w/": "w", "/r/x/": "x2"},
+      "revisions": {"/r/x/": 5}
+    },
+    {
+      "name": "a resync of a resumed stream drops the paths it did not send",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p2"}},
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+          {"event": "synced", "data": {"chambers": 1, "position": "p3"}}
+        ]},
+        {"since": "p3", "events": []}
+      ],
+      "views": {"/r/": "r2"}
+    },
+    {
+      "name": "the deletion of a path never held changes nothing",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "deleted", "data": {"path": "/r/q/"}},
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p2"}}
+        ]},
+        {"since": "p2", "events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x"}
+    },
+    {
+      "name": "a path whose view could not be built counts as known, held or not",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "error": "broken"}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "chamber", "data": {"path": "/r/w/", "error": "broken"}},
+          {"event": "chamber", "data": {"path": "/r/x/", "error": "broken"}},
+          {"event": "synced", "data": {"chambers": 4, "resumed": true, "position": "p2"}}
+        ]},
+        {"since": "p2", "events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x"}
+    },
+    {
+      "name": "a path whose view a full snapshot could not build counts as known",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}],
+      "streams": [
+        {"events": [
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}},
+          {"event": "chamber", "data": {"path": "/r/x/", "error": "broken"}},
+          {"event": "synced", "data": {"chambers": 2, "position": "p1"}}
+        ]},
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p2"}}
+        ]},
+        {"since": "p2", "events": []}
+      ],
+      "views": {"/r/": "r"}
+    },
+    {
+      "name": "the paths that come and go after synced count too",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 1, "resumed": true, "position": "p2"}},
+          {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}},
+          {"event": "chamber", "data": {"path": "/r/y/", "error": "broken"}},
+          {"event": "chamber", "data": {"path": "/r/z/", "rules": {"msg": {"type": "string", "value": "z"}}}},
+          {"event": "deleted", "data": {"path": "/r/z/"}},
+          {"event": "chamber", "data": {"path": "/r/w/", "error": "broken"}},
+          {"event": "deleted", "data": {"path": "/r/w/"}},
+          {"event": "position", "data": {"position": "p3"}}
+        ]},
+        {"since": "p3", "events": [
+          {"event": "synced", "data": {"chambers": 3, "resumed": true, "position": "p4"}}
+        ]},
+        {"since": "p4", "events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x"}
+    },
+    {
+      "name": "a read while a resumed stream opens counts",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"read": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}], "position": "p2"},
+          {"event": "chamber", "data": {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y2"}}}},
+          {"event": "synced", "data": {"chambers": 3, "resumed": true, "position": "p3"}}
+        ]},
+        {"since": "p3", "events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x", "/r/y/": "y2"}
+    },
+    {
+      "name": "a resumed synced that counts more chambers than are known keeps the views, and the next stream asks for everything",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}}}},
+          {"event": "synced", "data": {"chambers": 3, "resumed": true, "position": "p2"}}
+        ], "closes": true},
+        {"events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x2"}
+    },
+    {
+      "name": "a resumed synced that counts fewer chambers than are known does the same",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 1, "resumed": true, "position": "p2"}}
+        ], "closes": true},
+        {"events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x"}
+    },
+    {
+      "name": "a resumed synced that does not count does the same",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"resumed": true, "position": "p2"}}
+        ], "closes": true},
+        {"events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x"}
+    },
+    {
+      "name": "a synced that cannot be read, after asking to continue, keeps the views not sent, and the next stream asks for everything",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}}}},
+          {"event": "deleted", "data": {"path": "/r/y/"}},
+          {"event": "synced", "data": "{not json"}
+        ], "closes": true},
+        {"events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x2"}
+    },
+    {
+      "name": "a synced that cannot be read, after asking for everything, is one without a count or a position",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "streams": [
+        {"events": [
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+          {"event": "synced", "data": "{not json"},
+          {"event": "position", "data": {"position": "p1"}}
+        ]},
+        {"since": "p1", "events": []}
+      ],
+      "views": {"/r/": "r2"}
+    },
+    {
+      "name": "a read that brought more than a resumed stream counts is kept",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"read": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}], "position": "p2"},
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p3"}}
+        ], "closes": true},
+        {"events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x", "/r/y/": "y"}
+    },
+    {
+      "name": "an event whose path went unread drops the position, and none is taken after it",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p2"}},
+          {"event": "chamber", "data": "{not json"},
+          {"event": "position", "data": {"position": "p3"}}
+        ]},
+        {"events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x"}
+    },
+    {
+      "name": "an event whose path went unread before a resumed synced does the same",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "chamber", "data": "{not json"},
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p2"}},
+          {"event": "position", "data": {"position": "p3"}}
+        ]},
+        {"events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x"}
+    },
+    {
+      "name": "an event without a path drops the position",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p2"}},
+          {"event": "chamber", "data": {"rules": {}}}
+        ], "closes": true},
+        {"events": []}
+      ],
+      "views": {"/r/": "r", "/r/x/": "x"}
+    },
+    {
+      "name": "a full snapshot that sent fewer paths than it counts drops the position, and none is taken after it",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+          {"event": "synced", "data": {"chambers": 2, "position": "p2"}},
+          {"event": "position", "data": {"position": "p3"}}
+        ]},
+        {"events": []}
+      ],
+      "views": {"/r/": "r2", "/r/x/": "x"}
+    },
+    {
+      "name": "a snapshot after an event whose path went unread may lack that path, so its position is not taken",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p2"}},
+          {"event": "chamber", "data": "{not json"},
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+          {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}}}},
+          {"event": "synced", "data": {"chambers": 2, "position": "p3"}},
+          {"event": "position", "data": {"position": "p4"}}
+        ]},
+        {"events": []}
+      ],
+      "views": {"/r/": "r2", "/r/x/": "x2"}
+    },
+    {
+      "name": "a position is taken again once a whole snapshot has arrived",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p2"}},
+          {"event": "chamber", "data": "{not json"},
+          {"event": "synced", "data": {"chambers": 2, "position": "p3"}},
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r3"}}}},
+          {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x3"}}}},
+          {"event": "synced", "data": {"chambers": 2, "position": "p4"}}
+        ]},
+        {"since": "p4", "events": []}
+      ],
+      "views": {"/r/": "r3", "/r/x/": "x3"}
+    },
+    {
+      "name": "a position is taken again once a read has brought everything",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p2"}},
+          {"event": "chamber", "data": "{not json"}
+        ]},
+        {"events": [
+          {"read": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}], "position": "p3"}
+        ]},
+        {"since": "p3", "events": []}
       ],
       "views": {"/r/": "r2", "/r/x/": "x"}
     }

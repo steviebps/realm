@@ -147,6 +147,44 @@ func (s *historyStore) goBack(rev uint64) {
 	s.rev, s.pruned, s.log = rev, rev+1, nil
 }
 
+// shaken holds the paths shake changes: chambers of the subtree at
+// /prod/tenants/, those it inherits from, and one elsewhere.
+var shaken = []string{"/", "/prod/", "/prod/tenants/", "/prod/tenants/a/", "/prod/tenants/a/x/", "/prod/tenants/a/x/1/", "/prod/tenants/a/y/", "/prod/tenants/b/", "/prod/tenants/b/x/", "/elsewhere/"}
+
+// shake does one of the things, at random, that storage goes through while
+// streams resume: a chamber is written or deleted, or metadata is, the feed
+// falls behind, catches up, or misses changes, or the history is pruned.
+func (s *historyStore) shake(t *testing.T, rnd *rand.Rand) {
+	t.Helper()
+	path := shaken[rnd.IntN(len(shaken))]
+	switch n := rnd.IntN(60); {
+	case n < 2:
+		s.commit(storage.ReservedPrefix + "history/x")
+	case n < 33:
+		mustPutRaw(t, s, path, fmt.Sprintf(`{"rules":{"limit":{"type":"number","value":%d}}}`, rnd.IntN(3)))
+	case n < 48:
+		// deleting what is not there is a revision too
+		if err := s.Delete(context.Background(), path); err != nil && !errors.As(err, new(*storage.NotFoundError)) {
+			t.Fatal(err)
+		}
+	case n < 53:
+		s.hold()
+	case n < 58:
+		s.release(rnd.IntN(2) == 0)
+	default:
+		s.prune()
+	}
+}
+
+// restore takes the storage back by up to ten revisions, with some chamber
+// changed, and has the feeds report that they missed changes.
+func (s *historyStore) restore(t *testing.T, rnd *rand.Rand) {
+	t.Helper()
+	s.goBack(s.rev - min(s.rev-1, uint64(rnd.IntN(10))))
+	mustPutRaw(t, s.Storage, shaken[rnd.IntN(len(shaken))], `{"rules":{}}`)
+	s.release(true)
+}
+
 func (s *historyStore) Watch(context.Context) <-chan storage.Change { return nil }
 
 func (s *historyStore) WatchRevisions(ctx context.Context) <-chan storage.Revision {
@@ -937,7 +975,6 @@ func TestResumeRandomly(t *testing.T) {
 	old := maxDirtyPaths
 	maxDirtyPaths = 4
 	t.Cleanup(func() { maxDirtyPaths = old })
-	paths := []string{"/", "/prod/", "/prod/tenants/", "/prod/tenants/a/", "/prod/tenants/a/x/", "/prod/tenants/a/x/1/", "/prod/tenants/a/y/", "/prod/tenants/b/", "/prod/tenants/b/x/", "/elsewhere/"}
 	before := resumes(t)
 	for seed := range uint64(seeds) {
 		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
@@ -945,7 +982,6 @@ func TestResumeRandomly(t *testing.T) {
 				rnd := rand.New(rand.NewPCG(seed, 0))
 				s := newHistoryStore(t)
 				c := serveHistory(t, s, nil)
-				ctx := context.Background()
 				f := &follower{t: t, views: map[string]string{}}
 				var events <-chan sseEvent
 				end := func() {}
@@ -1013,34 +1049,20 @@ func TestResumeRandomly(t *testing.T) {
 
 				open()
 				for step := range steps {
-					path := paths[rnd.IntN(len(paths))]
 					switch n := rnd.IntN(100); {
-					case n < 35:
-						mustPutRaw(t, s, path, fmt.Sprintf(`{"rules":{"limit":{"type":"number","value":%d}}}`, rnd.IntN(3)))
-					case n < 50:
-						// deleting what is not there is a revision too
-						if err := s.Delete(ctx, path); err != nil && !errors.As(err, new(*storage.NotFoundError)) {
-							t.Fatal(err)
-						}
-					case n < 65:
+					case n < 62:
+						s.shake(t, rnd)
+					case n < 77:
 						receive(false)
 						end()
 						open()
-					case n < 70:
+					case n < 82:
 						receive(false)
 						end()
-					case n < 75:
-						time.Sleep(time.Duration(rnd.IntN(45)) * time.Second)
-					case n < 80:
-						s.hold()
-					case n < 85:
-						s.release(rnd.IntN(2) == 0)
 					case n < 87:
-						s.prune()
+						time.Sleep(time.Duration(rnd.IntN(45)) * time.Second)
 					case n < 89:
-						s.goBack(s.rev - min(s.rev-1, uint64(rnd.IntN(10))))
-						mustPutRaw(t, s.Storage, path, `{"rules":{}}`)
-						s.release(true)
+						s.restore(t, rnd)
 						// Until the client has a position from after that: the
 						// server would take an older one for a good one once the
 						// storage has passed it (see "After a restore" in
