@@ -392,7 +392,7 @@ Server settings:
 | `maxStreams` | The most watch streams the server holds open at once. Evaluation streams may take at most three quarters of them, so server SDKs always find room. Allow about 10,000 per GiB of memory ([Stream capacity](docs/capacity.md)). Default: `10000`. |
 | `maxSubtreeChambers` | The most chambers below the root of a subtree read or watch (`?subtree=true`), counting paths that only lead to chambers. The server refuses a larger subtree with 413. Default: `10000`. Refer to [Serve many tenants and locations](#serve-many-tenants-and-locations). |
 | `disableSubtreeCompression` | Turns off gzip for subtree reads and watches (`?subtree=true`), which the server otherwise sends to clients that accept it. Each stream compresses its own copy of every event, so this trades bandwidth for CPU. Default: `false`. |
-| `resumeStreamsFor` | How long a client that watches a subtree may reconnect and be sent only what changed, before it is sent every chamber again, such as `"1h"`. `"0"` sends every chamber at each reconnect. Only `postgres` and `etcd` keep the history this needs; other storage always sends every chamber. Default: `"6h"`. Refer to [Resuming a stream](docs/design/subtree.md#resuming-a-stream). |
+| `resumeStreamsFor` | On `postgres` and `etcd`, a client that reconnects to a subtree is sent only what changed, for this long after it was last sent everything. `"0"` always sends everything. Default: `"6h"`. Refer to [Resuming a stream](docs/design/subtree.md#resuming-a-stream). |
 | `auth` | Sign-in and API keys. Refer to [Authentication](#authentication). |
 | `webhooks` | URLs the server calls after the values at some chamber paths may have changed, so that a website can refresh the pages it built from them: a list of `name`, `url`, `paths` (up to 500), `secret` (a reference; `realm generate webhook-secret` makes one), and `fallbackSecrets`. Refer to [Refresh cached pages](#refresh-cached-pages). |
 
@@ -452,16 +452,6 @@ Use the `postgres` backend. The server creates its tables on startup.
   seconds, and the `realm.postgres.feed.age` metric reports how far behind it
   is. After a restore or failover that rewinds the database, every stream
   re-reads its chamber.
-- When you restore the database from a backup, run these statements before you
-  start the servers. Every client is then sent all of its chambers again.
-  Without them, a client may keep flags from before the restore for up to
-  `resumeStreamsFor` (refer to
-  [After a restore](docs/design/subtree.md#after-a-restore)).
-
-  ```sql
-  UPDATE realm_revision SET rev = rev + 1000000000;
-  DELETE FROM realm_changes;
-  ```
 
 ### Run several replicas on etcd
 
@@ -505,17 +495,6 @@ Use the `etcd` backend with an etcd v3 cluster (tested with etcd 3.7).
   `--auto-compaction-retention=1h`. Without it, etcd keeps every old version
   of every key, including the one that
   [webhooks write every few seconds](docs/design/webhooks.md#what-it-costs).
-  What etcd keeps is also what a client can catch up from when it reconnects:
-  one that was away for longer is sent every chamber again.
-- Before version 3.5.8, etcd does not say reliably what changed. If a member
-  runs an earlier version when the server starts, the server logs a warning,
-  and sends every chamber again to each client that reconnects.
-- When you restore the cluster from a snapshot, add
-  `--bump-revision 1000000000 --mark-compacted` to `etcdutl snapshot restore`
-  (etcd 3.5.10 or later). Every client is then sent all of its chambers again.
-  Without them, a client may keep flags from before the restore for up to
-  `resumeStreamsFor` (refer to
-  [After a restore](docs/design/subtree.md#after-a-restore)).
 
 ### With Docker
 
@@ -572,23 +551,21 @@ docker run -p 8080:8080 \
   `OTEL_SERVICE_NAME` (default `realm`), `OTEL_RESOURCE_ATTRIBUTES`,
   `OTEL_TRACES_SAMPLER`; `OTEL_SDK_DISABLED=true` overrides `--traces`. Every
   request except probes and streams gets a span, and the server records
-  `realm.server.streams.active`, `realm.server.streams.resumes` (the subtree
-  streams that clients asked to continue, by `outcome`: `resumed`, or why
-  not), `realm.postgres.feed.reconnects`,
-  `realm.etcd.feed.restarts`, `realm.webhook.calls`,
-  `realm.webhook.pending.age`, and `realm.flag.evaluations`: each flag the
-  evaluation endpoint serves, by flag and the rule that served it (a
-  stream counts its first event, then a flag only when another rule serves it;
-  see [Measure who got what](#measure-who-got-what)).
+  `realm.server.streams.active`, `realm.server.streams.resumes`,
+  `realm.postgres.feed.reconnects`, `realm.etcd.feed.restarts`,
+  `realm.webhook.calls`, `realm.webhook.pending.age`, and
+  `realm.flag.evaluations`: each flag the evaluation endpoint serves, by flag
+  and the rule that served it (a stream counts its first event, then a flag
+  only when another rule serves it; see
+  [Measure who got what](#measure-who-got-what)).
 - **Streams.** Beyond `maxStreams`, new streams get 503 and clients retry with
   backoff. Streams close after about 20 to 25 minutes and clients reconnect, so
   a revoked key or expired session loses its stream within that time. A stream
   whose client takes over 30 seconds to accept an event is closed. When storage
   fails, streams stay open and retry with backoff; clients keep their values.
-  On `postgres` and `etcd`, a client that reconnects to a subtree is sent only
-  the chambers that changed. It can reconnect to any replica: one that has yet
-  to hear of the latest changes waits up to 3 seconds for them, then answers
-  503, and the client tries again.
+- **Restores.** When you restore `postgres` or `etcd` from a backup, follow
+  [After a restore](docs/design/subtree.md#after-a-restore). Without it, clients
+  may keep flags from before the restore for up to `resumeStreamsFor`.
 - **Capacity.** An idle stream takes about 50 KiB of memory (70 KiB when its
   chamber has 200 flags), and a change costs 40 to 260 µs of CPU per stream:
   allow about 10,000 streams per GiB of memory, and set `maxStreams` to
@@ -730,7 +707,7 @@ serves it at `/v1/openapi.json`. Every API response links to it with a
 | `GET /v1/chambers/<path>?list=true` | Lists the chambers below the path. |
 | `GET /v1/chambers/<path>?watch=true` | Streams the chamber as server-sent events. |
 | `GET /v1/chambers/<path>?subtree=true` | Returns the chamber and every chamber below it, each with the flags that it inherits. Refer to [Serve many tenants and locations](#serve-many-tenants-and-locations). |
-| `GET /v1/chambers/<path>?subtree=true&watch=true` | Streams the chambers of the subtree as server-sent events: each chamber, then `synced`, then each change. With `&since=<position>`, sends only the chambers that changed after that position, then `synced`. |
+| `GET /v1/chambers/<path>?subtree=true&watch=true` | Streams the chambers of the subtree as server-sent events: each chamber, then `synced`, then each change. |
 | `POST /v1/chambers/<path>` | Creates or replaces the chamber. |
 | `PATCH /v1/chambers/<path>` | Merges the body into the chamber. |
 | `DELETE /v1/chambers/<path>` | Deletes the chamber. The chambers below it are kept. |
@@ -752,14 +729,6 @@ payload unchanged sends nothing, so a stream's last `id` may be older than the
 chamber's revision while describing the same data. The revision names a
 version of the chamber but does not order versions: deleting a parent chamber
 can lower it.
-
-On `postgres` and `etcd`, a subtree read carries an `X-Realm-Position` header,
-and a subtree stream's `synced` and `position` events hold a `position`: how
-far through the storage's changes the chambers you received are complete. When
-you reconnect, send the last one back as `since`. The SDKs do this for you.
-Don't look inside a position or compare two of them: after a restore, a newer
-one can be lower. Refer to
-[Resuming a stream](docs/design/subtree.md#resuming-a-stream).
 
 To prevent lost updates, send `If-Match: <etag>` with a write. If the chamber
 changed after you read it, the server returns `412 Precondition Failed`. To make
@@ -1140,9 +1109,6 @@ realm.bool('new-checkout', { key: userId, attributes: { tenantId, locationId } }
   [Server settings](#where-realm-finds-its-config)) with `413`. The SDK then keeps
   the chambers it has and retries. Raise the cap, or use a template with a
   deeper root.
-- **Reconnects.** On `postgres` and `etcd`, an SDK that reconnects is sent only
-  the chambers that changed while it was away. With other storage, it is sent
-  every chamber again.
 - The SDK's API key needs read access to the template's root.
 
 For the HTTP API and the rules for templates, refer to

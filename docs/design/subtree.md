@@ -177,8 +177,9 @@ data: {"chambers":512,"resumed":true,"position":"1.48231.1798416000.5c1d9e02"}
 When nothing changed, `synced` comes alone.
 
 Only Postgres and etcd (from version 3.5.8) keep the history this needs. With
-other storage, every stream starts with a full snapshot. Streams of one chamber
-and of evaluations hold one view each, and always send it.
+other storage, or when a member of the etcd cluster is older (the server logs a
+warning as it starts), every stream starts with a full snapshot. Streams of one
+chamber and of evaluations hold one view each, and always send it.
 
 ### Positions
 
@@ -337,7 +338,7 @@ the servers start:
 - **Postgres:** run
   `UPDATE realm_revision SET rev = rev + 1000000000; DELETE FROM realm_changes;`
 - **etcd:** add `--bump-revision 1000000000 --mark-compacted` to
-  `etcdutl snapshot restore`.
+  `etcdutl snapshot restore` (etcd 3.5.10 or later).
 
 Every client then gets a full snapshot.
 
