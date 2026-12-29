@@ -700,6 +700,82 @@ func TestResumeOnAServerThatLags(t *testing.T) {
 	})
 }
 
+// TestLimitCountsWhatAChangeLeaves verifies that a subtree's limit applies to
+// what a whole change leaves, for an open stream and for one that resumes from
+// a listing made before the change: a chamber deleted makes room for one
+// created, though its path sorts after it.
+func TestLimitCountsWhatAChangeLeaves(t *testing.T) {
+	tests := []struct {
+		name             string
+		created, deleted []string
+		// want is empty when the change ends the streams
+		want []string
+	}{
+		{
+			name:    "a chamber moved",
+			created: []string{"/prod/tenants/a/"},
+			deleted: []string{"/prod/tenants/t-2/"},
+			want: []string{
+				"chamber /prod/tenants/a/={beta:false limit:500 theme:classic}",
+				"deleted /prod/tenants/t-2/",
+			},
+		},
+		{
+			name:    "one whose parent holds none, for two",
+			created: []string{"/prod/tenants/a/b/"},
+			deleted: []string{"/prod/tenants/t-1/loc-2/", "/prod/tenants/t-2/"},
+			want: []string{
+				"chamber /prod/tenants/a/b/={beta:false limit:500 theme:classic}",
+				"deleted /prod/tenants/t-1/loc-2/",
+				"deleted /prod/tenants/t-2/",
+			},
+		},
+		{
+			name:    "one whose parent holds none, for one",
+			created: []string{"/prod/tenants/a/b/"},
+			deleted: []string{"/prod/tenants/t-2/"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newHistoryStore(t)
+				// below /prod/tenants/: t-1, t-1/loc-1, t-1/loc-2, t-2
+				c := serveHistory(t, s, func(c *HandlerConfig) { c.MaxSubtreeChambers = 4 })
+				_, synced := visit(t, c, tenants)
+				resuming := since(tenants, synced.data.Position)
+				open, _ := openStreamOf(t, c, resuming)
+				expectSoFar(t, open, "resumed 5")
+
+				s.hold()
+				for _, p := range tt.created {
+					mustPutRaw(t, s.Storage, p, `{"rules":{}}`)
+				}
+				for _, p := range tt.deleted {
+					if err := s.Storage.Delete(context.Background(), p); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s.commit(slices.Concat(tt.created, tt.deleted)...)
+				time.AfterFunc(time.Second, func() { s.release(false) })
+				resumed, _ := openStreamOf(t, c, resuming)
+
+				if len(tt.want) == 0 {
+					for name, events := range map[string]<-chan sseEvent{"open": open, "resumed": resumed} {
+						if ev, more := <-events; more {
+							t.Errorf("the %s stream is sent %s, want its end", name, ev)
+						}
+					}
+					return
+				}
+				chambers := 5 + len(tt.created) - len(tt.deleted)
+				expectSoFar(t, open, append(slices.Clone(tt.want), "position")...)
+				expectSoFar(t, resumed, append(slices.Clone(tt.want), fmt.Sprintf("resumed %d", chambers))...)
+			})
+		})
+	}
+}
+
 // TestPositionEvents verifies that a client is told of its position with each
 // change it is sent and, when changes elsewhere move it on, with the next
 // heartbeat, once however many there were.

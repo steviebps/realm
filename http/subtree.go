@@ -1,6 +1,7 @@
 package http
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -489,10 +490,10 @@ func (s *subtreeStream) restart() {
 // update sends the views that pending changes affect and that differ from
 // what the client holds, and deleted for the paths that no longer hold a
 // chamber, then the client's position, or synced when the stream is resuming,
-// flushing them together. After a failed read the changes stay
-// pending. A new chamber that takes the subtree past its limit returns an
-// error wrapping storage.ErrSubtreeTooLarge, which ends the stream: the
-// client reconnects, and is refused as ListTree would.
+// flushing them together. After a failed read the changes stay pending.
+// Changes that take the subtree past its limit return an error wrapping
+// storage.ErrSubtreeTooLarge instead of sending a new chamber, which ends the
+// stream: the client reconnects, and is refused as ListTree would.
 func (s *subtreeStream) update(ctx context.Context) error {
 	if s.resyncDue {
 		return s.resync(ctx)
@@ -505,8 +506,9 @@ func (s *subtreeStream) update(ctx context.Context) error {
 	if !s.due() {
 		return nil
 	}
-	// tree holds the paths below the root that the held views lead to,
-	// built when the first new chamber is held, and again after a deletion
+	affected := s.affected()
+	// tree is what treeAfter returned at the first new chamber, or at one
+	// created since
 	var tree map[string]struct{}
 	sent := false
 	flush := func() error {
@@ -515,13 +517,10 @@ func (s *subtreeStream) update(ctx context.Context) error {
 		}
 		return nil
 	}
-	for _, p := range s.affected() {
+	for _, p := range affected {
 		v, err := s.views.view(ctx, p)
 		if err != nil {
-			if ferr := flush(); ferr != nil {
-				return ferr
-			}
-			return err
+			return cmp.Or(flush(), err)
 		}
 		h, held := s.held[p]
 		data, sum := v.event(s.principal)
@@ -532,7 +531,6 @@ func (s *subtreeStream) update(ctx context.Context) error {
 				continue
 			}
 			delete(s.held, p)
-			tree = nil
 			if !s.conn.buffer(jsonEvent("deleted", subtreeEvent{Path: p})) {
 				return errStreamGone
 			}
@@ -540,16 +538,12 @@ func (s *subtreeStream) update(ctx context.Context) error {
 		case held && h.sum == sum:
 			// unchanged, or failing as it did
 		default:
-			if !held && s.limit > 0 {
-				if tree == nil {
-					tree = s.heldTree()
+			if _, counted := tree[p]; !held && !counted && s.limit > 0 {
+				if tree, err = s.treeAfter(ctx, affected); err != nil {
+					return cmp.Or(flush(), err)
 				}
-				addTreePaths(tree, s.root, p)
 				if len(tree) > s.limit {
-					if err := flush(); err != nil {
-						return err
-					}
-					return fmt.Errorf("%w: %s has more than %d chambers below it", storage.ErrSubtreeTooLarge, s.root, s.limit)
+					return cmp.Or(flush(), fmt.Errorf("%w: %s has more than %d chambers below it", storage.ErrSubtreeTooLarge, s.root, s.limit))
 				}
 			}
 			// a view that cannot be built is sent with its error: the
@@ -576,15 +570,27 @@ func (s *subtreeStream) update(ctx context.Context) error {
 	return flush()
 }
 
-// heldTree returns the paths below the root that the held views lead to:
-// each held path below the root and each path between the root and it, the
-// paths storage.ListTree counts toward a subtree's limit.
-func (s *subtreeStream) heldTree() map[string]struct{} {
+// treeAfter returns the paths that storage.ListTree counts toward the
+// subtree's limit, as of the end of an update of affected: each path below the
+// root that holds a chamber or leads to one. affected is sorted, so a chamber
+// deleted may come after the new ones it makes room for.
+func (s *subtreeStream) treeAfter(ctx context.Context, affected []string) (map[string]struct{}, error) {
 	tree := make(map[string]struct{}, len(s.held))
 	for h := range s.held {
-		addTreePaths(tree, s.root, h)
+		if _, ok := slices.BinarySearch(affected, h); !ok {
+			addTreePaths(tree, s.root, h)
+		}
 	}
-	return tree
+	for _, p := range affected {
+		v, err := s.views.view(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		if v.Stored {
+			addTreePaths(tree, s.root, p)
+		}
+	}
+	return tree, nil
 }
 
 // addTreePaths adds to tree p, when it lies below root, and each path
