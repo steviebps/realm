@@ -3,7 +3,7 @@
 
 import { canonicalPath } from './path.js';
 import { isRecord, Listeners } from './snapshot.js';
-import { NotSubtreeError, parseRevision, RealmError, type Feed } from './transport.js';
+import { NotSubtreeError, parseRevision, RealmError, ResumeError, type Feed } from './transport.js';
 import type { Chamber } from './types.js';
 import { checkChamber } from './validate.js';
 
@@ -24,33 +24,52 @@ export interface View {
   readonly raw: string;
 }
 
+/** What a stream's chamber or deleted event makes of the view held for its path. */
+interface Change {
+  readonly path: string;
+  /** Undefined when it could not be built: the one held stays. */
+  readonly view?: View;
+  readonly deleted?: boolean;
+}
+
 /**
  * Holds the views of every chamber in a subtree, by path, and notifies
  * listeners when they change. It is the Feed a ServerClient with a path
  * template follows: a read replaces every view; an event stream sends every
- * view, then `synced`, then each change. A view that could not be built (an
- * entry with an `error`, or rules holding a flag the Go SDK would refuse to
- * read) keeps the one held for its path, if any. Data
- * that is not a subtree (from a server that does not support subtree reads,
- * say), or a read without the root's view, is refused and never replaces a
- * view.
+ * view (or, when it resumes, what changed after the position it was asked to
+ * continue from), then `synced`, then each change. A view that could not be
+ * built (an entry with an `error`, or rules holding a flag the Go SDK would
+ * refuse to read) keeps the one held for its path, if any. Data that is not a
+ * subtree (from a server that does not support subtree reads, say), or a read
+ * without the root's view, is refused and never replaces a view.
+ *
+ * The Go SDK follows the same rules (subtreeSync in pkg/subtree.go), which
+ * sdk/conformance/stream.json holds both to.
  */
 export class Subtree implements Feed {
   readonly query = 'subtree=true';
   readonly #root: string;
-  #views = new Map<string, View>();
+  // The view of each path; undefined for one whose view could not be built,
+  // and none was held of: its chamber is known of, but serves nothing.
+  readonly #views = new Map<string, View | undefined>();
+  #position: string | undefined;
   #loaded = false;
   readonly #listeners = new Listeners();
-  // The snapshot an event stream is sending, from its start until its first
-  // synced: each path's view, or undefined for one the server could not
-  // build.
-  #batch: Map<string, View | undefined> | undefined;
-  // The paths a stream has sent since its last synced, after its first.
-  readonly #seen = new Set<string>();
-  // Whether an event since the start of the stream or its last synced could
-  // not be read far enough to tell its path: then no path is known to be
-  // gone, and synced drops none.
-  #unknown = false;
+
+  // What the open stream has sent:
+
+  // Whether it was asked to continue from the position of the views held.
+  #continues = false;
+  // The changes it sent before its first synced, in order; undefined after it.
+  #staged: Change[] | undefined;
+  // The paths it sent since its last synced, built or not.
+  #sent = new Set<string>();
+  // Whether an event since its last synced could not be read far enough to
+  // tell its path: then the stream is not known to have sent every path.
+  #unread = false;
+  // Whether the views may lack a change it sent or left out. They then have
+  // no position until a whole snapshot arrives.
+  #lacking = false;
 
   // Called with each view the subtree starts holding.
   readonly #onView: ((view: View) => void) | undefined;
@@ -73,6 +92,15 @@ export class Subtree implements Feed {
     return this.#loaded;
   }
 
+  /**
+   * The position the views are complete up to, or undefined when that is not
+   * known: before the first load, when the server gave none, or when the
+   * views may lack a change.
+   */
+  get since(): string | undefined {
+    return this.#position;
+  }
+
   /** The view of the chamber at path (canonical, such as `/prod/`), if one is held. */
   get(path: string): View | undefined {
     return this.#views.get(path);
@@ -85,13 +113,14 @@ export class Subtree implements Feed {
 
   /**
    * Replaces every view with those of a subtree read's data (its
-   * `chambers`). It throws, keeping the views, when data is not a subtree
-   * or holds no view of the root, which the server always sends, so that a
-   * stray answer never wipes out every view.
+   * `chambers`), complete up to position. It throws, keeping the views, when
+   * data is not a subtree or holds no view of the root, which the server
+   * always sends, so that a stray answer never wipes out every view.
    */
-  set(data: unknown): void {
+  set(data: unknown, _revision?: number, position?: string): void {
     if (!isRecord(data) || !Array.isArray(data.chambers)) throw notSubtree();
-    const entries = new Map<string, View | undefined>();
+    const paths = new Set<string>();
+    const changes: Change[] = [];
     const unbuilt: Unbuilt[] = [];
     for (const item of data.chambers) {
       const path = entryPath(item);
@@ -99,18 +128,25 @@ export class Subtree implements Feed {
       const revision = isRecord(item) ? revisionOf(item.revision) : undefined;
       const view = entryView(item, path, revision);
       if (typeof view === 'string') unbuilt.push({ path, error: view });
-      entries.set(path, typeof view === 'string' ? undefined : view);
+      paths.add(path);
+      changes.push({ path, view: typeof view === 'string' ? undefined : view });
     }
-    if (!entries.has(this.#root)) throw notSubtree(`it holds no view of its root ${this.#root}`);
-    this.#replace(entries, true);
+    if (!paths.has(this.#root)) throw notSubtree(`it holds no view of its root ${this.#root}`);
+    this.#apply(changes, paths);
+    this.#position = position;
     this.#onUnbuilt?.(unbuilt);
   }
 
-  /** Starts a new event stream, which first sends the whole subtree. */
-  open(): void {
-    this.#batch = new Map();
-    this.#seen.clear();
-    this.#unknown = false;
+  /**
+   * Starts a new event stream, which was asked to continue from since, the
+   * position the views had then, or for every view.
+   */
+  open(since?: string): void {
+    this.#continues = since !== undefined;
+    this.#staged = [];
+    this.#sent = new Set();
+    this.#unread = false;
+    this.#lacking = false;
   }
 
   /**
@@ -118,7 +154,8 @@ export class Subtree implements Feed {
    * brings the views up to date: `synced`, and each change after the
    * stream's first `synced`. It throws for an event it cannot use, keeping
    * the view held for its path: one that is not JSON or names no path, or
-   * a view that could not be built.
+   * a view that could not be built. It throws a ResumeError for a `synced`
+   * that shows the stream did not continue from the views held.
    */
   event(name: string, raw: string, revision: number | undefined): boolean {
     switch (name) {
@@ -128,64 +165,30 @@ export class Subtree implements Feed {
         try {
           view = entryView(data, path, revision);
         } catch (e) {
-          // Its path stays as it was.
-          this.#sent(path, undefined);
+          this.#change({ path });
           throw e;
         }
         if (typeof view === 'string') {
-          // Its path stays as it was, and the stream reports why, as the Go
-          // SDK logs it.
-          this.#sent(path, undefined);
+          this.#change({ path });
+          // the stream reports why, as the Go SDK logs it
           throw new RealmError(`the chamber view of ${path} was not built (${view}); keeping the last one received`);
         }
-        this.#sent(path, view);
-        if (this.#batch) return false;
-        if (view) {
-          const held = this.#views.get(path);
-          if (!same(held, view)) {
-            this.#views.set(path, view);
-            this.#onView?.(view);
-          }
-          // An unchanged view may come at another revision.
-          if (held?.raw !== view.raw) this.#listeners.notify();
-        }
-        return true;
+        return this.#change({ path, view });
       }
-      case 'deleted': {
-        const { path } = this.#read(raw);
-        if (this.#batch) {
-          this.#batch.delete(path);
-          return false;
+      case 'deleted':
+        return this.#change({ path: this.#read(raw).path, deleted: true });
+      case 'position': {
+        const data: unknown = JSON.parse(raw);
+        const position = isRecord(data) ? data.position : undefined;
+        if (typeof position !== 'string' || position === '') {
+          throw new RealmError('the server sent a position event without a "position"');
         }
-        this.#seen.delete(path);
-        if (this.#views.delete(path)) this.#listeners.notify();
-        return true;
+        if (!this.#staged && !this.#lacking) this.#position = position;
+        return false;
       }
-      case 'synced': {
-        // The stream is known to have sent every path only when none went
-        // unread and it sent at least the views synced counts (which
-        // include those the server could not build); otherwise the paths
-        // it did not send are kept. The Go SDK follows the same rule
-        // (sdk/conformance/stream.json).
-        const counted = syncedCount(raw);
-        const sentCount = this.#batch ? this.#batch.size : this.#seen.size;
-        const complete = !this.#unknown && (counted === undefined || sentCount >= counted);
-        if (this.#batch) {
-          const batch = this.#batch;
-          this.#batch = undefined;
-          this.#replace(batch, complete);
-        } else if (complete) {
-          // A resync: the whole subtree again, applied as it arrived.
-          let dropped = false;
-          for (const path of [...this.#views.keys()]) {
-            if (!this.#seen.has(path)) dropped = this.#views.delete(path) || dropped;
-          }
-          if (dropped) this.#listeners.notify();
-        }
-        this.#seen.clear();
-        this.#unknown = false;
+      case 'synced':
+        this.#synced(raw);
         return true;
-      }
       default:
         // newer servers may send other events
         return false;
@@ -198,70 +201,127 @@ export class Subtree implements Feed {
   // stream: the server does not stream subtrees.
   #read(raw: string): { path: string; data: unknown } {
     let data: unknown;
+    let path: string | undefined;
     try {
       data = JSON.parse(raw);
+      path = entryPath(data);
+      if (path === undefined) throw notSubtree('an event has no "path"');
     } catch (e) {
-      this.#unknown = true;
+      this.#unread = true;
+      this.#lacking = true;
+      // while changes are staged, the views held are as complete as they were
+      if (!this.#staged) this.#position = undefined;
       throw e;
-    }
-    const path = entryPath(data);
-    if (path === undefined) {
-      this.#unknown = true;
-      throw notSubtree('an event has no "path"');
     }
     return { path, data };
   }
 
-  // sent records that the stream sent path, with view (undefined: keep the
-  // view held for it).
-  #sent(path: string, view: View | undefined): void {
-    if (this.#batch) this.#batch.set(path, view);
-    else this.#seen.add(path);
+  // change records a change the stream sent, and applies it unless it is
+  // staged; it reports whether it applied it.
+  #change(change: Change): boolean {
+    if (change.deleted) this.#sent.delete(change.path);
+    else this.#sent.add(change.path);
+    if (this.#staged) {
+      this.#staged.push(change);
+      return false;
+    }
+    this.#apply([change]);
+    return true;
   }
 
-  // replace makes entries the views, keeping the view held for a path whose
-  // entry is undefined (the server could not build it) and, unless
-  // complete, for paths entries leaves out; it notifies listeners of any
-  // change, and of the first load.
-  #replace(entries: Map<string, View | undefined>, complete: boolean): void {
-    const previous = this.#views;
-    const next = new Map<string, View>();
+  // synced applies a synced event, and before it, what is staged. A snapshot
+  // drops the paths it did not send, but only when it is known to have sent
+  // every one: none went unread, and it sent at least as many as the event
+  // counts (which includes views the server could not build). A stream that
+  // resumed left out what did not change, so it drops none; when its count is
+  // missing, or is not that of the paths held, it may not have continued from
+  // the views held. Then synced throws a ResumeError, and leaves them without
+  // a position, so that the next stream sends every view.
+  #synced(raw: string): void {
+    // had an event that cannot be read said that the stream resumed, the
+    // stream left paths out
+    const { chambers, resumed, position } = readSynced(raw) ?? { resumed: this.#continues && !!this.#staged };
+    const sent = this.#sent;
+    if (!resumed) this.#lacking = this.#unread || (chambers !== undefined && sent.size < chambers);
+    const changes = this.#staged ?? [];
+    this.#staged = undefined;
+    this.#sent = new Set();
+    this.#unread = false;
+    this.#position = undefined;
+    this.#apply(changes, resumed || this.#lacking ? undefined : sent);
+    if (resumed && chambers !== this.#views.size) {
+      throw new ResumeError(
+        `the stream resumed with ${chambers ?? 'an unknown number of'} chambers, and the client knows of ${this.#views.size}; asking for every view again`,
+      );
+    }
+    if (!this.#lacking) this.#position = position;
+  }
+
+  // apply applies changes to the views, in order, then drops every path not
+  // in only, when it is given. It notifies listeners of any change to what the
+  // views serve, and of the first load.
+  #apply(changes: readonly Change[], only?: ReadonlySet<string>): void {
     let changed = !this.#loaded;
-    for (const [path, entry] of entries) {
-      const held = previous.get(path);
-      // keep the held view when it is the same, so what is cached on its
-      // chamber's objects stays
-      const view = entry === undefined || same(held, entry) ? held : entry;
-      if (!view) continue;
-      next.set(path, view);
-      if (view !== held) this.#onView?.(view);
-      if (held?.raw !== view.raw) changed = true;
+    const added: View[] = [];
+    for (const c of changes) {
+      const held = this.#views.get(c.path);
+      if (c.deleted) {
+        this.#views.delete(c.path);
+        if (held) changed = true;
+      } else if (!c.view || same(held, c.view)) {
+        // keep the held view when it is the same, so what is cached on its
+        // chamber's objects stays
+        this.#views.set(c.path, held);
+      } else {
+        this.#views.set(c.path, c.view);
+        added.push(c.view);
+        // an unchanged view may come at another revision
+        if (held?.raw !== c.view.raw) changed = true;
+      }
     }
-    for (const [path, view] of previous) {
-      if (next.has(path)) continue;
-      if (complete) changed = true;
-      else next.set(path, view);
+    if (only) {
+      for (const [path, view] of this.#views) {
+        if (only.has(path)) continue;
+        this.#views.delete(path);
+        if (view) changed = true;
+      }
     }
-    this.#views = next;
     this.#loaded = true;
+    for (const view of added) this.#onView?.(view);
     if (changed) this.#listeners.notify();
   }
 }
 
 // same reports whether held is view: the same rules at the same revision.
-function same(held: View | undefined, view: View): held is View {
+function same(held: View | undefined, view: View): boolean {
   return held !== undefined && held.raw === view.raw && held.revision === view.revision;
 }
 
-// syncedCount returns the views a synced event says the snapshot held (its
-// `chambers`), or undefined when it does not say.
-function syncedCount(raw: string): number | undefined {
+/** The data of a synced event. */
+interface Synced {
+  /** Undefined when the event does not count them. */
+  readonly chambers?: number;
+  readonly resumed: boolean;
+  readonly position?: string;
+}
+
+// readSynced returns the data of a synced event, or undefined when it cannot
+// be read. A field of another type cannot, as in the Go SDK: a `resumed` taken
+// for missing would drop every view the stream left out.
+function readSynced(raw: string): Synced | undefined {
+  let data: unknown;
   try {
-    const data: unknown = JSON.parse(raw);
-    return isRecord(data) && typeof data.chambers === 'number' ? data.chambers : undefined;
+    data = JSON.parse(raw);
   } catch {
     return undefined;
   }
+  if (!isRecord(data)) return undefined;
+  const chambers = data.chambers ?? undefined;
+  const resumed = data.resumed ?? false;
+  const position = data.position ?? '';
+  if (chambers !== undefined && typeof chambers !== 'number') return undefined;
+  if (typeof resumed !== 'boolean' || typeof position !== 'string') return undefined;
+  return { chambers, resumed, position: position || undefined };
 }
 
 function notSubtree(why = 'the response holds no "chambers"'): NotSubtreeError {

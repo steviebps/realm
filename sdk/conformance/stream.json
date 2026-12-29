@@ -168,6 +168,45 @@
       "views": {"/r/": "r2", "/r/y/": "y"}
     },
     {
+      "name": "a path deleted during a snapshot does not count as sent",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}],
+      "events": [
+        {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+        {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}}}},
+        {"event": "deleted", "data": {"path": "/r/x/"}},
+        {"event": "synced", "data": {"chambers": 2}}
+      ],
+      "views": {"/r/": "r2", "/r/y/": "y"}
+    },
+    {
+      "name": "a path whose view could not be built counts as sent",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}, {"path": "/r/z/", "rules": {"msg": {"type": "string", "value": "z"}}}],
+      "events": [
+        {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+        {"event": "chamber", "data": {"path": "/r/x/", "error": "broken"}},
+        {"event": "chamber", "data": {"path": "/r/y/", "rules": null}},
+        {"event": "synced", "data": {"chambers": 3}}
+      ],
+      "views": {"/r/": "r2", "/r/x/": "x", "/r/y/": "y"}
+    },
+    {
+      "name": "a snapshot begins afresh, whatever the stream before it had sent",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}, {"path": "/r/y/", "rules": {"msg": {"type": "string", "value": "y"}}}],
+      "streams": [
+        {"events": [
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+          {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}}}},
+          {"event": "chamber", "data": "{not json"}
+        ]},
+        {"events": [
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r3"}}}},
+          {"event": "synced", "data": {"chambers": 1, "position": "p1"}}
+        ]},
+        {"since": "p1", "events": []}
+      ],
+      "views": {"/r/": "r3"}
+    },
+    {
       "name": "a stream continues from the position of the read, and the next from that of its synced",
       "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
       "position": "p1",
@@ -221,7 +260,8 @@
         {"since": "p1", "events": [
           {"event": "synced", "data": {"chambers": 1, "resumed": true, "position": "p2"}},
           {"event": "position", "data": "{not json"},
-          {"event": "position", "data": {}}
+          {"event": "position", "data": {}},
+          {"event": "position", "data": {"position": ""}}
         ]},
         {"since": "p2", "events": []}
       ],
@@ -507,6 +547,19 @@
       "views": {"/r/": "r", "/r/x/": "x2"}
     },
     {
+      "name": "a synced with a field of another type is one that cannot be read",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "closes": true, "events": [
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+          {"event": "synced", "data": {"chambers": 1, "resumed": "yes", "position": "p2"}}
+        ]},
+        {"events": []}
+      ],
+      "views": {"/r/": "r2", "/r/x/": "x"}
+    },
+    {
       "name": "a synced that cannot be read, after asking for everything, is one without a count or a position",
       "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
       "streams": [
@@ -516,6 +569,20 @@
           {"event": "position", "data": {"position": "p1"}}
         ]},
         {"since": "p1", "events": []}
+      ],
+      "views": {"/r/": "r2"}
+    },
+    {
+      "name": "a resync whose synced cannot be read is one without a count or a position",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "position": "p1",
+      "streams": [
+        {"since": "p1", "events": [
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p2"}},
+          {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+          {"event": "synced", "data": "{not json"}
+        ]},
+        {"events": []}
       ],
       "views": {"/r/": "r2"}
     },
@@ -633,7 +700,10 @@
         {"events": [
           {"read": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}], "position": "p3"}
         ]},
-        {"since": "p3", "events": []}
+        {"since": "p3", "events": [
+          {"event": "synced", "data": {"chambers": 2, "resumed": true, "position": "p4"}}
+        ]},
+        {"since": "p4", "events": []}
       ],
       "views": {"/r/": "r2", "/r/x/": "x"}
     }

@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RealmError, ServerClient, type EvaluationContext } from '../src/index.js';
-import { Subtree } from '../src/subtree.js';
-import { NotSubtreeError } from '../src/transport.js';
+import { Subtree, type View } from '../src/subtree.js';
+import { endsStream, NotSubtreeError } from '../src/transport.js';
 import { parseTemplate } from '../src/template.js';
 import { defined } from './defined.js';
 import { errorSpy, fetchFrom } from './fake-realm.js';
@@ -22,13 +22,20 @@ const conformance = JSON.parse(readFileSync(new URL('../../conformance/subtree.j
   invalidTemplates: string[];
 };
 
+/** An event a stream sends or, with read, a poll that arrives while it is open. */
+type StreamCaseEvent =
+  | { read?: undefined; event: string; id?: string; data: unknown }
+  | { read: unknown[]; position?: string };
+
 // How a stream's events change the views held; the Go SDK runs these too
 // (pkg/stream_conformance_test.go).
 const streamCases = JSON.parse(readFileSync(new URL('../../conformance/stream.json', import.meta.url), 'utf8')) as {
   cases: {
     name: string;
     held: unknown[];
-    events: { event: string; id?: string; data: unknown }[];
+    position?: string;
+    events?: StreamCaseEvent[];
+    streams?: { since?: string; events: StreamCaseEvent[]; closes?: boolean }[];
     views: Record<string, string>;
     revisions?: Record<string, number>;
   }[];
@@ -588,6 +595,72 @@ describe('ServerClient with a path template', () => {
   });
 });
 
+describe('ServerClient resuming streams', () => {
+  it('asks each stream to continue from the position it holds, and for every view when one did not', async () => {
+    vi.useFakeTimers();
+    cleanup.push(() => vi.useRealTimers());
+    shortestWaits();
+    const root = view('/prod/tenants/');
+    const tenant = (beta: boolean) => view('/prod/tenants/t-1/', undefined, beta);
+    const realm = fakeRealm(() =>
+      Response.json({ data: { chambers: [root, tenant(false)] } }, { headers: { 'X-Realm-Position': 'p&1' } }),
+    );
+    const onError = errorSpy();
+    const c = client(realm.fetch, { streaming: true, onError });
+    await c.start();
+    const changed = vi.fn();
+    c.subscribe(changed);
+    await vi.waitFor(() => expect(realm.streams).toHaveLength(1));
+    const watch = '/v1/chambers/prod/tenants/?subtree=true&watch=true';
+    expect(realm.requests).toEqual(['/v1/chambers/prod/tenants/?subtree=true', `${watch}&since=p%261`]);
+
+    // nothing changed since
+    realm.stream().send('synced', { chambers: 2, resumed: true, position: 'p&2' });
+    realm.stream().send('position', { position: 'p&3' });
+    // reported, and the last position stays
+    realm.stream().send('position', {});
+    await realm.stream().handled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]?.[0].message).toBe('the server sent a position event without a "position"');
+    expect(changed).not.toHaveBeenCalled();
+    realm.stream().end();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(realm.requests.at(-1)).toBe(`${watch}&since=p%263`);
+
+    // what changed applies, but the client then knows of too few chambers
+    realm.stream().chamber(tenant(true));
+    realm.stream().send('synced', { chambers: 3, resumed: true, position: 'p&4' });
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+    expect(onError.mock.calls[1]?.[0].message).toBe(
+      'the stream resumed with 3 chambers, and the client knows of 2; asking for every view again',
+    );
+    expect(c.bool('beta', ctx('t-1'), false)).toBe(true);
+    expect(changed).toHaveBeenCalledTimes(1);
+
+    // it asks for every view after the shortest wait, as this stream delivered
+    await vi.advanceTimersByTimeAsync(500);
+    expect(realm.requests.at(-1)).toBe(watch);
+    realm.stream().chamber(root);
+    realm.stream().chamber(tenant(false));
+    realm.stream().send('synced', { chambers: 2, position: 'p&5' });
+    await vi.waitFor(() => expect(c.bool('beta', ctx('t-1'), true)).toBe(false));
+    realm.stream().end();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(realm.requests.at(-1)).toBe(`${watch}&since=p%265`);
+
+    // what cannot be read may have said that the stream resumed
+    realm.stream().send('synced', '{not json');
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(3));
+    expect(onError.mock.calls[2]?.[0].message).toBe(
+      'the stream resumed with an unknown number of chambers, and the client knows of 2; asking for every view again',
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(realm.requests.at(-1)).toBe(watch);
+    expect(c.chamberPath(ctx('t-1'))).toBe('/prod/tenants/t-1/');
+    expect(realm.requests).toHaveLength(6);
+  });
+});
+
 describe('ServerClient with a path', () => {
   it('reads one chamber, and reports its path once it has arrived', async () => {
     const realm = fakeRealm(() => ({ rules: { beta: { type: 'boolean', value: true } } }));
@@ -656,25 +729,69 @@ describe('ServerClient path and template modes', () => {
   });
 });
 
+describe('Subtree', () => {
+  it('tells its listeners of changes only, and keeps the chambers that did not change', () => {
+    const onView = vi.fn<(v: View) => void>();
+    const subtree = new Subtree('/r/', onView);
+    const changed = vi.fn();
+    subtree.subscribe(changed);
+    const send = (event: string, data: unknown, revision?: number) => subtree.event(event, JSON.stringify(data), revision);
+
+    // the first load, though it brings no view
+    subtree.set({ chambers: [{ path: '/r/', error: 'broken' }] });
+    expect(subtree.loaded).toBe(true);
+    expect(changed).toHaveBeenCalledTimes(1);
+    subtree.set({ chambers: [view('/r/', 1), view('/r/x/', 2)] });
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(onView.mock.calls.map(([v]) => v.path)).toEqual(['/r/', '/r/x/']);
+
+    // a stream that resumed may send what the client has, and the deletion of what it has not
+    const chamber = subtree.get('/r/x/')?.chamber;
+    subtree.open('p1');
+    expect(send('chamber', view('/r/x/'), 2)).toBe(false);
+    expect(send('deleted', { path: '/r/y/' })).toBe(false);
+    expect(send('synced', { chambers: 2, resumed: true, position: 'p2' })).toBe(true);
+    expect(send('deleted', { path: '/r/y/' })).toBe(true);
+    expect(subtree.get('/r/x/')?.chamber).toBe(chamber);
+    // a position brings no data
+    expect(send('position', { position: 'p3' })).toBe(false);
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(onView).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('subtree stream conformance', () => {
   it.each(streamCases.cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
     // the root: the shortest path held
     const held = (c.held as { path: string }[]).map((h) => h.path);
     const subtree = new Subtree(held.length === 0 ? '/' : held.reduce((a, b) => (b.length < a.length ? b : a)));
-    if (held.length > 0) subtree.set({ chambers: c.held });
-    subtree.open();
-    for (const ev of c.events) {
-      const raw = typeof ev.data === 'string' ? ev.data : JSON.stringify(ev.data);
-      try {
-        subtree.event(ev.event, raw, ev.id === undefined ? undefined : Number(ev.id));
-      } catch {
-        // an event the SDK cannot use is skipped; only the views count
+    if (held.length > 0) subtree.set({ chambers: c.held }, undefined, c.position);
+    const streams = c.streams ?? [{ events: defined(c.events) }];
+    for (const [i, stream] of streams.entries()) {
+      expect(subtree.since, `the position stream ${i + 1} continues from`).toBe(stream.since);
+      subtree.open(stream.since);
+      for (const [j, ev] of stream.events.entries()) {
+        if (ev.read) {
+          subtree.set({ chambers: ev.read }, undefined, ev.position);
+          continue;
+        }
+        const raw = typeof ev.data === 'string' ? ev.data : JSON.stringify(ev.data);
+        let ended = false;
+        try {
+          subtree.event(ev.event, raw, ev.id === undefined ? undefined : Number(ev.id));
+        } catch (e) {
+          // an event the SDK cannot use is skipped, unless it ends the stream
+          ended = endsStream(e);
+        }
+        // without streams, only the views count
+        if (c.streams) expect(ended, `stream ${i + 1} ends at event ${j + 1}`).toBe(!!stream.closes && j === stream.events.length - 1);
       }
     }
 
     // every path the case mentions is held exactly when it expects a view
     const paths = new Set<string>(Object.keys(c.views));
-    for (const entry of [...c.held, ...c.events.map((e) => e.data)]) {
+    const mentioned = streams.flatMap((s) => s.events.flatMap((e) => e.read ?? [e.data]));
+    for (const entry of [...c.held, ...mentioned]) {
       const path = (entry as { path?: unknown } | null)?.path;
       if (typeof path === 'string') paths.add(path);
     }
