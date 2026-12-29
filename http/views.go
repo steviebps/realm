@@ -43,10 +43,10 @@ func (b builtView) event(p *auth.Principal) ([]byte, [sha256.Size]byte) {
 var sharedViewsTTL = 30 * time.Second
 
 // maxSharedReads bounds what one generation of shared reads holds of each
-// kind (chambers read, views, encoded chambers, scans). Past it, a read is
-// made for its caller alone, so the reads anyone may ask for cannot grow the
-// server's memory without bound; a server's streams and evaluations seldom
-// need as many paths between two changes.
+// kind (see viewGeneration). Past it, a read is made for its caller alone, so
+// the reads anyone may ask for cannot grow the server's memory without bound; a
+// server's streams and evaluations seldom need as many paths between two
+// changes.
 var maxSharedReads = 50_000
 
 // sharedViews builds views for subtree streams. A write high in the tree
@@ -91,8 +91,8 @@ type viewGeneration struct {
 	chambers map[string]*sharedCall[encodedChamber]
 	// scans holds, by root, the scans that filled layers (see prefill).
 	scans map[string]*sharedCall[struct{}]
-	// trees holds, by root, the paths below it (see tree).
-	trees map[string]*sharedCall[[]string]
+	// listings holds, by root, what subtrees.sharedList returns.
+	listings map[string]*sharedCall[listing]
 }
 
 type sharedCall[T any] struct {
@@ -109,7 +109,7 @@ func (s *sharedViews) generation() *viewGeneration {
 	if s.cur != nil && s.cur.gen >= gen {
 		return s.cur
 	}
-	s.cur = &viewGeneration{gen: gen, layers: map[string]*sharedCall[storage.Layer]{}, views: map[string]*sharedCall[builtView]{}, chambers: map[string]*sharedCall[encodedChamber]{}, scans: map[string]*sharedCall[struct{}]{}, trees: map[string]*sharedCall[[]string]{}}
+	s.cur = &viewGeneration{gen: gen, layers: map[string]*sharedCall[storage.Layer]{}, views: map[string]*sharedCall[builtView]{}, chambers: map[string]*sharedCall[encodedChamber]{}, scans: map[string]*sharedCall[struct{}]{}, listings: map[string]*sharedCall[listing]{}}
 	if s.expiry == nil {
 		s.expiry = time.AfterFunc(sharedViewsTTL, func() {
 			s.mu.Lock()
@@ -174,16 +174,6 @@ func (s *sharedViews) layer(ctx context.Context, p string) (storage.Layer, error
 			logging.Ctx(ctx).WarnCtx(ctx).Str("path", p).Str("error", err.Error()).Msg("a shared read of the chamber failed; its streams will retry")
 		}
 		return l, err
-	})
-}
-
-// tree returns root and every path below it that holds or leads to a
-// chamber, as storage.ListTree does with limit, which must be the same for
-// every caller. Streams of the same root share the listing, so the caller
-// must not change it.
-func (s *sharedViews) tree(ctx context.Context, root string, limit int) ([]string, error) {
-	return shared(ctx, s, func(g *viewGeneration) map[string]*sharedCall[[]string] { return g.trees }, root, func(ctx context.Context, _ *viewGeneration) ([]string, error) {
-		return storage.ListTree(ctx, s.chambers.Store(), root, limit)
 	})
 }
 

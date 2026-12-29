@@ -107,6 +107,16 @@ func changesOf(r Revision) []Change {
 	return changes
 }
 
+// addChange returns revisions, which are in order, with a change of key by the
+// revision rev: the last of them, or a later one.
+func addChange(revisions []Revision, rev uint64, key string) []Revision {
+	if n := len(revisions); n > 0 && revisions[n-1].Rev == rev {
+		revisions[n-1].Keys = append(revisions[n-1].Keys, key)
+		return revisions
+	}
+	return append(revisions, Revision{Rev: rev, Keys: []string{key}})
+}
+
 // caughtUp records that the Watch has every change the backend committed.
 func (w *feedWatch) caughtUp() {
 	w.caughtUpAt.Store(time.Now().UnixNano())

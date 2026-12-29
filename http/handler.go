@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -271,16 +270,13 @@ func followChanges(ctx context.Context, strg storage.Storage, hear func(storage.
 }
 
 // announcer returns a function that announces what a revision of the storage
-// changed: the chambers to brk, and every key to hooks.
+// changed to brk and hooks.
 func announcer(brk *broker, hooks *webhooks.Webhooks) func(storage.Revision) {
 	return func(r storage.Revision) {
 		if r.Missed {
 			hooks.Wake("/")
 		}
 		hooks.Wake(r.Keys...)
-		// metadata is never a chamber: announcing it would wake every subtree
-		// watch at / and discard the shared reads (sharedViews)
-		r.Keys = slices.DeleteFunc(slices.Clone(r.Keys), storage.IsReservedPath)
 		brk.Announce(r)
 	}
 }

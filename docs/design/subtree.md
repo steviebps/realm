@@ -366,7 +366,8 @@ turn resuming off (`resumeStreamsFor` at `"0"`) for as long as a position lasts,
   below the root (refusing a subtree over the cap with `413`), and only then
   asks what changed after the position, so that the answer covers everything
   the listing saw. It waits for its feed, and reads only the views it has to
-  send.
+  send. Streams that resume between two changes share one listing, because the
+  clients of a replica that went away all come back at once.
 - **A counter**, `realm.server.streams.resumes`, counts the streams opened
   with `since` by `outcome`: `resumed`, `behind` (a `503`), or the reason
   everything was sent. Without it, a server that never manages to resume
@@ -377,11 +378,13 @@ turn resuming off (`resumeStreamsFor` at `"0"`) for as long as a position lasts,
 | 10,000 chambers of 20 flags | Full snapshot | Resumed, nothing changed |
 |---|---|---|
 | Time, when only this stream reads the views | 1 s | 13 ms on Postgres; 0.1 s on etcd, nearly all of it waiting for the replay |
-| Time, when other streams read them too | 0.1 to 0.2 s | the same |
+| Time, when other streams read them too | 0.1 to 0.2 s | 2 ms on Postgres; 0.1 s on etcd |
 | Sent, gzipped | 240 KB | under 1 KB |
 
 With 100 chambers changed, a resumed stream took 50 ms on Postgres and 0.2 s on
-etcd. All were measured on a 4-core cloud machine that also ran the database.
+etcd. When 500 clients resumed at once, all had resumed after 0.3 s on Postgres
+and 0.9 s on etcd. All were measured on a 4-core cloud machine that also ran the
+database.
 
 - With the 6-hour limit, about 1 reconnect in 16 still sends everything.
 - Each change sends each stream one more event, of about 70 bytes. A quiet

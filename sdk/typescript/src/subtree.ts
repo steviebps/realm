@@ -200,12 +200,11 @@ export class Subtree implements Feed {
   // went unread; a NotSubtreeError, for an event without a path, ends the
   // stream: the server does not stream subtrees.
   #read(raw: string): { path: string; data: unknown } {
-    let data: unknown;
-    let path: string | undefined;
     try {
-      data = JSON.parse(raw);
-      path = entryPath(data);
+      const data: unknown = JSON.parse(raw);
+      const path = entryPath(data);
       if (path === undefined) throw notSubtree('an event has no "path"');
+      return { path, data };
     } catch (e) {
       this.#unread = true;
       this.#lacking = true;
@@ -213,7 +212,6 @@ export class Subtree implements Feed {
       if (!this.#staged) this.#position = undefined;
       throw e;
     }
-    return { path, data };
   }
 
   // change records a change the stream sent, and applies it unless it is

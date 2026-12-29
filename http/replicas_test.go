@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -154,9 +153,7 @@ func TestReplicasResumeEachOthersStreams(t *testing.T) {
 			// what is sent up to synced, and returns the position it gives
 			resume := func(base, position string, want ...string) string {
 				t.Helper()
-				events, end := openStreamOf(t, http.DefaultClient, base+watch+"&since="+url.QueryEscape(position))
-				defer end()
-				got, last := eventsUntil(t, events, "synced")
+				got, last := visit(t, http.DefaultClient, since(base+watch, position))
 				if !slices.Equal(got, want) {
 					t.Errorf("after %s:\n  %q\nwant\n  %q", position, got, want)
 				}
@@ -215,9 +212,10 @@ func TestReplicasResumeEachOthersStreams(t *testing.T) {
 // subtree before their first stream.
 func TestReplicasResumeFromReads(t *testing.T) {
 	forEachSharedBackend(t, func(t *testing.T, a, b *httptest.Server) {
+		const watch = "/v1/chambers/app/?subtree=true&watch=true"
 		putChamber(t, a.URL, "app/api", `{"rules":{}}`)
 		// a stream synced after the write shows that a has heard of it
-		events, end := openStreamOf(t, http.DefaultClient, a.URL+"/v1/chambers/app/?subtree=true&watch=true")
+		events, end := openStreamOf(t, http.DefaultClient, a.URL+watch)
 		untilSynced(t, events)
 		putChamber(t, a.URL, "app/web", `{"rules":{}}`)
 		eventsUntil(t, events, "position")
@@ -229,9 +227,7 @@ func TestReplicasResumeFromReads(t *testing.T) {
 			t.Fatalf("read %d views at position %q", len(views), position)
 		}
 		putChamber(t, b.URL, "app/api", `{"rules":{"beta":{"type":"boolean","value":true}}}`)
-		events, end = openStreamOf(t, http.DefaultClient, b.URL+"/v1/chambers/app/?subtree=true&watch=true&since="+url.QueryEscape(position))
-		defer end()
-		got, _ := eventsUntil(t, events, "synced")
+		got, _ := visit(t, http.DefaultClient, since(b.URL+watch, position))
 		if want := []string{"chamber /app/api/={beta:true}", "resumed 3"}; !slices.Equal(got, want) {
 			t.Errorf("events = %q, want %q", got, want)
 		}

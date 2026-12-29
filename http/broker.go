@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -68,16 +69,11 @@ type subscription struct {
 	tree bool
 
 	mu sync.Mutex
-	// dirty holds the paths changed since the subscriber last took them.
+	// dirty holds the paths changed since the subscriber last took them, at
+	// most maxDirtyPaths.
 	dirty map[string]struct{}
-	// overflow is set once more paths changed than dirty may hold before
-	// the subscriber took them (see maxDirtyPaths).
-	overflow bool
-	// missed is set when changes may have been missed since the subscriber
-	// last took them.
-	missed bool
-	// heard is the broker's, as of the last change recorded here.
-	heard uint64
+	// changes is what the next Take returns, but for the paths in dirty.
+	changes treeChanges
 }
 
 // maxDirtyPaths bounds the changed paths a subtree subscription records
@@ -111,9 +107,9 @@ func (s *subscription) hear(r storage.Revision) bool {
 			s.record(p)
 		}
 	}
-	s.missed = s.missed || r.Missed
+	s.changes.missed = s.changes.missed || r.Missed
 	if r.Rev != 0 {
-		s.heard = r.Rev
+		s.changes.heard = r.Rev
 	}
 	return affected
 }
@@ -121,7 +117,7 @@ func (s *subscription) hear(r storage.Revision) bool {
 // record notes, for a subtree subscription, that path changed. The caller
 // holds s.mu.
 func (s *subscription) record(path string) {
-	if s.overflow {
+	if s.changes.overflow {
 		return
 	}
 	if _, ok := s.dirty[path]; ok {
@@ -129,7 +125,7 @@ func (s *subscription) record(path string) {
 	}
 	if len(s.dirty) >= maxDirtyPaths {
 		// the subscriber will look at everything: the paths no longer matter
-		s.overflow = true
+		s.changes.overflow = true
 		clear(s.dirty)
 		return
 	}
@@ -171,12 +167,10 @@ func (t *treeSubscription) Take() treeChanges {
 	s := t.sub
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c := treeChanges{paths: make([]string, 0, len(s.dirty)), overflow: s.overflow, missed: s.missed, heard: s.heard}
-	for p := range s.dirty {
-		c.paths = append(c.paths, p)
-	}
+	c := s.changes
+	c.paths = slices.AppendSeq(make([]string, 0, len(s.dirty)), maps.Keys(s.dirty))
 	clear(s.dirty)
-	s.overflow, s.missed = false, false
+	s.changes = treeChanges{heard: c.heard}
 	return c
 }
 
@@ -234,7 +228,7 @@ func (b *broker) add(sub *subscription, public bool) (_ func(), ok bool) {
 	id := b.next
 	b.next++
 	b.subs[id] = sub
-	sub.heard = b.heard
+	sub.changes.heard = b.heard
 	if public {
 		b.public++
 	}
@@ -256,18 +250,12 @@ func (b *broker) add(sub *subscription, public bool) (_ func(), ok bool) {
 	return unsubscribe, true
 }
 
-// Notify announces one change of the chambers at changedPaths, as Announce
-// does, when the revision it made is not known.
-func (b *broker) Notify(changedPaths ...string) {
-	b.Announce(storage.Revision{Keys: changedPaths})
-}
-
-// Announce announces what a revision of the storage changed, whose keys are
-// all paths of chambers: it wakes every subscriber whose watched path is at or
-// below one of them, and every subtree subscriber whose root is above one; or
-// every subscriber, when changes may have been missed. Subtree subscribers
-// also record what affects them (see treeSubscription.Take), all of it before
-// they are signaled, so a subscriber woken by the change takes it whole.
+// Announce announces what a revision of the storage changed: it wakes every
+// subscriber whose watched path is at or below a chamber it changed, and every
+// subtree subscriber whose root is above one; or every subscriber, when changes
+// may have been missed. Subtree subscribers also record what affects them (see
+// treeSubscription.Take), all of it before they are signaled, so a subscriber
+// woken by the change takes it whole.
 //
 // A watcher on "/a/b/" is affected by a write to "/a/" (its inherited view may
 // change) but not by a write to "/a/b/c/". Matching is therefore a prefix test:
@@ -278,9 +266,13 @@ func (b *broker) Notify(changedPaths ...string) {
 // One may be lower than the last, with changes missed, when the storage went
 // back to an earlier revision; it is 0 when it is not known.
 func (b *broker) Announce(r storage.Revision) {
-	changed := make([]string, len(r.Keys))
-	for i, p := range r.Keys {
-		changed[i] = utils.EnsureTrailingSlash(p)
+	changed := make([]string, 0, len(r.Keys))
+	for _, p := range r.Keys {
+		// metadata is never a chamber: it would wake every subtree watch at /
+		// and discard the shared reads (sharedViews)
+		if !storage.IsReservedPath(p) {
+			changed = append(changed, utils.EnsureTrailingSlash(p))
+		}
 	}
 	r.Keys = changed
 	if r.Missed || len(r.Keys) > 0 {

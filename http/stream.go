@@ -3,6 +3,7 @@ package http
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -374,6 +375,12 @@ func (b *streamBackoff) stop() {
 	b.timer.Stop()
 }
 
+// jsonEvent returns v as one server-sent event without an id.
+func jsonEvent(event string, v any) string {
+	data, _ := json.Marshal(v) // the events' types always marshal
+	return eventText(event, 0, data)
+}
+
 // eventText returns data as one server-sent event, with id rev unless rev is
 // 0. Each line of data becomes a data field, which clients join back with
 // newlines: a payload spanning lines (a chamber stored pretty-printed, say)
@@ -388,13 +395,16 @@ func eventText(event string, rev uint64, data []byte) string {
 		b.Write(strconv.AppendUint(buf[:0], rev, 10))
 		b.WriteByte('\n')
 	}
-	text := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(string(data))
+	text := newlines.Replace(string(data))
 	for line := range strings.SplitSeq(strings.TrimRight(text, "\n"), "\n") {
 		fmt.Fprintf(&b, "data: %s\n", line)
 	}
 	b.WriteByte('\n')
 	return b.String()
 }
+
+// newlines makes every line of a text end with a newline alone.
+var newlines = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
 // maxStreamLifetime is how long a watch stream stays open before the server
 // closes it (plus up to a quarter more, at random, so streams opened together

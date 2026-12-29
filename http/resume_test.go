@@ -1,6 +1,7 @@
 package http
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,13 +14,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/steviebps/realm/internal/evaluations/evaluationstest"
 	"github.com/steviebps/realm/pkg/storage"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 // historyStore is storage that keeps a history of its changes, as Postgres
@@ -27,6 +28,8 @@ import (
 // those a test makes to the Storage inside are known to nobody.
 type historyStore struct {
 	storage.Storage
+	// failReads has every read of a chamber fail, and failLists every listing.
+	failReads, failLists atomic.Bool
 
 	mu  sync.Mutex
 	rev uint64
@@ -38,42 +41,45 @@ type historyStore struct {
 	// unheard holds what the feeds have yet to report while they are held.
 	unheard []storage.Revision
 	held    bool
-	// failing has every read of a chamber fail.
-	failing bool
+	// lists counts the times each path was listed.
+	lists map[string]int
 }
 
 // newHistoryStore returns a historyStore that holds the chambers of
 // subtreeTree, for the test of a synctest bubble.
 func newHistoryStore(t *testing.T) *historyStore {
 	t.Helper()
-	raw, err := storage.NewBigCacheStorage(map[string]string{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := &historyStore{Storage: newBigCache(t), lists: map[string]int{}}
 	// the cache's cleanup goroutine must end before the bubble does
-	t.Cleanup(func() { raw.Close(context.Background()) })
-	s := &historyStore{Storage: raw}
-	for _, c := range subtreeTree {
-		mustPutRaw(t, s, c.path, c.body)
-	}
+	t.Cleanup(func() { s.Close(context.Background()) })
+	storeSubtree(t, s)
 	return s
 }
 
 func (s *historyStore) Get(ctx context.Context, key string) (*storage.StorageEntry, error) {
-	s.mu.Lock()
-	failing := s.failing
-	s.mu.Unlock()
-	if failing {
+	if s.failReads.Load() {
 		return nil, errors.New("storage unavailable")
 	}
 	return s.Storage.Get(ctx, key)
 }
 
-// fail has every read of a chamber fail, or succeed again.
-func (s *historyStore) fail(failing bool) {
+func (s *historyStore) List(ctx context.Context, prefix string) ([]string, error) {
+	s.mu.Lock()
+	s.lists[prefix]++
+	s.mu.Unlock()
+	if s.failLists.Load() {
+		return nil, errors.New("storage unavailable")
+	}
+	return s.Storage.List(ctx, prefix)
+}
+
+// listed returns how many times path was listed since the last call.
+func (s *historyStore) listed(path string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.failing = failing
+	n := s.lists[path]
+	delete(s.lists, path)
+	return n
 }
 
 func (s *historyStore) Put(ctx context.Context, e storage.StorageEntry) error {
@@ -285,22 +291,10 @@ func expectSoFar(t *testing.T, events <-chan sseEvent, want ...string) {
 // resumes returns how many streams have come to each outcome in this process.
 func resumes(t *testing.T) map[resumeOutcome]int64 {
 	t.Helper()
-	var rm metricdata.ResourceMetrics
-	if err := evaluationstest.Reader().Collect(context.Background(), &rm); err != nil {
-		t.Fatal(err)
-	}
 	n := map[resumeOutcome]int64{}
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			sum, ok := m.Data.(metricdata.Sum[int64])
-			if m.Name != "realm.server.streams.resumes" || !ok {
-				continue
-			}
-			for _, dp := range sum.DataPoints {
-				outcome, _ := dp.Attributes.Value("outcome")
-				n[resumeOutcome(outcome.AsString())] = dp.Value
-			}
-		}
+	for _, dp := range evaluationstest.Points(t, "realm.server.streams.resumes") {
+		outcome, _ := dp.Attributes.Value("outcome")
+		n[resumeOutcome(outcome.AsString())] = dp.Value
 	}
 	return n
 }
@@ -319,13 +313,23 @@ func expectResume(t *testing.T, before map[resumeOutcome]int64, want resumeOutco
 	}
 }
 
+// expectOutcomes checks that streams have come, since before was taken, to each
+// outcome that what happens to storage can lead to.
+func expectOutcomes(t *testing.T, before map[resumeOutcome]int64) {
+	t.Helper()
+	after := resumes(t)
+	for _, outcome := range []resumeOutcome{outcomeResumed, outcomeBehind, outcomeExpired, outcomeAhead, outcomeHistoryGone, outcomeTooManyChanges, outcomeRootChanged} {
+		if after[outcome] == before[outcome] {
+			t.Errorf("no stream had the outcome %s: the test does not reach it", outcome)
+		}
+	}
+}
+
 // TestResumeSubtreeStream checks what a client is sent that comes back with
 // the position it was last given, after what happened while it was away: what
 // changed meanwhile, or every view when the server cannot tell what did.
 func TestResumeSubtreeStream(t *testing.T) {
-	old := maxDirtyPaths
-	maxDirtyPaths = 3
-	t.Cleanup(func() { maxDirtyPaths = old })
+	limitDirtyPaths(t, 3)
 	put := func(paths ...string) func(*testing.T, *historyStore) {
 		return func(t *testing.T, s *historyStore) {
 			for _, p := range paths {
@@ -467,9 +471,7 @@ func TestResumeSubtreeStream(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := newHistoryStore(t)
 				c := serveHistory(t, s, nil)
-				events, end := openStreamOf(t, c, tenants)
-				_, synced := eventsUntil(t, events, "synced")
-				end()
+				_, synced := visit(t, c, tenants)
 				position := synced.data.Position
 				given, ok := parsePosition(position)
 				if synced.data.Resumed || !ok {
@@ -491,15 +493,11 @@ func TestResumeSubtreeStream(t *testing.T) {
 				}
 				want := tt.want
 				if want == nil {
-					events, end := openStreamOf(t, c, stream)
-					want, _ = eventsUntil(t, events, "synced")
-					end()
+					want, _ = visit(t, c, stream)
 				}
 
 				before := resumes(t)
-				events, end = openStreamOf(t, c, since(stream, position))
-				got, synced := eventsUntil(t, events, "synced")
-				end()
+				got, synced := visit(t, c, since(stream, position))
 				if !slices.Equal(got, want) {
 					t.Errorf("sent\n  %q\nwant\n  %q", got, want)
 				}
@@ -512,7 +510,7 @@ func TestResumeSubtreeStream(t *testing.T) {
 					}
 					return
 				}
-				events, _ = openStreamOf(t, c, since(stream, synced.data.Position))
+				events, _ := openStreamOf(t, c, since(stream, synced.data.Position))
 				if ev := nextEvent(t, events); !ev.data.Resumed {
 					t.Errorf("then sent %s first, want synced alone", ev)
 				}
@@ -527,15 +525,13 @@ func TestResumeAfterMissedChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newHistoryStore(t)
 		c := serveHistory(t, s, nil)
-		events, end := openStreamOf(t, c, tenants)
-		_, synced := eventsUntil(t, events, "synced")
-		end()
+		_, synced := visit(t, c, tenants)
 
 		s.hold()
 		mustPutRaw(t, s, "/prod/tenants/t-2/", `{"rules":{}}`)
 		time.AfterFunc(time.Second, func() { s.release(true) })
 		before := resumes(t)
-		events, _ = openStreamOf(t, c, since(tenants, synced.data.Position))
+		events, _ := openStreamOf(t, c, since(tenants, synced.data.Position))
 		got, _ := eventsUntil(t, events, "synced")
 		if len(got) != 6 || got[5] != "synced 5" {
 			t.Errorf("sent %q, want every view", got)
@@ -554,9 +550,9 @@ func TestResumeAfterMissedChanges(t *testing.T) {
 func TestResumeWaitsForTheFeed(t *testing.T) {
 	tests := []struct {
 		name string
-		// position returns what the client sends, given the last position it was
-		// given: whatever it is, the server waits.
-		position func(string) string
+		// position is what the client sends, the last position it was given when
+		// this is empty: whatever it is, the server waits.
+		position string
 		// behind takes the feed behind the storage.
 		behind func(*testing.T, *historyStore)
 		// after is when the feed catches up; never when 0.
@@ -580,7 +576,7 @@ func TestResumeWaitsForTheFeed(t *testing.T) {
 		},
 		{
 			name:     "the feed is stuck, and the position cannot be used",
-			position: func(string) string { return "none" },
+			position: "none",
 			behind:   func(t *testing.T, s *historyStore) { mustPutRaw(t, s, "/prod-eu/", `{"rules":{}}`) },
 			takes:    resumeWait, status: http.StatusServiceUnavailable,
 		},
@@ -595,13 +591,8 @@ func TestResumeWaitsForTheFeed(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := newHistoryStore(t)
 				c := serveHistory(t, s, nil)
-				events, end := openStreamOf(t, c, tenants)
-				_, synced := eventsUntil(t, events, "synced")
-				end()
-				position := synced.data.Position
-				if tt.position != nil {
-					position = tt.position(position)
-				}
+				_, synced := visit(t, c, tenants)
+				position := cmp.Or(tt.position, synced.data.Position)
 
 				s.hold()
 				tt.behind(t, s)
@@ -634,13 +625,79 @@ func TestResumeWaitsForTheFeed(t *testing.T) {
 				}
 
 				// a new client has no views to go back from
-				events, _ = openStreamOf(t, c, tenants)
+				events, _ := openStreamOf(t, c, tenants)
 				if got, _ := eventsUntil(t, events, "synced"); len(got) != 6 {
 					t.Errorf("a new client is sent %q", got)
 				}
 			})
 		})
 	}
+}
+
+// TestResumingStreamsShareTheListing verifies that the clients of a server
+// that went away, which all reconnect to another at once, do not each have it
+// list the subtree, whether they resume or are sent every view.
+func TestResumingStreamsShareTheListing(t *testing.T) {
+	for name, tt := range map[string]struct {
+		position func(string) string
+		last     string
+	}{
+		"resuming":     {func(position string) string { return position }, "resumed 5"},
+		"not resuming": {func(string) string { return "none" }, "synced 5"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newHistoryStore(t)
+				c := serveHistory(t, s, nil)
+				_, synced := visit(t, c, tenants)
+				s.listed("/prod/tenants/")
+				for range 10 {
+					events, _ := openStreamOf(t, c, since(tenants, tt.position(synced.data.Position)))
+					if got, _ := eventsUntil(t, events, "synced"); got[len(got)-1] != tt.last {
+						t.Errorf("sent %q, want %q last", got, tt.last)
+					}
+				}
+				if n := s.listed("/prod/tenants/"); n != 1 {
+					t.Errorf("10 streams listed the subtree %d times, want 1", n)
+				}
+			})
+		})
+	}
+}
+
+// TestResumeOnAServerThatLags verifies that a client is told of the chambers
+// it should know of although the server, which has yet to hear of the last
+// changes, listed them before: it waits until it has.
+func TestResumeOnAServerThatLags(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newHistoryStore(t)
+		c := serveHistory(t, s, nil)
+		_, synced := visit(t, c, tenants)
+		position, _ := parsePosition(synced.data.Position)
+		// another client's stream has the server list the subtree
+		events, _ := openStreamOf(t, c, since(tenants, synced.data.Position))
+		expectSoFar(t, events, "resumed 5")
+
+		s.hold()
+		mustPutRaw(t, s, "/prod/tenants/t-3/", `{"rules":{}}`)
+		mustPutRaw(t, s, "/prod/tenants/t-4/", `{"rules":{}}`)
+		if err := s.Delete(context.Background(), "/prod/tenants/t-2/"); err != nil {
+			t.Fatal(err)
+		}
+		// the client was sent all of it by a server that does not lag
+		position.rev = s.rev
+		time.AfterFunc(time.Second, func() { s.release(false) })
+		want := []string{
+			"deleted /prod/tenants/t-2/",
+			"chamber /prod/tenants/t-3/={beta:false limit:500 theme:classic}",
+			"chamber /prod/tenants/t-4/={beta:false limit:500 theme:classic}",
+		}
+		again, _ := openStreamOf(t, c, since(tenants, position.String()))
+		if got, _ := eventsUntil(t, again, "synced"); !slices.Equal(got, append(want, "resumed 6")) {
+			t.Errorf("sent %q, want %q and resumed 6", got, want)
+		}
+		expectSoFar(t, events, append(want, "position")...)
+	})
 }
 
 // TestPositionEvents verifies that a client is told of its position with each
@@ -715,20 +772,52 @@ func TestNoPositionYet(t *testing.T) {
 // TestPositionWaitsForChanges verifies that a client is given no position past
 // a change it has yet to be sent, however long that takes.
 func TestPositionWaitsForChanges(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := newHistoryStore(t)
-		c := serveHistory(t, s, nil)
-		events, _ := openStreamOf(t, c, tenants)
-		eventsUntil(t, events, "synced")
+	limitDirtyPaths(t, 2)
+	for name, tt := range map[string]struct {
+		change func(*testing.T, *historyStore)
+		// want is what the client is sent in the end: every view, when nil.
+		want []string
+	}{
+		"a change": {
+			change: func(t *testing.T, s *historyStore) { mustPutRaw(t, s, "/prod/tenants/t-2/", `{"rules":{}}`) },
+			want:   []string{"chamber /prod/tenants/t-2/={beta:false limit:500 theme:classic}", "position"},
+		},
+		"missed changes": {
+			change: func(t *testing.T, s *historyStore) {
+				s.hold()
+				mustPutRaw(t, s, "/prod/tenants/t-3/", `{"rules":{}}`)
+				s.release(true)
+			},
+			want: []string{"chamber /prod/tenants/t-3/={beta:false limit:500 theme:classic}", "position"},
+		},
+		"too many changes": {
+			change: func(_ *testing.T, s *historyStore) {
+				s.commit("/prod/tenants/t-3/", "/prod/tenants/t-4/", "/prod/tenants/t-5/")
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newHistoryStore(t)
+				c := serveHistory(t, s, nil)
+				events, _ := openStreamOf(t, c, tenants)
+				snapshot, _ := eventsUntil(t, events, "synced")
 
-		s.fail(true)
-		mustPutRaw(t, s, "/prod/tenants/t-2/", `{"rules":{}}`)
-		time.Sleep(5 * heartbeatInterval)
-		expectSoFar(t, events)
-		s.fail(false)
-		time.Sleep(time.Minute)
-		expectSoFar(t, events, "chamber /prod/tenants/t-2/={beta:false limit:500 theme:classic}", "position")
-	})
+				s.failReads.Store(true)
+				s.failLists.Store(true)
+				tt.change(t, s)
+				time.Sleep(5 * heartbeatInterval)
+				expectSoFar(t, events)
+				s.failReads.Store(false)
+				s.failLists.Store(false)
+				time.Sleep(time.Minute)
+				if tt.want == nil {
+					tt.want = snapshot
+				}
+				expectSoFar(t, events, tt.want...)
+			})
+		})
+	}
 }
 
 // TestResumedStreamGoesOn verifies that a stream that resumed goes on as any
@@ -738,10 +827,8 @@ func TestResumedStreamGoesOn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newHistoryStore(t)
 		c := serveHistory(t, s, nil)
-		events, end := openStreamOf(t, c, tenants)
-		_, synced := eventsUntil(t, events, "synced")
-		end()
-		events, _ = openStreamOf(t, c, since(tenants, synced.data.Position))
+		_, synced := visit(t, c, tenants)
+		events, _ := openStreamOf(t, c, since(tenants, synced.data.Position))
 		expectSoFar(t, events, "resumed 5")
 
 		const path, body = "/prod/tenants/t-2/", `{"rules":{"limit":{"type":"number","value":10}}}`
@@ -768,9 +855,7 @@ func TestResumedStreamGoesOn(t *testing.T) {
 // resumes sends what changed once it can, and every view, said to be so, when
 // it has lost track of the changes by then.
 func TestResumeRetries(t *testing.T) {
-	old := maxDirtyPaths
-	maxDirtyPaths = 3
-	t.Cleanup(func() { maxDirtyPaths = old })
+	limitDirtyPaths(t, 3)
 	for name, tt := range map[string]struct {
 		// during are created, by one revision, while the storage fails.
 		during []string
@@ -799,22 +884,20 @@ func TestResumeRetries(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := newHistoryStore(t)
 				c := serveHistory(t, s, nil)
-				events, end := openStreamOf(t, c, tenants)
-				_, synced := eventsUntil(t, events, "synced")
-				end()
+				_, synced := visit(t, c, tenants)
 				mustPutRaw(t, s, "/prod/tenants/t-2/", `{"rules":{}}`)
 				if err := s.Delete(context.Background(), "/prod/tenants/t-1/loc-1/"); err != nil {
 					t.Fatal(err)
 				}
-				s.fail(true)
-				events, _ = openStreamOf(t, c, since(tenants, synced.data.Position))
+				s.failReads.Store(true)
+				events, _ := openStreamOf(t, c, since(tenants, synced.data.Position))
 				expectSoFar(t, events)
 				for _, p := range tt.during {
 					mustPutRaw(t, s.Storage, p, `{"rules":{}}`)
 				}
 				s.commit(tt.during...)
 				expectSoFar(t, events)
-				s.fail(false)
+				s.failReads.Store(false)
 				time.Sleep(time.Minute)
 				expectSoFar(t, events, tt.want...)
 				// the stream then goes on as any other
@@ -832,15 +915,11 @@ func TestResumingKeepsTheLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newHistoryStore(t)
 		c := serveHistory(t, s, func(c *HandlerConfig) { c.ResumeStreamsFor = time.Hour })
-		events, end := openStreamOf(t, c, tenants)
-		_, synced := eventsUntil(t, events, "synced")
-		end()
+		_, synced := visit(t, c, tenants)
 		var got []bool
 		for range 5 {
 			time.Sleep(25 * time.Minute)
-			events, end := openStreamOf(t, c, since(tenants, synced.data.Position))
-			_, synced = eventsUntil(t, events, "synced")
-			end()
+			_, synced = visit(t, c, since(tenants, synced.data.Position))
 			got = append(got, synced.data.Resumed)
 		}
 		if want := []bool{true, true, false, true, true}; !slices.Equal(got, want) {
@@ -972,9 +1051,7 @@ func (f *follower) set(path, view string) {
 // client is up to date, it must have the views that a read returns.
 func TestResumeRandomly(t *testing.T) {
 	const seeds, steps = 5, 200
-	old := maxDirtyPaths
-	maxDirtyPaths = 4
-	t.Cleanup(func() { maxDirtyPaths = old })
+	limitDirtyPaths(t, 4)
 	before := resumes(t)
 	for seed := range uint64(seeds) {
 		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
@@ -1083,10 +1160,5 @@ func TestResumeRandomly(t *testing.T) {
 			})
 		})
 	}
-	after := resumes(t)
-	for _, outcome := range []resumeOutcome{outcomeResumed, outcomeBehind, outcomeExpired, outcomeAhead, outcomeHistoryGone, outcomeTooManyChanges, outcomeRootChanged} {
-		if after[outcome] == before[outcome] {
-			t.Errorf("no stream had the outcome %s: the test does not reach it", outcome)
-		}
-	}
+	expectOutcomes(t, before)
 }

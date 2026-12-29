@@ -70,6 +70,22 @@ func seedSubtree(t *testing.T, base string) {
 	}
 }
 
+// storeSubtree writes subtreeTree to raw, as another server would.
+func storeSubtree(t *testing.T, raw storage.Storage) {
+	t.Helper()
+	for _, c := range subtreeTree {
+		mustPutRaw(t, raw, c.path, c.body)
+	}
+}
+
+// mustPutRaw writes the chamber at path to raw, as another server would.
+func mustPutRaw(t *testing.T, raw storage.Storage, path, body string) {
+	t.Helper()
+	if err := raw.Put(context.Background(), storage.StorageEntry{Key: path, Value: []byte(body)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // subtreeView is an entry of a subtree read, or the data of a stream event.
 type subtreeView struct {
 	Path     string                 `json:"path"`
@@ -292,6 +308,7 @@ func TestSubtreeLimit(t *testing.T) {
 		// below /prod/tenants/: t-1, t-1/loc-1, t-1/loc-2, t-2
 		{"/v1/chambers/prod/tenants/?subtree=true", http.StatusRequestEntityTooLarge},
 		{"/v1/chambers/prod/tenants/?subtree=true&watch=true", http.StatusRequestEntityTooLarge},
+		{"/v1/chambers/prod/tenants/?subtree=true&watch=true&since=1", http.StatusRequestEntityTooLarge},
 		{"/v1/chambers/prod/tenants/t-1/?subtree=true", http.StatusOK},
 	}
 	for _, tt := range tests {
@@ -413,6 +430,15 @@ func openStreamOf(t testing.TB, c *http.Client, url string) (events <-chan sseEv
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, url, nil)
 	return sendStreamRequest(t, c, req)
+}
+
+// visit opens the stream at url and leaves it once it has synced. It returns
+// the events eventsUntil does for synced.
+func visit(t testing.TB, c *http.Client, url string) (got []string, synced sseEvent) {
+	t.Helper()
+	events, end := openStreamOf(t, c, url)
+	defer end()
+	return eventsUntil(t, events, "synced")
 }
 
 func sendStreamRequest(t testing.TB, c *http.Client, req *http.Request) (events <-chan sseEvent, end func()) {
@@ -766,10 +792,7 @@ func TestSubtreeStreamRevisions(t *testing.T) {
 // TestSubtreeStreamResync verifies that a stream that cannot tell which
 // views changed sends the whole snapshot again.
 func TestSubtreeStreamResync(t *testing.T) {
-	old := maxDirtyPaths
-	maxDirtyPaths = 2
-	t.Cleanup(func() { maxDirtyPaths = old })
-
+	limitDirtyPaths(t, 2)
 	base := subtreeTestServer(t, newBigCache(t), nil)
 	seedSubtree(t, base)
 	events := openSubtreeStream(t, base+"/v1/chambers/prod/?subtree=true&watch=true", "")
@@ -822,18 +845,8 @@ func (s *handFeed) List(ctx context.Context, prefix string) ([]string, error) {
 func newHandFeed(t *testing.T) *handFeed {
 	t.Helper()
 	s := &handFeed{Storage: newBigCache(t), changes: make(chan storage.Change)}
-	for _, c := range subtreeTree {
-		mustPutRaw(t, s, c.path, c.body)
-	}
+	storeSubtree(t, s)
 	return s
-}
-
-// mustPutRaw writes the chamber at path to raw, as another server would.
-func mustPutRaw(t *testing.T, raw storage.Storage, path, body string) {
-	t.Helper()
-	if err := raw.Put(context.Background(), storage.StorageEntry{Key: path, Value: []byte(body)}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // TestSubtreeStreamMissedChanges verifies that once the change feed says that

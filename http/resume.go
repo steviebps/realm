@@ -165,17 +165,20 @@ func (ps *positions) read(root, s string) (position, resumeOutcome) {
 // resume readies the stream to continue from since, the position its client
 // sent, so that update sends what changed after it. When it cannot continue
 // from there, update sends every view. stored are the chambers of the subtree,
-// listed since the stream subscribed. It returns errBehind when this server
-// is not up to date.
+// as listed after every change announced before the stream subscribed. It
+// returns errBehind when this server is not up to date.
 func (s *subtreeStream) resume(ctx context.Context, since string, stored []string) error {
 	outcome, err := s.resumeFrom(ctx, since, stored)
-	if err != nil && !errors.Is(err, errBehind) {
+	if err != nil {
 		return err
 	}
 	streamResumes.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", string(outcome))))
+	if outcome == outcomeBehind {
+		return errBehind
+	}
 	s.resuming = outcome == outcomeResumed
 	s.resyncDue = !s.resuming
-	return err
+	return nil
 }
 
 func (s *subtreeStream) resumeFrom(ctx context.Context, since string, stored []string) (resumeOutcome, error) {
@@ -201,7 +204,7 @@ func (s *subtreeStream) resumeFrom(ctx context.Context, since string, stored []s
 	wait, cancel := context.WithTimeout(ctx, resumeWait)
 	defer cancel()
 	if s.heard > changes.Head || !s.brk.Await(wait, changes.Head) {
-		return outcomeBehind, errBehind
+		return outcomeBehind, nil
 	}
 	s.take()
 	for _, key := range changes.Keys {
@@ -218,7 +221,8 @@ func (s *subtreeStream) resumeFrom(ctx context.Context, since string, stored []s
 		return outcomeMissedChanges, nil
 	case changes.TooMany || s.resyncDue:
 		return outcomeTooManyChanges, nil
-	case s.pendingAll:
+	}
+	if _, ok := s.pending[s.root]; ok {
 		return outcomeRootChanged, nil
 	}
 	s.held = make(map[string]heldView, len(stored)+1)

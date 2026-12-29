@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"iter"
 	"maps"
-	"math"
 	"os"
 	"slices"
 	"strings"
@@ -630,17 +629,22 @@ func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string,
 		return Changes{}, err
 	}
 	root = etcdPath(root)
-	// etcd's revisions are signed, and the one after this must be one too
-	since := int64(min(rev, math.MaxInt64-1))
+	head, err := s.Head(ctx)
+	if err != nil {
+		recordError(span, err)
+		return Changes{}, err
+	}
+	if head <= rev {
+		return Changes{Head: head}, nil
+	}
 
 	changed := map[string]struct{}{}
-	// note adds key when it is a path ChangedSince reports, and reports
-	// whether there is still room for another
-	note := func(key string) bool {
-		if !IsReservedPath(key) && (strings.HasPrefix(key, root) || strings.HasPrefix(root, key)) {
-			changed[key] = struct{}{}
+	// note adds key when it is a path ChangedSince reports
+	note := func(key []byte) {
+		path := string(key[len(s.prefix):])
+		if !IsReservedPath(path) && (strings.HasPrefix(path, root) || strings.HasPrefix(root, path)) {
+			changed[path] = struct{}{}
 		}
-		return len(changed) <= limit
 	}
 
 	// the root and what is below it, then each key above it
@@ -648,49 +652,41 @@ func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string,
 	for _, a := range consultedAncestors(root) {
 		ranges = append(ranges, [2]string{a, a + "\x00"})
 	}
-	var head int64
 	for _, r := range ranges {
-		resp, err := s.client.Get(ctx, s.prefix+r[0], clientv3.WithRange(s.prefix+r[1]), clientv3.WithRev(head),
-			clientv3.WithMinModRev(since+1), clientv3.WithKeysOnly(), clientv3.WithLimit(int64(limit)+1))
+		resp, err := s.client.Get(ctx, s.prefix+r[0], clientv3.WithRange(s.prefix+r[1]), clientv3.WithRev(int64(head)),
+			clientv3.WithMinModRev(int64(rev)+1), clientv3.WithKeysOnly(), clientv3.WithLimit(int64(limit)+1))
 		if err != nil {
 			recordError(span, err)
 			return Changes{}, err
 		}
-		if head == 0 {
-			// the later ranges are read at this revision too
-			head = resp.Header.Revision
-			s.hasten(uint64(head))
-			if head <= since {
-				return Changes{Head: uint64(head)}, nil
-			}
-		}
-		room := !resp.More
 		for _, kv := range resp.Kvs {
-			room = note(string(kv.Key[len(s.prefix):])) && room
+			note(kv.Key)
 		}
-		if !room {
-			return Changes{Head: uint64(head), TooMany: true}, nil
+		if resp.More || len(changed) > limit {
+			return Changes{Head: head, TooMany: true}, nil
 		}
 	}
-	for key, err := range s.deletions(ctx, since, head) {
-		switch {
-		case ctx.Err() != nil:
+	for key, err := range s.deletions(ctx, int64(rev), int64(head)) {
+		if ctx.Err() != nil {
 			recordError(span, ctx.Err())
 			return Changes{}, ctx.Err()
-		case err != nil:
+		}
+		if err != nil {
 			recordError(span, err)
 			if !errors.Is(err, rpctypes.ErrCompacted) {
 				logging.Ctx(ctx).WarnCtx(ctx).Str("error", err.Error()).Msg("could not replay etcd's history")
 			}
-			return Changes{Head: uint64(head), Unknown: true}, nil
-		case !note(key):
-			return Changes{Head: uint64(head), TooMany: true}, nil
+			return Changes{Head: head, Unknown: true}, nil
+		}
+		note(key)
+		if len(changed) > limit {
+			return Changes{Head: head, TooMany: true}, nil
 		}
 	}
-	return Changes{Head: uint64(head), Keys: slices.Collect(maps.Keys(changed))}, nil
+	return Changes{Head: head, Keys: slices.Collect(maps.Keys(changed))}, nil
 }
 
-// deletions yields the key of each of realm's entries deleted after the
+// deletions yields the etcd key of each of realm's entries deleted after the
 // revision since, up to the revision head, replaying etcd's history. It ends
 // after a failure, which it yields; the error wraps rpctypes.ErrCompacted
 // when etcd no longer has the history.
@@ -699,8 +695,8 @@ func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string,
 // share the feed's, on which etcd confirms no progress to either while the
 // other is behind; and that client leaves a stream open for good when
 // progress is requested of a watch that is just ending.
-func (s *EtcdStorage) deletions(ctx context.Context, since, head int64) iter.Seq2[string, error] {
-	return func(yield func(string, error) bool) {
+func (s *EtcdStorage) deletions(ctx context.Context, since, head int64) iter.Seq2[[]byte, error] {
+	return func(yield func([]byte, error) bool) {
 		ctx, cancel := context.WithTimeout(clientv3.WithRequireLeader(ctx), etcdReplayTimeout)
 		var asking sync.WaitGroup
 		defer asking.Wait()
@@ -708,7 +704,7 @@ func (s *EtcdStorage) deletions(ctx context.Context, since, head int64) iter.Seq
 
 		stream, err := etcdserverpb.NewWatchClient(s.client.ActiveConnection()).Watch(ctx)
 		if err != nil {
-			yield("", rpctypes.Error(err))
+			yield(nil, rpctypes.Error(err))
 			return
 		}
 		all := s.prefix + "/"
@@ -742,14 +738,14 @@ func (s *EtcdStorage) deletions(ctx context.Context, since, head int64) iter.Seq
 				err = fmt.Errorf("etcd refused the watch: %s", resp.CancelReason)
 			}
 			if err != nil {
-				yield("", err)
+				yield(nil, err)
 				return
 			}
 			for _, ev := range resp.Events {
 				if ev.Kv.ModRevision > head {
 					return
 				}
-				if !yield(string(ev.Kv.Key[len(s.prefix):]), nil) {
+				if !yield(ev.Kv.Key, nil) {
 					return
 				}
 			}
@@ -867,16 +863,11 @@ func (w *etcdWatcher) run(ctx context.Context) error {
 // revisions returns events, one response's in the order etcd sent them, by
 // the revision that made them. A response holds every event of its revisions.
 func (w *etcdWatcher) revisions(events []*clientv3.Event) []Revision {
-	var revs []Revision
+	var revisions []Revision
 	for _, ev := range events {
-		rev := uint64(ev.Kv.ModRevision)
-		if n := len(revs); n == 0 || revs[n-1].Rev != rev {
-			revs = append(revs, Revision{Rev: rev})
-		}
-		r := &revs[len(revs)-1]
-		r.Keys = append(r.Keys, strings.TrimPrefix(string(ev.Kv.Key), w.s.prefix))
+		revisions = addChange(revisions, uint64(ev.Kv.ModRevision), strings.TrimPrefix(string(ev.Kv.Key), w.s.prefix))
 	}
-	return revs
+	return revisions
 }
 
 // hasten has probe find out soon whether the watch has every change up to

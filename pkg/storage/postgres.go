@@ -835,11 +835,7 @@ func (w *watcher) readChanges(ctx context.Context, conn *pgx.Conn) (head uint64,
 			return nil
 		}
 		changes++
-		if n := len(revisions); n == 0 || revisions[n-1].Rev != *rev {
-			revisions = append(revisions, Revision{Rev: *rev})
-		}
-		r := &revisions[len(revisions)-1]
-		r.Keys = append(r.Keys, *k)
+		revisions = addChange(revisions, *rev, *k)
 		return nil
 	})
 	return head, revisions, changes > maxCatchUp, err

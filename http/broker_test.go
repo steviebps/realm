@@ -11,6 +11,12 @@ import (
 	"github.com/steviebps/realm/pkg/storage"
 )
 
+// Notify announces a change of the chambers at changedPaths by a revision that
+// is not known.
+func (b *broker) Notify(changedPaths ...string) {
+	b.Announce(storage.Revision{Keys: changedPaths})
+}
+
 func TestBrokerTreeSubscription(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -69,11 +75,15 @@ func TestBrokerTreeSubscriptionCoalesces(t *testing.T) {
 	}
 }
 
-func TestBrokerTreeSubscriptionOverflows(t *testing.T) {
+// limitDirtyPaths sets maxDirtyPaths to n until t ends.
+func limitDirtyPaths(t *testing.T, n int) {
 	old := maxDirtyPaths
-	maxDirtyPaths = 3
+	maxDirtyPaths = n
 	t.Cleanup(func() { maxDirtyPaths = old })
+}
 
+func TestBrokerTreeSubscriptionOverflows(t *testing.T) {
+	limitDirtyPaths(t, 3)
 	b := newBroker(0)
 	sub, unsub, _ := b.SubscribeTree("/a/")
 	defer unsub()
@@ -167,6 +177,25 @@ func TestBrokerHeard(t *testing.T) {
 	// only what changes something makes shared reads stale
 	if got := b.Generation() - gen; got != 4 {
 		t.Errorf("counted %d changes, want 4", got)
+	}
+}
+
+// TestBrokerLeavesOutMetadata verifies that a change of realm's own metadata,
+// which every write of a chamber makes, wakes nobody and leaves shared reads
+// as they are.
+func TestBrokerLeavesOutMetadata(t *testing.T) {
+	const history = storage.ReservedPrefix + "history/a"
+	b := newBroker(0)
+	sub, unsub, _ := b.SubscribeTree("/")
+	defer unsub()
+	gen := b.Generation()
+	b.Announce(storage.Revision{Rev: 5, Keys: []string{history}})
+	if len(sub.C()) != 0 || b.Generation() != gen {
+		t.Errorf("a change of metadata alone was signaled (%t), or counted (%t)", len(sub.C()) != 0, b.Generation() != gen)
+	}
+	b.Announce(storage.Revision{Rev: 6, Keys: []string{history, "/a/"}})
+	if got := sub.Take(); !sameChanges(got, treeChanges{paths: []string{"/a/"}, heard: 6}) {
+		t.Errorf("Take() = %+v, want /a/ alone", got)
 	}
 }
 

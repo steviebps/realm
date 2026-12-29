@@ -84,10 +84,6 @@ func scanTree(ctx context.Context, sc Scanner, root string, limit int) (paths, s
 		if !ok || (root == "/" && IsReservedPath(key)) {
 			continue
 		}
-		if key == root {
-			stored = append(stored, root)
-			continue
-		}
 		p := root
 		for {
 			seg, more, nested := strings.Cut(rest, "/")

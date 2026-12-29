@@ -177,9 +177,7 @@ func TestFlagMetadataRoundTrips(t *testing.T) {
 func storeChambers(t *testing.T, stg storage.Storage, chambers map[string]string) {
 	t.Helper()
 	for p, body := range chambers {
-		if err := stg.Put(context.Background(), storage.StorageEntry{Key: p, Value: []byte(body)}); err != nil {
-			t.Fatal(err)
-		}
+		mustPutRaw(t, stg, p, body)
 	}
 }
 

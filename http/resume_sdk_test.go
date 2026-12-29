@@ -24,9 +24,9 @@ type breakable struct {
 	mu sync.Mutex
 	// cancel breaks the last stream opened.
 	cancel context.CancelFunc
-	// limit returns how many bytes of the next stream arrive before it breaks;
-	// a nil one breaks none.
-	limit func() int
+	// limit is how many bytes arrive of a stream opened from now on before it
+	// breaks; 0 breaks none.
+	limit int
 }
 
 func (b *breakable) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -43,11 +43,11 @@ func (b *breakable) RoundTrip(req *http.Request) (*http.Response, error) {
 		cancel()
 		return nil, err
 	}
-	if limit != nil {
+	if limit != 0 {
 		res.Body = struct {
 			io.Reader
 			io.Closer
-		}{io.LimitReader(res.Body, int64(limit())), res.Body}
+		}{io.LimitReader(res.Body, int64(limit)), res.Body}
 	}
 	return res, nil
 }
@@ -61,8 +61,9 @@ func (b *breakable) breakNow() {
 	}
 }
 
-// breakAfter has the streams opened from now on break after limit bytes each.
-func (b *breakable) breakAfter(limit func() int) {
+// breakAfter has the streams opened from now on break after limit bytes each,
+// or not at all when it is 0.
+func (b *breakable) breakAfter(limit int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.limit = limit
@@ -101,9 +102,7 @@ func served(ctx context.Context, rlm *realm.Realm) string {
 // returns; and it must never go back to values older than those it served.
 func TestSDKResumesRandomly(t *testing.T) {
 	const seeds, steps = 5, 200
-	old := maxDirtyPaths
-	maxDirtyPaths = 4
-	t.Cleanup(func() { maxDirtyPaths = old })
+	limitDirtyPaths(t, 4)
 	before := resumes(t)
 	for seed := range uint64(seeds) {
 		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
@@ -129,7 +128,7 @@ func TestSDKResumesRandomly(t *testing.T) {
 				check := func(step int) {
 					t.Helper()
 					s.release(false)
-					conn.breakAfter(nil)
+					conn.breakAfter(0)
 					time.Sleep(2 * time.Minute)
 					resp, err := direct.Get("http://realm.test/v1/chambers" + root + "?subtree=true")
 					if err != nil {
@@ -166,10 +165,9 @@ func TestSDKResumesRandomly(t *testing.T) {
 					case n < 80:
 						conn.breakNow()
 					case n < 84:
-						size := 1 + rnd.IntN(2000)
-						conn.breakAfter(func() int { return size })
+						conn.breakAfter(1 + rnd.IntN(2000))
 					case n < 88:
-						conn.breakAfter(nil)
+						conn.breakAfter(0)
 					case n < 90:
 						// The SDK must reconnect before the storage has passed the
 						// position it holds (see "After a restore" in
@@ -197,10 +195,5 @@ func TestSDKResumesRandomly(t *testing.T) {
 			})
 		})
 	}
-	after := resumes(t)
-	for _, outcome := range []resumeOutcome{outcomeResumed, outcomeBehind, outcomeExpired, outcomeAhead, outcomeHistoryGone, outcomeTooManyChanges, outcomeRootChanged} {
-		if after[outcome] == before[outcome] {
-			t.Errorf("no stream had the outcome %s: the test does not reach it", outcome)
-		}
-	}
+	expectOutcomes(t, before)
 }

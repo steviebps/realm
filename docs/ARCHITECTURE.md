@@ -477,10 +477,9 @@ again, sends every view, then `deleted` for each path its client holds that
 the new listing lacks, then `synced`. When the change feed may have missed
 changes, no dirty path names the chambers created meanwhile, so each stream
 lists its subtree again and sends what differs (`relist`); the streams of a
-root share the listing. A recursive delete notifies each deleted
-path, as a `Watchable` change feed announces each key, so streams learn
-which chambers went. Without a feed, the handler notifies them all at once
-(`broker.Notify` records every path before it signals), so a stream that
+root share the listing. A recursive delete is announced whole, with each
+deleted path, by the handler or by a feed that reports whole revisions.
+`broker.Announce` records every path before it signals, so a stream that
 wakes to the delete takes it whole, and resyncs when it is too large.
 Each stream keeps a hash of the last data it sent for
 each path and sends only views that differ, so a write that leaves a view
@@ -499,13 +498,16 @@ which the client's views are complete, when the client was last sent every
 view, and a hash of what decides how this server builds them. The client
 sends it back as `since`, and `subtreeStream.resume` then:
 
-1. lists the subtree's keys, once subscribed, as every stream does;
+1. lists the subtree's keys, once subscribed. The streams that resume before
+   the next change share the listing, because all the clients of a server that
+   went away come back at once;
 2. asks the storage what changed after the position (`ChangedSince`), so that
    the answer covers everything the listing saw;
 3. waits until this server's own change feed has delivered everything up to
    the revision of that answer (`broker.Await`), and answers 503 when that
-   takes over 3 seconds, so that a server that is behind never takes a client
-   back to older views;
+   takes over 3 seconds. So a server that is behind never takes a client back
+   to older views, and the stream hears of whatever a shared listing was too
+   old to hold;
 4. sends the views that changed, and `synced` with `resumed`.
 
 The views left out are held without a hash of what was sent, so the first
