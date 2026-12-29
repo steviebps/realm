@@ -117,6 +117,8 @@ backend, a route) are in `.claude/skills/`:
 
 - Keep PRs focused, and fill in the PR template
   (`.github/pull_request_template.md`).
+- Document the change in its guide (`docs/guide/`). The README is for someone
+  new to realm, and stays within 250 lines.
 - Ensure `make test-race` and `make lint` are green.
 - CI (`.github/workflows/ci.yml`) must be green: the Go tests on three
   operating systems, the storage backends, lint, the TypeScript SDK, the UI,
