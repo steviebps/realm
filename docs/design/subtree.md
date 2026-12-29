@@ -1,7 +1,8 @@
 # Subtree reads and watches
 
 Status: built in the server, the Go SDK, and the TypeScript SDK (issue
-#144). This document is the contract the three are built against.
+#144), except [Resuming a stream](#resuming-a-stream), which is proposed. This
+document is the contract the three are built against.
 
 A service that serves many tenants needs the chamber of every location it
 may be asked about. Rather than one SDK client and one stream per chamber, it
@@ -143,6 +144,255 @@ few round trips as the storage allows:
 | file | a listing per level and a read per chamber, by design: a walk of the directories would read as many, and listing follows symlinks where a walk does not |
 | cacheable | its source's listing of the keys, then each chamber from the cache, and those it misses from the source, 10 at a time; over file, a listing per level |
 
+## Resuming a stream
+
+Status: **proposed** ([#234](https://github.com/steviebps/realm/issues/234)),
+not implemented yet. [What this changes](#what-this-changes) lists what it
+changes in the sections above.
+
+Streams end after 20 to 25 minutes, and sooner when a server restarts or a
+connection drops. The client reconnects and is sent every view again (a
+**full snapshot**), though usually nothing changed. With 10,000 chambers, that
+takes the server about a second.
+
+Instead, the server gives each client a **position**: how far through the
+database's changes the client's views are complete. A client that reconnects
+sends back its last position as `since`, and is sent only what changed after
+it:
+
+```text
+GET /v1/chambers/prod/tenants/?subtree=true&watch=true&since=1.48213.1798416000.5c1d9e02
+
+event: chamber
+id: 48220
+data: {"path":"/prod/tenants/t-42/","rules":{…}}
+
+event: deleted
+data: {"path":"/prod/tenants/t-17/"}
+
+event: synced
+data: {"chambers":512,"resumed":true,"position":"1.48231.1798416000.5c1d9e02"}
+```
+
+When nothing changed, `synced` comes alone.
+
+Only Postgres and etcd keep the history this needs. With other storage, every
+stream starts with a full snapshot, as now. Streams of one chamber and of
+evaluations hold one view each, and keep sending it.
+
+### Positions
+
+The server gives a client its position in three places:
+
+- **`synced`** carries the position its snapshot is complete up to.
+- **`position`** is a new event, with the data `{"position":"…"}`. It follows
+  the events of each change, in the same flush. It also comes with the
+  heartbeat, every 30 seconds, when changes elsewhere have moved the position
+  on, so that it never grows older than the history the database keeps.
+- **`X-Realm-Position`** is a new header of subtree reads. Both SDKs read the
+  subtree when they start and then open a stream, so their first stream
+  resumes too.
+
+Clients send back the last position they were given. They never look inside
+one, and never compare two: after a restore, a newer one can be lower. Only
+subtree streams read `since`; other requests ignore it.
+
+Inside are a format number, the storage revision, the time the client was
+last sent everything, and a hash of the realm version, the `inheritable`
+setting, and the root. A position is not signed. The server checks access to
+the root as for any request, so a made-up one misleads only the client that
+sends it. It does show how many changes the whole database has had, much as
+view revisions do now.
+
+### What a resumed stream sends
+
+- `chamber` for each chamber written since the position, and for each chamber
+  below one written or deleted, because those inherit from it.
+- `deleted` for each chamber deleted since. The client may never have held it.
+- Then `synced`, with `"resumed": true`. Its `chambers` counts every chamber
+  the client should now know of: the root and each chamber below it, including
+  those whose view cannot be built.
+
+From then on the stream is like any other, with one exception: it may send a
+view once although it did not change. The server has not read the views it
+left out, so the first time a write may have changed one, it sends it.
+
+### When everything is sent
+
+A client whose position the server cannot use gets a full snapshot, never an
+error. That happens when:
+
+- **The history is gone.** Postgres keeps the records of its last 10,000
+  revisions, and etcd keeps its history until it is compacted.
+- **The position is ahead of the database**, which went back to an earlier
+  revision: it was restored, or failed over to a server that missed commits.
+- **A chamber at or above the root changed**, so every view may have.
+- **More than 1,024 chambers changed.**
+- **Another realm version gave the position**, and may build views
+  differently. An upgrade therefore costs each client a full snapshot, as
+  every reconnect does now. The same goes for another `inheritable` setting,
+  or another root.
+- **The client was last sent everything more than 6 hours ago.** Today, a
+  reconnect repairs a wrong copy within 25 minutes. Resuming gives that up,
+  and this limit bounds how long such a copy can last. `resumeStreamsFor` in
+  the server config sets it (default `"6h"`), and `"0"` turns resuming off.
+
+### Reconnecting to another replica
+
+A client can resume on any replica, without sticky sessions. Its position
+refers to the shared database, not to the replica that gave it, and replicas
+keep nothing about a client that has left.
+
+| The replica… | The client gets |
+|---|---|
+| has caught up with the database, as it nearly always has | what changed |
+| is a moment behind | what changed, once the replica has caught up: it waits up to 3 seconds, as Kubernetes' API server does |
+| stays behind, because its change feed is stuck | `503` with `Retry-After` |
+| has just started | what changed: the history is in the database, not in the replica's memory |
+| runs another realm version, as during an upgrade | everything |
+| runs a version that cannot resume | everything, as now: it ignores `since` |
+
+**How a replica knows that it is behind.** It asks the database what changed
+after the position. Then it waits until its own change feed has delivered
+everything the database held at that moment, which takes a healthy feed
+milliseconds. It does so even when it goes on to send everything. Without
+this, a replica could answer from reads older than the views the client
+holds, and flags would go back to old values. That can happen today.
+
+**After a `503`**, the SDK keeps its values and tries again. The `503` closes
+its connection: SDKs reuse theirs, so the next try could otherwise reach the
+same replica. If the stream stays down, the SDK polls, as it already does: a
+poll reads the database itself, so it is current whichever replica answers. A
+replica whose feed is stuck for 30 seconds also fails `/readyz`, as now, so
+that load balancers stop using it.
+
+### What clients do
+
+New cases in `sdk/conformance/stream.json` hold both SDKs to these rules:
+
+- **A position belongs to the views it came with.** Each `synced`,
+  `position`, and read replaces it. When one that brings every view has none
+  (an older server's, say), the client drops the position it held.
+- **Nothing applies before `synced`.** When it says `resumed`, the views and
+  deletions received apply together, and every other view stays. Otherwise
+  the views received replace those held, as now. A stream that ends before
+  `synced` changes nothing, the position included.
+- **A client that missed something does not resume.** When it cannot read an
+  event's path, or a full snapshot sends fewer paths than `synced` counts, it
+  drops its position and takes no other until it has received everything
+  again.
+- **When in doubt, it keeps its views.** When it asked to resume and cannot
+  read `synced`, or when a resumed `synced` counts more or fewer chambers than
+  it knows of, it keeps the views it was not sent, drops its position, and
+  reconnects for a full snapshot. The counts can differ when a poll replaced
+  the views while the stream was opening. Otherwise they differ only by a
+  mistake, which is then repaired within seconds rather than hours.
+
+Go's `client` package gains `WatchSubtreeSince` beside `WatchSubtree`, and
+`api` gains `PositionHeader`.
+
+### After a restore
+
+Restoring a backup takes the database back to an earlier revision. A position
+newer than the backup is then ahead of the database, so its client is sent
+everything. But once new writes have taken the database past that position,
+the server cannot tell, and the client may keep views from before the restore
+until its next full snapshot. The 6-hour limit bounds this. It also bounds how
+long an edit made directly in the database, which realm never hears of, can go
+unnoticed.
+
+To leave no gap, make every position unusable as part of the restore, before
+the servers start:
+
+- **Postgres:** run
+  `UPDATE realm_revision SET rev = rev + 1000000000; DELETE FROM realm_changes;`
+- **etcd:** add `--bump-revision 1000000000 --mark-compacted` to
+  `etcdutl snapshot restore`.
+
+Every client then gets a full snapshot.
+
+### How the server does it
+
+- **Storage** gains an optional interface beside `Watchable`, which Postgres
+  and etcd implement and shared contract tests hold them to. `Watch` stays as
+  it is, and other storage works as before. The interface does two things:
+  - It feeds changes one whole revision at a time, so that a replica knows up
+    to which revision it has heard everything. It also says when it may have
+    missed some, after a restore or a long disconnection.
+  - It returns the chambers changed after a revision, or says that it cannot.
+    Postgres reads its change records. etcd lists the keys written since, and
+    replays the deletions from its history. Comparing two listings instead
+    would miss a chamber created and then deleted in between, and leave the
+    views below it wrong.
+- **Missed changes.** Today the feed reports a change of `/` when it may have
+  missed some, and open streams then never hear of the chambers created in
+  between. That bug is fixed first: a stream lists its subtree again, and
+  sends what differs.
+- **To resume a stream**, the server subscribes to changes, lists the keys
+  below the root (refusing with `413` as now), and only then asks what changed
+  after the position, so that the answer covers everything the listing saw. It
+  waits for its feed, and reads only the views it has to send.
+- **A counter**, `realm.server.streams.resumes`, counts the streams opened
+  with `since` by `outcome`: `resumed`, `behind` (a `503`), or the reason
+  everything was sent. Without it, a server that never manages to resume
+  would go unnoticed.
+
+### What it costs
+
+| 10,000 chambers of 20 flags | Full snapshot | Resumed, nothing changed |
+|---|---|---|
+| Time, when only this stream reads the views | 1 s | 20 ms on Postgres; 0.1 s on etcd, nearly all of it waiting for the replay |
+| Time, when other streams read them too | 0.1 to 0.2 s | the same |
+| Sent, gzipped | 240 KB | under 1 KB |
+
+The full snapshots were measured on a 4-core cloud machine that also ran the
+database. The resumed figures add up the parts measured there (listing the
+keys, and finding what changed), because nothing resumes yet.
+
+- With the 6-hour limit, about 1 reconnect in 16 still sends everything.
+- Each change sends each stream one more event, of about 70 bytes. A quiet
+  stream sends at most one every 30 seconds.
+
+### What this changes
+
+Four things the sections above say:
+
+- **On connect:** a stream that resumes sends only what changed. Its
+  `chambers` also counts the chambers it did not send.
+- **After `synced`:** a write that leaves a view unchanged may send it, once
+  after each resume.
+- **Resync:** `deleted` names each path the client holds that is gone,
+  whether this stream or an earlier one sent it.
+- **Reconnects:** a client drops the paths a stream did not send only when
+  its `synced` does not say `resumed`.
+
+The rest is new: `since`, `resumed`, `position`, `X-Realm-Position`, and a
+second reason for a `503`. No existing conformance case changes. Older SDKs
+never send `since`, and skip the new event and fields. Newer SDKs get no
+position from an older server, and so always a full snapshot.
+
+### Alternatives considered
+
+- **The event's `id`, sent back in `Last-Event-ID`.** That is the standard for
+  server-sent events. But existing SDKs read `id` as the view's revision, and
+  many clients send the header by themselves. One that does not know of
+  resuming would drop every view the stream left out. LaunchDarkly's newer
+  protocol has a
+  [parameter of its own](https://github.com/launchdarkly/python-server-sdk/blob/main/ldclient/impl/datasourcev2/streaming.py)
+  too.
+- **A log of changes in each replica's memory.** It would work on any storage.
+  But it is empty after a deploy, just when every client reconnects.
+- **A hash of all the views, compared on reconnect.** It would work on any
+  storage too. But the server would still read and build every view, which is
+  most of the cost, and one change would send everything.
+- **SDKs that refuse older data**, rather than a replica that answers `503`.
+  After a restore the data is older, and SDKs would refuse it until their
+  application restarts.
+- **Recognizing every restored database**, by its identity or by a random ID
+  kept with each revision. The first misses some restores, and the second
+  stores more with each write. Either can be added later without changing
+  clients, because they never look inside a position.
+
 ## Compression
 
 Subtree reads and watches are gzipped when the request's `Accept-Encoding`
@@ -241,5 +491,5 @@ silently too, the SDKs report which path a context resolved to
 
 ## Not covered yet
 
-- Resuming a stream from `Last-Event-ID`.
+- Resuming a stream, as [proposed above](#resuming-a-stream).
 - Subtrees in the evaluation endpoint, or for `evaluate` keys.
