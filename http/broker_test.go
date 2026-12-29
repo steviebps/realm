@@ -34,13 +34,12 @@ func TestBrokerTreeSubscription(t *testing.T) {
 			if got := received(sub.C()); got != tt.woken {
 				t.Fatalf("woken = %v, want %v", got, tt.woken)
 			}
-			changed, overflow := sub.Take()
-			var want []string
+			var want treeChanges
 			if tt.woken {
-				want = []string{tt.changed}
+				want.paths = []string{tt.changed}
 			}
-			if overflow || !slices.Equal(changed, want) {
-				t.Errorf("Take() = %v, %v; want %v, false", changed, overflow, want)
+			if got := sub.Take(); !sameChanges(got, want) {
+				t.Errorf("Take() = %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -58,13 +57,11 @@ func TestBrokerTreeSubscriptionCoalesces(t *testing.T) {
 	if !received(sub.C()) || received(sub.C()) {
 		t.Fatal("expected one pending signal")
 	}
-	changed, overflow := sub.Take()
-	slices.Sort(changed)
-	if overflow || !slices.Equal(changed, []string{"/a/x/", "/a/y/"}) {
-		t.Errorf("Take() = %v, %v; want each path once", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{paths: []string{"/a/x/", "/a/y/"}}) {
+		t.Errorf("Take() = %+v, want each path once", got)
 	}
-	if changed, overflow := sub.Take(); len(changed) != 0 || overflow {
-		t.Errorf("second Take() = %v, %v; want nothing", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{}) {
+		t.Errorf("second Take() = %+v, want nothing", got)
 	}
 }
 
@@ -79,26 +76,59 @@ func TestBrokerTreeSubscriptionOverflows(t *testing.T) {
 	for i := range 4 {
 		b.Notify(fmt.Sprintf("/a/%d/", i))
 	}
-	if changed, overflow := sub.Take(); !overflow || len(changed) != 0 {
-		t.Errorf("Take() = %v, %v; want an overflow", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{overflow: true}) {
+		t.Errorf("Take() = %+v, want an overflow", got)
 	}
 	// and recording starts again
 	b.Notify("/a/x/")
-	if changed, overflow := sub.Take(); overflow || !slices.Equal(changed, []string{"/a/x/"}) {
-		t.Errorf("Take() after an overflow = %v, %v", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{paths: []string{"/a/x/"}}) {
+		t.Errorf("Take() after an overflow = %+v", got)
 	}
 	// one change of many paths overflows before it signals
 	b.Notify("/a/0/", "/a/1/", "/a/2/", "/a/3/")
 	if !received(sub.C()) || received(sub.C()) {
 		t.Fatal("expected one pending signal")
 	}
-	if changed, overflow := sub.Take(); !overflow || len(changed) != 0 {
-		t.Errorf("Take() after one change of four paths = %v, %v; want an overflow", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{overflow: true}) {
+		t.Errorf("Take() after one change of four paths = %+v, want an overflow", got)
 	}
 	// paths outside the subtree are not recorded
 	b.Notify("/b/", "/a/x/")
-	if changed, overflow := sub.Take(); overflow || !slices.Equal(changed, []string{"/a/x/"}) {
-		t.Errorf("Take() after a change in and outside the subtree = %v, %v", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{paths: []string{"/a/x/"}}) {
+		t.Errorf("Take() after a change in and outside the subtree = %+v", got)
+	}
+}
+
+// sameChanges reports whether got is want, whatever the order of its paths.
+func sameChanges(got, want treeChanges) bool {
+	slices.Sort(got.paths)
+	return got.overflow == want.overflow && got.missed == want.missed && slices.Equal(got.paths, want.paths)
+}
+
+// TestBrokerNotifyMissed verifies that changes that may have been missed wake
+// every subscriber, and that a subtree's is told so once, beside the paths
+// it heard of.
+func TestBrokerNotifyMissed(t *testing.T) {
+	b := newBroker(0)
+	ch, unsub, _ := b.Subscribe("/x/", false)
+	defer unsub()
+	sub, unsubTree, _ := b.SubscribeTree("/a/")
+	defer unsubTree()
+
+	gen := b.Generation()
+	b.Notify("/a/1/")
+	b.NotifyMissed()
+	if got := b.Generation(); got != gen+2 {
+		t.Errorf("generation = %d after two changes from %d", got, gen)
+	}
+	if !received(ch) || !received(sub.C()) {
+		t.Fatal("expected a signal for every subscriber")
+	}
+	if got := sub.Take(); !sameChanges(got, treeChanges{paths: []string{"/a/1/"}, missed: true}) {
+		t.Errorf("Take() = %+v, want /a/1/ and missed changes", got)
+	}
+	if got := sub.Take(); !sameChanges(got, treeChanges{}) {
+		t.Errorf("second Take() = %+v, want nothing", got)
 	}
 }
 

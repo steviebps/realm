@@ -250,14 +250,19 @@ type subtreeStream struct {
 	// resyncDue reports that the client needs a whole snapshot: the
 	// stream cannot tell which views changed, or the last snapshot failed.
 	resyncDue bool
+	// relistDue reports that this server may have missed changes: the
+	// subtree may hold chambers that no pending change names.
+	relistDue bool
+	// listed holds the subtree's paths, as listed again for relistDue, until
+	// the views at each are sent. Other streams share it.
+	listed []string
 }
 
 func (s *subtreeStream) take() {
-	changed, overflow := s.sub.Take()
-	if overflow {
-		s.resyncDue = true
-	}
-	for _, c := range changed {
+	changes := s.sub.Take()
+	s.resyncDue = s.resyncDue || changes.overflow
+	s.relistDue = s.relistDue || changes.missed
+	for _, c := range changes.paths {
 		switch {
 		case storage.IsReservedPath(c):
 			// realm's metadata is never a chamber
@@ -329,13 +334,35 @@ func (s *subtreeStream) resync(ctx context.Context) error {
 	// The snapshot reads every view after this, so it covers every change
 	// recorded so far.
 	s.sub.Take()
-	clear(s.pending)
-	s.pendingAll = false
-	paths, err := storage.ListTree(ctx, s.chambers.Store(), s.root, s.limit)
+	s.settle()
+	s.relistDue = false
+	paths, err := s.views.tree(ctx, s.root, s.limit)
 	if err != nil {
 		return err
 	}
 	return s.snapshot(ctx, paths)
+}
+
+// relist lists the subtree again, so that update looks at every chamber it
+// now holds as well as every view the client does.
+func (s *subtreeStream) relist(ctx context.Context) error {
+	paths, err := s.views.tree(ctx, s.root, s.limit)
+	if err != nil {
+		return err
+	}
+	if err := s.views.prefill(ctx, paths); err != nil {
+		return err
+	}
+	s.listed, s.pendingAll = paths, true
+	s.relistDue = false
+	return nil
+}
+
+// settle forgets the pending changes, once they have been sent.
+func (s *subtreeStream) settle() {
+	clear(s.pending)
+	s.pendingAll = false
+	s.listed = nil
 }
 
 // update sends the views that pending changes affect and that differ from
@@ -347,6 +374,11 @@ func (s *subtreeStream) resync(ctx context.Context) error {
 func (s *subtreeStream) update(ctx context.Context) error {
 	if s.resyncDue {
 		return s.resync(ctx)
+	}
+	if s.relistDue {
+		if err := s.relist(ctx); err != nil {
+			return err
+		}
 	}
 	if !s.pendingAll && len(s.pending) == 0 {
 		return nil
@@ -407,8 +439,7 @@ func (s *subtreeStream) update(ctx context.Context) error {
 			sent = true
 		}
 	}
-	clear(s.pending)
-	s.pendingAll = false
+	s.settle()
 	return flush()
 }
 
@@ -436,10 +467,14 @@ func addTreePaths(tree map[string]struct{}, root, p string) {
 // affected returns the paths whose views the pending changes may have
 // changed, parents first: each changed path below the root, which may have
 // been created or deleted, and each held path at or below one; with a change
-// at or above the root, the root and every held path.
+// at or above the root, the root and every held path; and after a relist,
+// every path listed too.
 func (s *subtreeStream) affected() []string {
-	set := make(map[string]struct{}, len(s.pending))
+	set := make(map[string]struct{}, len(s.pending)+len(s.listed))
 	for p := range s.pending {
+		set[p] = struct{}{}
+	}
+	for _, p := range s.listed {
 		set[p] = struct{}{}
 	}
 	if s.pendingAll {

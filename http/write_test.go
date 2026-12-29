@@ -136,7 +136,7 @@ func TestChamberWriterAnnouncesAtOnce(t *testing.T) {
 	notify := func(p ...string) {
 		brk.Notify(p...)
 		if received(sub.C()) {
-			changed, _ := sub.Take()
+			changed := sub.Take().paths
 			slices.Sort(changed)
 			takes = append(takes, changed)
 		}

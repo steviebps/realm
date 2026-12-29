@@ -191,6 +191,12 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 		changes := feed.Watch(ctx)
 		go func() {
 			for c := range changes {
+				if c.Key == "/" {
+					// it may also mean that the feed missed changes
+					hc.Webhooks.Wake(c.Key)
+					brk.NotifyMissed()
+					continue
+				}
 				announce(c.Key)
 			}
 		}()

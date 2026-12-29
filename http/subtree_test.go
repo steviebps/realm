@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -731,6 +733,116 @@ func TestSubtreeStreamResync(t *testing.T) {
 	// and carries on from there
 	putChamber(t, base, "prod/tenants/t-2", `{"rules":{}}`)
 	expectEvents(t, events, "chamber /prod/tenants/t-2/={beta:false limit:500 theme:classic}")
+}
+
+// handFeed is Watchable storage whose changes the test reports itself.
+type handFeed struct {
+	storage.Storage
+	changes chan storage.Change
+	// failLists is how many more listings fail.
+	failLists atomic.Int32
+}
+
+func (s *handFeed) Watch(context.Context) <-chan storage.Change { return s.changes }
+
+func (s *handFeed) List(ctx context.Context, prefix string) ([]string, error) {
+	if s.failLists.Load() > 0 {
+		s.failLists.Add(-1)
+		return nil, errors.New("storage unavailable")
+	}
+	return s.Storage.List(ctx, prefix)
+}
+
+// newHandFeed returns a handFeed holding the chambers of subtreeTree, whose
+// writes nothing reports but the test.
+func newHandFeed(t *testing.T) *handFeed {
+	t.Helper()
+	s := &handFeed{Storage: newBigCache(t), changes: make(chan storage.Change)}
+	for _, c := range subtreeTree {
+		mustPutRaw(t, s, c.path, c.body)
+	}
+	return s
+}
+
+// mustPutRaw writes the chamber at path to raw, as another server would.
+func mustPutRaw(t *testing.T, raw storage.Storage, path, body string) {
+	t.Helper()
+	if err := raw.Put(context.Background(), storage.StorageEntry{Key: path, Value: []byte(body)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSubtreeStreamMissedChanges verifies that once the change feed says that
+// it may have missed changes (a change of "/"), a stream sends whatever
+// differs from what its client holds, including the chambers created
+// meanwhile, which no change named.
+func TestSubtreeStreamMissedChanges(t *testing.T) {
+	tests := []struct {
+		name string
+		// failLists is how many listings fail once the feed is back.
+		failLists int32
+	}{
+		{"the storage is back with the feed", 0},
+		{"the storage fails once more first", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := newHandFeed(t)
+			base := subtreeTestServer(t, raw, nil)
+			events := openSubtreeStream(t, base+"/v1/chambers/prod/tenants/?subtree=true&watch=true", "")
+			if got := untilSynced(t, events); len(got) != 5 {
+				t.Fatalf("snapshot = %q", got)
+			}
+
+			// made while the feed was disconnected
+			mustPutRaw(t, raw, "/prod/tenants/t-3/loc-1/", `{"rules":{}}`)
+			mustPutRaw(t, raw, "/prod/tenants/t-2/", `{"rules":{"limit":{"type":"number","value":11}}}`)
+			if err := raw.Delete(context.Background(), "/prod/tenants/t-1/loc-1/"); err != nil {
+				t.Fatal(err)
+			}
+			raw.failLists.Store(tt.failLists)
+			raw.changes <- storage.Change{Rev: 20, Key: "/"}
+			expectEvents(t, events,
+				"deleted /prod/tenants/t-1/loc-1/",
+				"chamber /prod/tenants/t-2/={beta:false limit:11 theme:classic}",
+				"chamber /prod/tenants/t-3/loc-1/={beta:false limit:500 theme:classic}",
+			)
+
+			// the stream holds the new chamber like any other
+			mustPutRaw(t, raw, "/prod/", `{"rules":{"limit":{"type":"number","value":501}}}`)
+			raw.changes <- storage.Change{Rev: 21, Key: "/prod/"}
+			expectEvents(t, events,
+				"chamber /prod/tenants/={limit:501 theme:classic}",
+				"chamber /prod/tenants/t-1/={limit:1000 theme:classic}",
+				"chamber /prod/tenants/t-1/loc-2/={limit:1000 theme:classic}",
+				"chamber /prod/tenants/t-2/={limit:11 theme:classic}",
+				"chamber /prod/tenants/t-3/loc-1/={limit:501 theme:classic}",
+			)
+		})
+	}
+}
+
+// TestSubtreeStreamLimitAfterMissedChanges verifies that a subtree that grew
+// past MaxSubtreeChambers while the change feed was disconnected ends its
+// stream, as one that grows while it is connected does.
+func TestSubtreeStreamLimitAfterMissedChanges(t *testing.T) {
+	raw := newHandFeed(t)
+	// below /prod/tenants/: t-1, t-1/loc-1, t-1/loc-2, t-2
+	base := subtreeTestServer(t, raw, func(c *HandlerConfig) { c.MaxSubtreeChambers = 4 })
+	events := openSubtreeStream(t, base+"/v1/chambers/prod/tenants/?subtree=true&watch=true", "")
+	if got := untilSynced(t, events); len(got) != 5 {
+		t.Fatalf("snapshot = %q", got)
+	}
+	mustPutRaw(t, raw, "/prod/tenants/t-3/", `{"rules":{}}`)
+	raw.changes <- storage.Change{Rev: 20, Key: "/"}
+	select {
+	case ev, open := <-events:
+		if open {
+			t.Errorf("event %s, want the stream to end", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the stream is still open")
+	}
 }
 
 // TestSubtreeStreamLimit verifies that a watched subtree that grows past

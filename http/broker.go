@@ -29,7 +29,7 @@ type broker struct {
 	max int
 	// public counts the subscriptions in subs made with public set.
 	public int
-	// gen counts Notify calls (see Generation).
+	// gen counts the changes announced (see Generation).
 	gen atomic.Uint64
 	// drain ends the streams subscribed here when the server shuts down.
 	drain StreamDrain
@@ -43,9 +43,9 @@ func (b *broker) publicMax() int {
 	return b.max - b.max/4
 }
 
-// Generation returns the number of changes announced so far. Notify advances
-// it before it signals any subscriber, so a subscriber woken by a change reads
-// a generation at least as new as that change.
+// Generation returns the number of changes announced so far. announce
+// advances it before it signals any subscriber, so a subscriber woken by a
+// change reads a generation at least as new as that change.
 func (b *broker) Generation() uint64 {
 	return b.gen.Load()
 }
@@ -66,6 +66,9 @@ type subscription struct {
 	// overflow is set once more paths changed than dirty may hold before
 	// the subscriber took them (see maxDirtyPaths).
 	overflow bool
+	// missed is set when changes may have been missed since the subscriber
+	// last took them (see NotifyMissed).
+	missed bool
 }
 
 // maxDirtyPaths bounds the changed paths a subtree subscription records
@@ -100,6 +103,15 @@ func (s *subscription) hear(changed []string) bool {
 	return affected
 }
 
+// miss notes that changes may have been missed, which affects every
+// subscriber.
+func (s *subscription) miss() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.missed = true
+	return true
+}
+
 // record notes, for a subtree subscription, that path changed.
 func (s *subscription) record(path string) {
 	s.mu.Lock()
@@ -132,22 +144,32 @@ func (t *treeSubscription) C() <-chan struct{} {
 	return t.sub.ch
 }
 
-// Take returns the paths changed since the last Take, each once and in no
-// particular order, and forgets them. overflow reports that more paths
-// changed than were recorded (see maxDirtyPaths): the subscriber should
-// treat every view as changed.
-func (t *treeSubscription) Take() (changed []string, overflow bool) {
+// treeChanges is what changed in a subtree since its subscriber last took its
+// changes.
+type treeChanges struct {
+	// paths are the changed paths, each once and in no particular order.
+	paths []string
+	// overflow reports that more paths changed than were recorded (see
+	// maxDirtyPaths): the subscriber should treat every view as changed.
+	overflow bool
+	// missed reports that changes may have been missed: besides treating
+	// every view as changed, the subscriber should look for chambers that no
+	// change named (see broker.NotifyMissed).
+	missed bool
+}
+
+// Take returns what changed since the last Take, and forgets it.
+func (t *treeSubscription) Take() treeChanges {
 	s := t.sub
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changed = make([]string, 0, len(s.dirty))
+	c := treeChanges{paths: make([]string, 0, len(s.dirty)), overflow: s.overflow, missed: s.missed}
 	for p := range s.dirty {
-		changed = append(changed, p)
+		c.paths = append(c.paths, p)
 	}
-	overflow = s.overflow
 	clear(s.dirty)
-	s.overflow = false
-	return changed, overflow
+	s.overflow, s.missed = false, false
+	return c
 }
 
 // newBroker returns a broker holding at most max subscriptions (zero means
@@ -240,12 +262,24 @@ func (b *broker) Notify(changedPaths ...string) {
 	for i, p := range changedPaths {
 		changed[i] = utils.EnsureTrailingSlash(p)
 	}
+	b.announce(func(sub *subscription) bool { return sub.hear(changed) })
+}
 
+// NotifyMissed announces that this server may have missed changes, so any
+// chamber may have been written, created, or deleted: it wakes every
+// subscriber, and tells the subtree subscribers why (see treeChanges.missed).
+func (b *broker) NotifyMissed() {
+	b.announce((*subscription).miss)
+}
+
+// announce starts a new generation, then wakes each subscriber that hear,
+// which records the change for it, reports as affected.
+func (b *broker) announce(hear func(*subscription) bool) {
 	b.gen.Add(1)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, sub := range b.subs {
-		if !sub.hear(changed) {
+		if !hear(sub) {
 			continue
 		}
 		// Non-blocking: if a signal is already pending, coalesce into it.
