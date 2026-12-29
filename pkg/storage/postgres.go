@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"math"
 	"net"
 	"net/url"
 	"regexp"
@@ -663,9 +662,7 @@ func (p *PostgresStorage) ChangedSince(ctx context.Context, rev uint64, root str
 	if err := ValidatePath(root); err != nil {
 		return fail(err)
 	}
-	// the column holds no revision past this one
-	since := int64(min(rev, math.MaxInt64))
-	rows, err := p.pool.Query(ctx, changedQuery, since, key(root), limit+1)
+	rows, err := p.pool.Query(ctx, changedQuery, signedRevision(rev), key(root), limit+1)
 	if err != nil {
 		return fail(err)
 	}

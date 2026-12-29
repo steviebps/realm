@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -115,6 +116,16 @@ func addChange(revisions []Revision, rev uint64, key string) []Revision {
 		return revisions
 	}
 	return append(revisions, Revision{Rev: rev, Keys: []string{key}})
+}
+
+// signedRevision returns rev as Postgres and etcd number their revisions,
+// capped at [math.MaxInt64], which neither reaches. A client can send more.
+func signedRevision(rev uint64) int64 {
+	// an if rather than min, which CodeQL does not take for a bound
+	if rev > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(rev)
 }
 
 // caughtUp records that the Watch has every change the backend committed.

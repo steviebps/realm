@@ -637,6 +637,7 @@ func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string,
 	if head <= rev {
 		return Changes{Head: head}, nil
 	}
+	since := signedRevision(rev)
 
 	changed := map[string]struct{}{}
 	// note adds key when it is a path ChangedSince reports
@@ -654,7 +655,7 @@ func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string,
 	}
 	for _, r := range ranges {
 		resp, err := s.client.Get(ctx, s.prefix+r[0], clientv3.WithRange(s.prefix+r[1]), clientv3.WithRev(int64(head)),
-			clientv3.WithMinModRev(int64(rev)+1), clientv3.WithKeysOnly(), clientv3.WithLimit(int64(limit)+1))
+			clientv3.WithMinModRev(since+1), clientv3.WithKeysOnly(), clientv3.WithLimit(int64(limit)+1))
 		if err != nil {
 			recordError(span, err)
 			return Changes{}, err
@@ -666,7 +667,7 @@ func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string,
 			return Changes{Head: head, TooMany: true}, nil
 		}
 	}
-	for key, err := range s.deletions(ctx, int64(rev), int64(head)) {
+	for key, err := range s.deletions(ctx, since, int64(head)) {
 		if ctx.Err() != nil {
 			recordError(span, ctx.Err())
 			return Changes{}, ctx.Err()

@@ -105,8 +105,10 @@ type Resumable interface {
 	Head(ctx context.Context) (uint64, error)
 	// ChangedSince returns the keys changed after rev, up to limit of them,
 	// that are at the canonical path root, above it, or below it. Reserved
-	// ones (see IsReservedPath) are left out. The storage's WatchRevisions
-	// then report their way to Changes.Head as they do for Head.
+	// ones (see IsReservedPath) are left out. Clients choose rev, so it may
+	// be any number; no key changed after one the storage has yet to reach.
+	// The storage's WatchRevisions then report their way to Changes.Head as
+	// they do for Head.
 	ChangedSince(ctx context.Context, rev uint64, root string, limit int) (Changes, error)
 }
 
