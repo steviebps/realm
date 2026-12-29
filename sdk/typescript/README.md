@@ -854,8 +854,9 @@ Both clients take these options:
 
 ## Learn more
 
-- [realm README](https://github.com/steviebps/realm#readme): run a server,
-  manage flags, and set up authentication and API keys.
+- [realm README](https://github.com/steviebps/realm#readme): start a server,
+  and find the guides to writing flags, running realm in production, and
+  authentication.
 - [Targeting and rollouts](https://github.com/steviebps/realm/blob/master/docs/design/targeting.md):
   operators, rollouts, and schedules.
 - [Server-side evaluation](https://github.com/steviebps/realm/blob/master/docs/design/evaluation.md):

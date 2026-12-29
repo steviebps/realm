@@ -1,11 +1,15 @@
 # Write flags
 
+How to say who gets which value: the parts of a flag, the rules that target it,
+and which chamber to put it in. The web UI writes flags for you; the examples
+show the JSON behind them, which the CLI and the API take.
+
 ## Concepts
 
 | Term | Meaning |
 |---|---|
-| **Chamber** | A namespace of flags at a path, for example `/prod/checkout/`. In JSON, `rules` maps each flag key to its flag. When the server's [`inheritable`](server.md#where-realm-finds-its-config) setting is on, a chamber inherits the flags of its parent chambers. A path cannot contain whitespace, nor `..`. |
-| **Flag** | A typed default `value` and an ordered list of `targeting` rules. A flag with `"sealed": true` cannot be overridden by the chambers below its chamber. While a flag's targeting is turned off, its rules are kept in `pausedTargeting` instead. |
+| **Chamber** | A namespace of flags at a path, for example `/prod/checkout/`. In JSON, `rules` maps each flag key to its flag. When the server's [`inheritable`](server.md#server-settings) setting is on, a chamber inherits the flags of its parent chambers. A path cannot contain whitespace, nor `..`. |
+| **Flag** | A `type` (`boolean`, `number`, `string`, or `custom`, which holds any JSON), a default `value` of that type, and an ordered list of `targeting` rules. A flag with `"sealed": true` cannot be overridden by the chambers below its chamber. While a flag's targeting is turned off, its rules are kept in `pausedTargeting` instead. |
 | **Targeting rule** | A `value`, with optional `clauses`, `rollout`, `schedule`, and `id`. All clauses must match, so a rule without clauses matches every context. |
 | **Clause** | `{ "attribute", "op", "values" }`. A clause on an attribute that is not set never matches. |
 | **Rollout** | `{ "percentage", "bucketBy", "seed" }`. Limits a rule to a sticky percentage of the matching contexts. |
@@ -14,14 +18,10 @@
 
 ## How realm evaluates a flag
 
-1. realm examines the targeting rules in order.
-2. If all clauses of a rule match, the context is in the rollout, and the
-   time is inside the schedule, realm returns the value of that rule.
-3. If no rule applies, realm returns the default `value` of the flag.
-
-When a context is outside a rule's rollout, or the time is outside its
-schedule, realm goes on to the next rule. Rules in `pausedTargeting` are never
-examined (see [Turning targeting off](#turning-targeting-off)).
+realm goes through the targeting rules in order, and returns the value of the
+first one that applies: all its clauses match, the context is in its rollout,
+and the time is inside its schedule. If none applies, realm returns the default
+`value` of the flag.
 
 ## Example flag
 
@@ -68,12 +68,19 @@ In this example:
 | `semverGte` | is a semver version greater than or equal to the value (one value only) |
 | `semverLte` | is a semver version less than or equal to the value (one value only) |
 
+Refer to [docs/design/targeting.md](../design/targeting.md) for the full model.
+
+## Rollouts
+
+A rollout limits a rule to a percentage of the contexts that match it. A hash
+of one attribute, `bucketBy`, decides which: the same context gets the same
+answer each time, and raising the percentage keeps those already in.
+
 `bucketBy` is `key` by default. To roll out to a full group at once, bucket on a
 larger attribute, for example `locationId`. A context without the bucketing
 attribute is never in a rollout, so give visitors who aren't signed in a
 random visitor ID as their key; the TypeScript SDK keeps one in a cookie (see
 [Visitors who aren't signed in](../design/targeting.md#visitors-who-arent-signed-in)).
-Refer to [docs/design/targeting.md](../design/targeting.md) for the full model.
 
 ## Descriptions and allowed values
 
@@ -160,9 +167,9 @@ the flag's targeting off. Its rules move from `targeting` to
 
 - To turn targeting back on, move the rules back to `targeting`. Rollouts are
   deterministic, so the same contexts get the feature again.
-- In the web UI, use **Pause** and **Resume** on the flag's row, or
-  **Turn targeting off** in the flag editor. You can still edit the rules
-  while targeting is off.
+- In the web UI, use **Pause targeting** and **Resume targeting** in the menu
+  beside the flag, or **Turn targeting off** in the flag editor. You can still
+  edit the rules while targeting is off.
 - SDKs that predate `pausedTargeting` ignore it. They see no `targeting`, so
   they serve the default too.
 - A write with rules in both `targeting` and `pausedTargeting` fails with
@@ -171,9 +178,23 @@ the flag's targeting off. Its rules move from `targeting` to
   it that override the flag still serve their own definitions. To turn the
   flag off everywhere below, seal it as well.
 
-## Organize flags
+## Release flags and kill switches
 
-### Serve many tenants and locations
+Set your fallback to the safe state. The SDKs return it whenever they have no
+value from realm: before the first load succeeds (for example, when realm is
+unreachable as your service starts), and when the flag is missing or has
+another type. For a release flag, the safe state is usually off, the code path
+that is already in production.
+
+A kill switch turns off a feature that is already live. Name it so that
+`false` keeps the feature running (`search.disabled`, say). Make `false` its
+default value and your fallback, and seal it in `/prod/` so no tenant's
+chamber can override it. To pull the feature, set its `value` to `true` in
+`/prod/`. Browser apps whose chambers inherit from `/prod/` receive its value
+too; to keep a switch from them, seal it in a chamber that only your services
+inherit from.
+
+## Serve many tenants and locations
 
 A service that serves many tenants can keep one chamber per tenant and per
 location, and read them all with one client. A layout that works well:
@@ -235,7 +256,7 @@ realm.bool('new-checkout', { key: userId, attributes: { tenantId, locationId } }
   flags of its tenant, of `/prod/`, and of `/`, and sealed flags stay sealed.
 - **Size cap.** The server refuses a subtree with more than
   `maxSubtreeChambers` paths below its root (default 10,000; refer to
-  [Server settings](server.md#where-realm-finds-its-config)) with `413`. The SDK then keeps
+  [Server settings](server.md#server-settings)) with `413`. The SDK then keeps
   the chambers it has and retries. Raise the cap, or use a template with a
   deeper root.
 - The SDK's API key needs read access to the template's root.
@@ -243,27 +264,7 @@ realm.bool('new-checkout', { key: userId, attributes: { tenantId, locationId } }
 For the HTTP API and the rules for templates, refer to
 [docs/design/subtree.md](../design/subtree.md).
 
-### Release flags and kill switches
-
-Set your fallback to the safe state. The SDKs return it whenever they have no
-value from realm: before the first load succeeds (for example, when realm is
-unreachable as your service starts), and when the flag is missing or has
-another type. For a release flag, the safe state is usually off, the code path
-that is already in production.
-
-A kill switch turns off a feature that is already live. Name it so that
-`false` keeps the feature running (`search.disabled`, say). Make `false` its
-default value and your fallback, and seal it in `/prod/` so no tenant's
-chamber can override it. To pull the feature, set its `value` to `true` in
-`/prod/`. Browser apps whose chambers inherit from `/prod/` receive its value
-too; to keep a switch from them, seal it in a chamber that only your services
-inherit from.
-
-To pull a release flag in the middle of a rollout, turn its targeting off
-(see [Turning targeting off](#turning-targeting-off)): every context gets
-the default value, and the rollout is kept for when you turn targeting back on.
-
-### What does not belong in realm
+## What does not belong in realm
 
 - **Secrets.** Every SDK that reads a chamber gets all of its flags, the web
   UI shows them, and the change history keeps them. Keep passwords, tokens,

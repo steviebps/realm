@@ -1,14 +1,18 @@
 # Configure the server
 
+Where the server finds its config, every setting, the storage backends, and the
+container image.
+
 ## Dev mode
 
-Dev mode uses in-memory storage on port 8080. It needs no config file.
+Dev mode uses in-memory storage on port 8080. It needs no config file. When the
+server stops, the data is lost.
 
 ```bash
 realm server --dev
 ```
 
-## With a config file
+## Config file
 
 1. Write a config file. Start from [configs/realm.json](../../configs/realm.json):
 
@@ -33,7 +37,7 @@ realm server --dev
    Or skip `--config` by putting the file where realm finds it; see
    [Where realm finds its config](#where-realm-finds-its-config).
 
-### Where realm finds its config
+## Where realm finds its config
 
 Every command (`server` and `client`) uses the first of:
 
@@ -51,7 +55,9 @@ and your `$REALM_TOKEN`, to another server. `realm --help` prints the default
 paths for your machine. `realm client` works without any config file; the
 server needs one unless you use `--dev`.
 
-Server settings:
+## Server settings
+
+These go under `server` in the config file.
 
 | Key | Meaning |
 |---|---|
@@ -78,8 +84,8 @@ Server settings:
 | `bigcache` | `shards`, `life_window`, `clean_window` | In memory, for development and tests: data is lost when the server stops, and memory grows with every write. Entries are kept until then, unless you set `life_window` (a duration such as `"24h"`), which deletes each entry that long after it was written. |
 | `gcs` | `bucket`, `prefix`, `endpoint` | Google Cloud Storage. Uses the standard Google credential chain. For an emulator such as fake-gcs-server, set `STORAGE_EMULATOR_HOST` instead of `endpoint`, and make that host the emulator's public host (`-public-host`). Earlier versions ignored `prefix`: if your config sets it, move the objects under the prefix or remove the option when you upgrade. |
 | `s3` | `bucket`, `region`, `prefix`, `endpoint`, `force_path_style` | Amazon S3 or an S3-compatible service. Uses the standard AWS credential chain. On Amazon S3, a general purpose bucket: subtree reads list keys in order, which directory buckets do not. |
-| `postgres` | `url`, `max_conns` | PostgreSQL. Supports several server replicas. Refer to [Run several replicas](production.md#run-several-replicas). |
-| `etcd` | `endpoints`, `prefix`, `username`, `password`, `ca_file`, `cert_file`, `key_file` | An etcd v3 cluster. Supports several server replicas. Refer to [Run several replicas on etcd](production.md#run-several-replicas-on-etcd). |
+| `postgres` | `url`, `max_conns` | PostgreSQL. Supports several server replicas. Refer to [Run several replicas](production.md#on-postgres). |
+| `etcd` | `endpoints`, `prefix`, `username`, `password`, `ca_file`, `cert_file`, `key_file` | An etcd v3 cluster. Supports several server replicas. Refer to [Run several replicas](production.md#on-etcd). |
 | `cacheable` | `cache`, `source`, plus the options of both | A `cache` in front of a `source`. Reads fill the cache; writes go to the source and drop the entry from the cache. A `bigcache` cache keeps entries for `life_window` (default 5 minutes). The source cannot be `postgres` or `etcd`. |
 
 For production, we recommend `postgres`, or `etcd` if you already run a
@@ -91,7 +97,7 @@ cluster (on Kubernetes, say). For a single replica, `cacheable` with
 > replica. Other backends check concurrent changes and send real-time updates
 > only within one server.
 
-## With Docker
+## Docker
 
 The image reads its config from `/etc/realm/realm.json`, a default location.
 Mount your config file at that path, or set `REALM_CONFIG` to another path:
@@ -107,40 +113,29 @@ docker run -p 8080:8080 \
 - The image runs as a non-root user.
 - To require authentication without setting up sign-in, set a server secret
   and an admin key's hash (refer to
-  [Make the first API key](authentication.md#make-the-first-api-key)), and pass their
-  variables into the container with
+  [Turn it on](authentication.md#turn-it-on)), and pass
+  their variables into the container with
   `docker run -e REALM_SECRET -e REALM_ADMIN_KEY_HASH`, or mount them as
   files and refer to them as `${file:/run/secrets/…}`.
-
 - To keep data from the `file` or `boltdb` backends, set `path` to a
   directory in `/var/lib/realm`. That directory is a volume.
 - The `s3` and `gcs` backends work with Kubernetes workload identity. They need
   no more configuration.
-- Use `GET /healthz` for liveness probes and `GET /readyz` for readiness
-  probes. `/readyz` reports 503 when storage does not answer within 2 seconds,
-  when the `postgres` or `etcd` change feed has stalled, and while the server drains for
-  shutdown. It checks storage at most once a second, however often it is
-  probed.
+- For liveness and readiness probes, refer to
+  [Health checks](production.md#health-checks).
 
-## Global CLI flags
+## Command-line flags and environment variables
 
-| Flag | Meaning |
-|---|---|
-| `-c`, `--config` | The realm config file. Default: `$REALM_CONFIG`, then the [default locations](#where-realm-finds-its-config). |
-| `-a`, `--address` | The address of the realm server (`realm client`). Default: `$REALM_ADDRESS`, then `client.address` in the config file. |
-| `--token` | The API key (`realm client`). |
-| `-d`, `--debug` | Run in debug mode. |
-| `--traces` | Export traces and metrics: `off` (default), `otlp`, or `stdout`. Default: `$REALM_TRACES`, then `off`. |
+A flag wins over its variable, and both win over the config file.
+
+| Flag | Variable | Meaning |
+|---|---|---|
+| `-c`, `--config` | `REALM_CONFIG` | The realm config file. Default: the [default locations](#where-realm-finds-its-config). |
+| `-a`, `--address` | `REALM_ADDRESS` | The address of the realm server (`realm client`). Default: `client.address` in the config file. |
+| `--token` | `REALM_TOKEN` | The API key (`realm client`). Default: `client.token` in the config file. |
+| `-d`, `--debug` | | Log at the `debug` level, whatever `logLevel` says. |
+| `--traces` | `REALM_TRACES` | Export traces and metrics: `off` (default), `otlp`, or `stdout`. |
+| | `REALM_LOG_FORMAT` | `json` or `console` [logs](production.md#logs). |
 
 `realm server` also accepts `--dev` (in-memory storage, no config file) and
 `--port`.
-
-## Environment variables
-
-| Variable | Meaning |
-|---|---|
-| `REALM_CONFIG` | The config file, when `--config` is not given. |
-| `REALM_ADDRESS` | The server address for `realm client`, when `--address` is not given. |
-| `REALM_TOKEN` | The API key for `realm client`, when `--token` is not given. |
-| `REALM_LOG_FORMAT` | `json` or `console` log output. |
-| `REALM_TRACES` | `off`, `otlp`, or `stdout` telemetry export, when `--traces` is not given. |

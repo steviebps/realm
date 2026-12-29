@@ -12,8 +12,10 @@ its own fix:
 
 The example is a Next.js 16 website with a page for each tenant and location,
 which picks each page's chamber with a
-[path template](flags.md#serve-many-tenants-and-locations). The steps are the same for
-any website with a cache.
+[path template](flags.md#serve-many-tenants-and-locations). The steps are the
+same for any website with a cache.
+
+## Set it up
 
 1. Make a secret. realm signs its calls with it, and your website checks them.
    Give it to both as `REALM_WEBHOOK_SECRET`:
@@ -156,6 +158,8 @@ any website with a cache.
 7. Try it: open a page, change its flag in the UI, wait five seconds, and
    reload. The page shows the new value.
 
+## Keep pages current
+
 For pages to stay current, your website must:
 
 - **Keep its SDK streaming**, the default. realm waits two seconds after a
@@ -195,9 +199,11 @@ reuses a page for up to 30 seconds when a visitor follows links on the website,
 whatever the webhook dropped. For values that must change in front of the
 visitor, use the [`BrowserClient`](../../sdk/typescript/README.md).
 
+## When a page stays old
+
 If a page stays old after a schedule starts or ends, check that it uses
-`validUntil` (in Go, `ValidUntil`, called [before you read the
-flags](go-sdk.md)).
+`validUntil` (in Go, `ValidUntil`, called
+[before you read the flags](go-sdk.md#cache-what-you-build-from-flags)).
 
 If a page stays old after someone changes a flag, look at the server's log for
 `webhook call`. It has a line for each call that worked, and says when your

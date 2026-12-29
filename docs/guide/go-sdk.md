@@ -38,12 +38,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	// If realm is unreachable, Start returns the error but keeps retrying in
-	// the background; until it succeeds, reads return your fallbacks. Don't
-	// exit: a service that cannot start without realm turns a realm outage
-	// into its own. Calling Start again reports the current state (nil once
-	// flags have loaded, else the latest failure) without loading again;
-	// after Stop, Start starts realm again.
+	// Don't exit on an error: Start keeps retrying in the background, and
+	// until it succeeds, reads return your fallbacks.
 	if err := rlm.Start(); err != nil {
 		log.Printf("serving fallback values until realm is reachable: %v", err)
 	}
@@ -103,7 +99,7 @@ ctx := rlm.NewContextWithEvaluation(r.Context(), realm.EvaluationContext{
 enabled, _ := rlm.Bool(ctx, "new-checkout", false)
 ```
 
-## Get updates
+## Stay current
 
 By default, the SDK gets changes in real time, as the TypeScript SDK does: the
 server sends them over server-sent events. If the stream keeps failing (three
@@ -124,11 +120,7 @@ rlm, err := realm.NewRealm(
 )
 ```
 
-To watch a chamber without the SDK, use curl:
-
-```bash
-curl -N 'http://localhost:8080/v1/chambers/prod/checkout/?watch=true'
-```
+## When realm is unreachable
 
 The SDK never stops your service: when realm is unreachable it keeps serving
 the last flags it loaded (or your fallbacks), and retries with jittered backoff,
@@ -137,16 +129,19 @@ retried after minutes rather than seconds. It logs at `info` and above (set
 your own logger with `WithLogger`), with a `component=realm` field: the first
 failure and the recovery, and repeated failures at most every 5 minutes.
 
+## Record what a request ran under
+
 To record which configuration a request ran under (on its spans or logs, for
 example), call `Revision` with the request's context. It returns the server's
-revision of the snapshot pinned to the context (see `X-Realm-Revision` under
-[HTTP API](api.md#http-api)), or `0` before a chamber loads or when the server's
-storage does not track revisions.
+[revision](api.md#revisions) of the snapshot pinned to the context, or `0`
+before a chamber loads or when the server's storage does not track revisions.
 
 ```go
 ctx = rlm.NewContext(ctx)
 span.SetAttributes(attribute.String("realm.revision", strconv.FormatUint(rlm.Revision(ctx), 10)))
 ```
+
+## Cache what you build from flags
 
 If you cache what you build from flags, such as a page or a response, pin the
 chamber, then call `ValidUntil`, then read the flags. `ValidUntil` returns
@@ -166,6 +161,8 @@ banner, _ := rlm.String(ctx, "banner", "")
 Before the first load, when flags return your fallbacks, it returns the
 current time, so that you don't keep them. It cannot know that someone will
 change a flag sooner. For that, use a [webhook](cached-pages.md).
+
+## Read flags from a newer server
 
 The SDK reads flags written by newer realm servers: a targeting rule that uses
 an operator it does not know never applies, and a flag of a type it does not
@@ -188,16 +185,10 @@ adds no series. Chambers that define a flag differently count together: a
 rollout's `default` includes the contexts of chambers that override the flag.
 Record `ChamberPath(ctx)` yourself where you need it.
 
-Recording the rule rather than the value keeps the number of series bounded,
-for string and `custom` flags too; join `rule` to your own metrics by the rule
-id. Give rules ids (the UI gives new ones an id such as `r-k3x9q2`): a rule's
-position changes when rules are reordered. The ids `default` and those starting
-with `#` are reserved.
-
-The SDK uses the global meter provider (`otel.SetMeterProvider`), like its
-traces. Counting adds an atomic increment to a flag read (and, on a flag's
-first read after the chamber changes, finds its counters), never an allocation
-after that; the counts are read when your exporter collects them.
+Join `rule` to your own metrics by the rule id. Give rules ids (the UI gives new
+ones an id such as `r-k3x9q2`): a rule's position changes when rules are
+reordered. The ids `default` and those starting with `#` are reserved. The SDK
+uses the global meter provider (`otel.SetMeterProvider`), like its traces.
 
 To split a request's outcome (its errors, its latency, a conversion it
 records) by what it was served, the SDK also sets each value a getter serves
@@ -208,15 +199,13 @@ on the span in the getter's context, when that span records:
   and `custom` values can be large or sensitive; the rule names them).
 
 `<flag>` is the flag's key with every character outside `A-Z a-z 0-9 _`
-replaced by `_`, so `new-checkout` sets `realm.flag.new_checkout`. Group or
-filter your spans by these in any tracing tool. Nothing from the evaluation
-context is set; add what you need yourself. A span that does not record
-(sampled out) gets nothing, and a read that does not record allocates nothing.
-To keep them off a span, read with a context whose span does not record:
+replaced by `_`, so `new-checkout` sets `realm.flag.new_checkout`. Nothing from
+the evaluation context is set; add what you need yourself. To keep these off a
+span, read with a context whose span does not record:
 
 ```go
 quiet := trace.ContextWithSpanContext(ctx, trace.SpanContextFromContext(ctx))
 enabled, _ := rlm.Bool(quiet, "new-checkout", false)
 ```
 
-See [docs/design/monitoring.md](../design/monitoring.md) for why these.
+[Monitoring](../design/monitoring.md) says why these, and what they cost.

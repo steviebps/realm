@@ -27,11 +27,8 @@ realm client delete /prod/checkout/  # delete a chamber (the chambers below it a
 realm client delete -r /prod/        # delete a chamber and every chamber below it
 ```
 
-> [!NOTE]
-> `realm client put -f` replaces the whole chamber. The file is validated
-> first: an unknown field anywhere (a misspelled `schedule`, say) is an error,
-> as is a name written twice in one object (a flag key, or a rule's
-> `schedule`), as it is for every write to the server.
+`realm client put -f` replaces the whole chamber. The file is
+[checked](#what-a-write-must-pass) first, as every write to the server is.
 
 ## HTTP API
 
@@ -61,12 +58,24 @@ serves it at `/v1/openapi.json`. Every API response links to it with a
 | `GET /v1/openapi.json` | Returns the OpenAPI document of the API, which describes every route above and the rest (the catalog, keys, and sign-in). |
 | `GET /v1/docs` | Shows the OpenAPI document and the wire schema as a reference page: every operation, with an example `curl` command, and every type. |
 
-**Writes are checked.** The server refuses a write with an unknown field, a
-name repeated within an object, a value of the wrong type, or a value outside
-the flag's constraints. Send `If-Match` and it also refuses a write based on a
-stale read.
+To watch a chamber from a shell, use
+`curl -N 'http://localhost:8080/v1/chambers/prod/checkout/?watch=true'`.
 
-**Other languages** can call the evaluation endpoint directly:
+### What a write must pass
+
+The server refuses a write with an unknown field anywhere (a misspelled
+`schedule`, say), a name written twice in one object (a flag key, or a rule's
+`schedule`), a value of the wrong type, or a value outside the flag's
+[constraints](flags.md#descriptions-and-allowed-values).
+
+To prevent lost updates, send `If-Match: <etag>` with a write. If the chamber
+changed after you read it, the server returns `412 Precondition Failed`. To make
+sure that you do not replace an existing chamber, send `If-None-Match: *`.
+
+### Evaluate flags from any language
+
+Languages without an SDK can call the evaluation endpoint, which returns the
+value of every flag for one context:
 
 ```bash
 curl -X POST http://localhost:8080/v1/evaluate/prod/web/ \
@@ -75,16 +84,12 @@ curl -X POST http://localhost:8080/v1/evaluate/prod/web/ \
   -d '{"key": "user-123", "attributes": {"tenantId": "acme"}}'
 ```
 
+### Revisions
+
 On storage that tracks revisions (`postgres`, `etcd`, and `boltdb` without a
 cache), chamber reads and evaluations carry an `X-Realm-Revision` header, and
-each event of a stream carries the same revision as its `id`. It is the
-highest storage revision among the chamber and the parents its inherited view
-merges, so a write to any of them changes it. A write that leaves a stream's
-payload unchanged sends nothing, so a stream's last `id` may be older than the
-chamber's revision while describing the same data. The revision names a
-version of the chamber but does not order versions: deleting a parent chamber
-can lower it.
-
-To prevent lost updates, send `If-Match: <etag>` with a write. If the chamber
-changed after you read it, the server returns `412 Precondition Failed`. To make
-sure that you do not replace an existing chamber, send `If-None-Match: *`.
+each event of a stream carries the same revision as its `id`. A write to the
+chamber, or to a parent whose flags it inherits, changes it. It names a version
+of the chamber but does not order versions: deleting a parent can lower it. A
+write that changes nothing in a stream sends no event, so a stream's last `id`
+may be older than the chamber's revision.
