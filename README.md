@@ -465,9 +465,7 @@ Use the `postgres` backend. The server creates its tables on startup.
 
 ### Run several replicas on etcd
 
-Use the `etcd` backend with an etcd v3 cluster of version 3.5.8 or later
-(tested with etcd 3.7). An earlier version can report that it has sent every
-change when it has not, and a client that reconnects could then miss one.
+Use the `etcd` backend with an etcd v3 cluster (tested with etcd 3.7).
 
 ```json
 {
@@ -509,6 +507,9 @@ change when it has not, and a client that reconnects could then miss one.
   [webhooks write every few seconds](docs/design/webhooks.md#what-it-costs).
   What etcd keeps is also what a client can catch up from when it reconnects:
   one that was away for longer is sent every chamber again.
+- Before version 3.5.8, etcd does not say reliably what changed. If a member
+  runs an earlier version when the server starts, the server logs a warning,
+  and sends every chamber again to each client that reconnects.
 - When you restore the cluster from a snapshot, add
   `--bump-revision 1000000000 --mark-compacted` to `etcdutl snapshot restore`
   (etcd 3.5.10 or later). Every client is then sent all of its chambers again.

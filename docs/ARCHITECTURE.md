@@ -694,11 +694,12 @@ cluster went back to an earlier revision. Every 5 seconds it reads the
 cluster's revision: the feed is current when nothing was committed past what
 etcd confirmed delivering (an event, or a progress notification, which it
 requests when the revision has moved, and at once when a stream that resumes
-waits for it). Before 3.5.8, etcd could confirm changes it had not sent yet
-(its issue 15220). Health fails after 30 seconds without being current.
+waits for it). Health fails after 30 seconds without being current.
 `ChangedSince` lists the keys written after the revision, and replays the
 deletions from etcd's history, on a watch of its own: a listing cannot show a
-key that was created and then deleted.
+key that was created and then deleted. Before 3.5.8, etcd confirmed changes
+that it had yet to send (its issue 15220), so unless every member is known to
+run that version or later, the storage is not `Resumable` (`onEtcdMembers`).
 
 Two wrappers compose backends:
 

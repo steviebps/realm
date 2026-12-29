@@ -26,13 +26,15 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
+	"golang.org/x/mod/semver"
 )
 
 // EtcdStorage stores entries in an etcd cluster. It is Transactional and
 // Watchable, so any number of servers can share one cluster: writes are
 // version-checked by etcd, and every server learns of every change through an
 // etcd watch. It is Resumable for as long as the cluster keeps its history,
-// which ends where it was last compacted.
+// which ends where it was last compacted; NewEtcdStorage returns storage that
+// is not when that history cannot be relied on.
 //
 // An entry's Version is the etcd revision that last modified it. etcd issues
 // one revision per committed write, cluster-wide, so revisions increase but
@@ -102,6 +104,10 @@ var (
 //
 // TLS is used when an endpoint is an https:// URL or any of the files are
 // set. It checks that the cluster answers before returning.
+//
+// The storage is an [EtcdStorage]. Unless every member of the cluster is
+// known to run etcd 3.5.8 or later, it is one that is not [Resumable], whose
+// Watch logs why.
 //
 // A transaction is limited by the cluster's --max-txn-ops (128 by default):
 // deleting a chamber tree takes two or three operations per chamber. Writes
@@ -174,7 +180,77 @@ func NewEtcdStorage(conf map[string]string) (Storage, error) {
 			age:        etcdFeedAgeGauge,
 		}),
 	}
-	return s, nil
+	return onEtcdMembers(ctx, s, client, endpoints), nil
+}
+
+const (
+	// etcdOrdersProgress is the version from which etcd confirms a watch's
+	// changes only once it has sent them. Earlier ones answer a request for
+	// progress at once (etcd's issue 15220): WatchRevisions would claim
+	// changes it has yet to report, and a replay of the history (see
+	// deletions) would end before it began.
+	etcdOrdersProgress = "v3.5.8"
+	// etcdStoresVersion is the version from which a cluster's storage says
+	// what version every member runs at least.
+	etcdStoresVersion = "v3.6.0"
+)
+
+// onEtcdMembers returns s, a cluster's storage, as one that is Resumable only
+// when every member is known to run etcdOrdersProgress or later. It asks each
+// endpoint for its version until the answers settle that, or ctx is done.
+func onEtcdMembers(ctx context.Context, s *EtcdStorage, members clientv3.Maintenance, endpoints []string) Storage {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // which ends the requests whose answers are not needed
+	type answer struct {
+		endpoint string
+		status   *clientv3.StatusResponse
+		err      error
+	}
+	answers := make(chan answer, len(endpoints))
+	for _, endpoint := range endpoints {
+		go func() {
+			status, err := members.Status(ctx, endpoint)
+			answers <- answer{endpoint, status, err}
+		}()
+	}
+	var reason error
+	for range endpoints {
+		a := <-answers
+		switch {
+		case a.err != nil:
+			reason = fmt.Errorf("etcd at %s did not say which version it runs: %w", a.endpoint, a.err)
+		case semver.Compare("v"+a.status.Version, etcdOrdersProgress) < 0:
+			return etcdWithoutHistory{s, fmt.Errorf("etcd at %s runs version %s", a.endpoint, a.status.Version)}
+		case semver.Compare("v"+a.status.StorageVersion, etcdStoresVersion) >= 0:
+			return s
+		}
+	}
+	if reason != nil {
+		return etcdWithoutHistory{s, reason}
+	}
+	return s
+}
+
+// sharedStorage is what an EtcdStorage is, but for Resumable.
+type sharedStorage interface {
+	Transactional
+	Watchable
+	HealthReporter
+	Scanner
+}
+
+// etcdWithoutHistory is an EtcdStorage that is not Resumable, for the reason
+// it holds (see onEtcdMembers).
+type etcdWithoutHistory struct {
+	sharedStorage
+	reason error
+}
+
+// Watch implements [Watchable]. It logs the reason: a server watches its
+// storage once, as it starts, and has no logger before that.
+func (s etcdWithoutHistory) Watch(ctx context.Context) <-chan Change {
+	logging.Ctx(ctx).WarnCtx(ctx).Str("reason", s.reason.Error()).Msg("clients that reconnect to a subtree are sent every chamber again, rather than what changed, until realm starts with every etcd member at version " + etcdOrdersProgress[1:] + " or later")
+	return s.sharedStorage.Watch(ctx)
 }
 
 // etcdTLS returns the TLS configuration for endpoints, or nil when they are

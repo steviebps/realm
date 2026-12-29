@@ -1,14 +1,17 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/pkg/storage/etcdtest"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -48,6 +51,88 @@ func TestEtcdUnreachable(t *testing.T) {
 	_, err := NewEtcdStorage(map[string]string{"endpoints": "127.0.0.1:1"})
 	if err == nil || !strings.Contains(err.Error(), "could not reach etcd") {
 		t.Errorf("NewEtcdStorage = %v, want an error saying etcd is unreachable", err)
+	}
+}
+
+// etcdMembers answers Status for the endpoints it maps; another never answers.
+type etcdMembers struct {
+	clientv3.Maintenance
+	status map[string]*clientv3.StatusResponse
+}
+
+func (m etcdMembers) Status(ctx context.Context, endpoint string) (*clientv3.StatusResponse, error) {
+	if st, ok := m.status[endpoint]; ok {
+		return st, nil
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestEtcdHistoryNeedsOrderedProgress(t *testing.T) {
+	const silent = ""
+	for _, tc := range []struct {
+		name string
+		// a and b are the versions that two endpoints run, and storage the one
+		// a's storage is at; a silent endpoint does not answer
+		a, storage, b string
+		// why says why the history cannot be relied on, "" when it can
+		why string
+	}{
+		{"every member orders progress", "3.5.8", "", "3.5.21", ""},
+		{"a member does not", "3.5.21", "", "3.5.7", "etcd at b runs version 3.5.7"},
+		{"a member of a lower minor version does not", "3.4.30", "", "3.5.21", "etcd at a runs version 3.4.30"},
+		{"a member's version is none", "3.5.21", "", "dev", "etcd at b runs version dev"},
+		{"a silent member may be older", "3.5.21", "", silent, "etcd at b did not say"},
+		{"storage of 3.6 has no older member", "3.7.3", "3.6.0", silent, ""},
+		{"storage on its way to 3.6 may have one", "3.6.1", "3.5.0", silent, "etcd at b did not say"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				members := etcdMembers{status: map[string]*clientv3.StatusResponse{"a": {Version: tc.a, StorageVersion: tc.storage}}}
+				if tc.b != silent {
+					members.status["b"] = &clientv3.StatusResponse{Version: tc.b}
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), etcdTimeout)
+				defer cancel()
+				start := time.Now()
+				s := onEtcdMembers(ctx, &EtcdStorage{}, members, []string{"a", "b"})
+				waited := time.Since(start)
+
+				if _, ok := History(s); ok != (tc.why == "") {
+					t.Errorf("Resumable = %v, want %v", ok, tc.why == "")
+				}
+				if tc.why != "" {
+					if s, ok := s.(etcdWithoutHistory); !ok || !strings.Contains(s.reason.Error(), tc.why) {
+						t.Errorf("the storage is %#v, want the reason %q", s, tc.why)
+					}
+				}
+				if tc.b != silent || tc.why == "" {
+					if waited != 0 {
+						t.Errorf("it waited %v for an answer that changes nothing", waited)
+					}
+				}
+			})
+		})
+	}
+}
+
+// watchedStorage is a sharedStorage that is only watched.
+type watchedStorage struct{ sharedStorage }
+
+func (watchedStorage) Watch(context.Context) <-chan Change { return make(chan Change) }
+
+func TestEtcdWithoutHistory(t *testing.T) {
+	var logs bytes.Buffer
+	var s Storage = etcdWithoutHistory{sharedStorage: watchedStorage{}, reason: errors.New("etcd at b runs version 3.5.7")}
+	feed, ok := ChangeFeed(s)
+	if !ok {
+		t.Fatal("it is not Watchable")
+	}
+	if feed.Watch(logging.New(&logs).WithContext(t.Context())) == nil {
+		t.Error("Watch returned no channel")
+	}
+	if got := logs.String(); !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, "etcd at b runs version 3.5.7") {
+		t.Errorf("Watch logged %q, want a warning with the reason", got)
 	}
 }
 
