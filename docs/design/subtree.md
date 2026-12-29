@@ -204,6 +204,31 @@ the root as for any request, so a made-up one misleads only the client that
 sends it. It does show how many changes the whole database has had, much as
 view revisions do now.
 
+**How a position differs from a revision.** A view's revision, which its
+event carries as `id`, says when one chamber's flags last changed. A position
+says how far through all of the database's changes the client is up to date.
+Both count the same writes. Say write 48,220 last changed tenant A, and other
+tenants have since taken the database to 48,900. Tenant A's revision is still
+48,220, and the position of an up-to-date client is 48,900.
+
+- The revision answers "which version of these flags did this request use?".
+  SDKs report it, for logs.
+- The position answers "where should this stream continue?".
+
+The highest revision a client holds cannot stand in for a position. Views are
+sent in path order, and deletions carry no revision, so a client can hold
+48,231 and still miss 48,230. It also falls behind: where flags seldom change,
+the revisions held are soon older than the history the database keeps. And
+`id` cannot become the position, because existing SDKs would report it as the
+revision.
+
+**What a write elsewhere does.** A write outside the subtree and the chambers
+above it wakes no stream of the subtree. The next heartbeat brings one
+`position` event, however many such writes there were, and the application
+sees no change. A client that reconnects after them gets `synced` alone.
+Saving a chamber of the subtree again with nothing changed does count as a
+change: it may send that view once, after a resume.
+
 ### What a resumed stream sends
 
 - `chamber` for each chamber written since the position, and for each chamber
