@@ -139,6 +139,10 @@ A chamber path with placeholders filled from the evaluation context, which picks
 The version of the stored data a read, evaluation, or change notice reflects.
 _Avoid_: Version (that is an attribute), generation
 
+**Position**:
+How far through the storage's changes a client's views of a subtree are complete. Only the server reads one.
+_Avoid_: Revision (that is one view's), cursor, offset
+
 ### Delivery
 
 **SDK**:
@@ -158,6 +162,10 @@ _Avoid_: Subscription, push
 
 **Server-side evaluation**:
 The server evaluating flags for a context and returning only the served values, for callers that must not see definitions, such as browsers.
+
+**Resuming**:
+A stream that reconnects continuing from its client's position, sending only what changed.
+_Avoid_: Replay
 
 ### Access
 

@@ -46,9 +46,8 @@ signed access log. Storage is pluggable; Postgres and etcd are safe for
 many replicas. `docs/ARCHITECTURE.md` says what is built ("What is built")
 and how each part works, and `docs/design/` holds each feature's design.
 
-**Not yet built:** revisioned streams (resume with `Last-Event-ID`, SDKs
-rejecting stale data); subtrees in the evaluation endpoint; with backends
-other than Postgres and etcd, run one replica.
+**Not yet built:** subtrees in the evaluation endpoint; with backends other
+than Postgres and etcd, run one replica, and streams do not resume.
 
 **Open source:** keep consumer- or company-specific names out of code, docs,
 examples, and tests; use generic terms (tenant, location, service).
