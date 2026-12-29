@@ -64,8 +64,8 @@ curl -s -X POST <address>/v1/evaluate/prod/checkout/ -d '{"key":"user-1"}'
 curl -sN --max-time 5 '<address>/v1/chambers/prod/?watch=true' >stream.txt
 ```
 
-`README.md` shows what a chamber holds, and the server describes every
-route at `<address>/v1/docs` (`sdk/schema/openapi.json`).
+`docs/guide/flags.md` shows what a chamber holds, and the server describes
+every route at `<address>/v1/docs` (`sdk/schema/openapi.json`).
 
 With `--auth`, send a key: `REALM_TOKEN=<key>` for the CLI,
 `-H "Authorization: Bearer <key>"` for curl. Make the keys a claim needs

@@ -2,7 +2,7 @@
 
 Status: built ([#141](https://github.com/steviebps/realm/issues/141)):
 `webhooks/`, and the notes in `http/write.go`. To set one up, follow
-[Refresh cached pages](../../README.md#refresh-cached-pages) in the README.
+[Refresh cached pages](../guide/cached-pages.md).
 
 A website that caches the pages it builds from flag values keeps showing the
 old value after someone changes a flag, or after a scheduled rule starts or
@@ -347,7 +347,7 @@ seconds before it lets the site revalidate.
 
 **Let each page expire when its values do.** Use the sooner of the page's
 maximum age and `validUntil`, as `realmLife` does in the
-[guide](../../README.md#refresh-cached-pages). Tried against Next.js 16.5,
+[guide](../guide/cached-pages.md). Tried against Next.js 16.5,
 this has traps, which the guide covers:
 
 - **Keep flag values out of the build.** `next build` saves the values that
@@ -542,8 +542,8 @@ Each step is a pull request that starts from its failing tests.
      `make e2e`, checked with the `standardwebhooks` library.
 2. **Calls at schedule bounds**, including one that passes while no server is
    running. Step 5 removed them.
-3. **A receiver guide** in the README, from
-   [What the website must do](#what-the-website-must-do).
+3. **A receiver guide**, [Refresh cached pages](../guide/cached-pages.md),
+   from [What the website must do](#what-the-website-must-do).
 4. **`validUntil`** in both SDKs.
    - Contract: `sdk/conformance/evaluation.json` gains the next change of a
      chamber at a given time, which both SDKs must agree on: starts, ends,

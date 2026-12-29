@@ -197,7 +197,7 @@ Three settings help a server that holds many streams:
   the container be killed.
 - **On Linux, keep `net.core.somaxconn`** (4096 by default) at least as
   high as the reconnects one server may take in a second.
-- **Keep the shutdown drain** (see the README's "Run in production"). It
+- **Keep the shutdown drain** (see [Run in production](guide/production.md)). It
   spreads a deploy's reconnects over 15 seconds.
 
 ## `DefaultMaxStreams`

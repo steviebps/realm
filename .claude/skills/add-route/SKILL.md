@@ -29,6 +29,6 @@ describes the server's modules and how a handler answers.
    `http/realm-ui/src/models/response.test.ts`.
 6. If the UI sends the route, teach `FakeRealm`
    (`http/realm-ui/src/test/server.ts`) to answer it as the server does.
-7. Search for an existing route's path: `README.md`, `docs/ARCHITECTURE.md`,
-   and the table of who may call what in `docs/design/auth.md` list the
-   routes.
+7. Search for an existing route's path: `docs/guide/api.md`,
+   `docs/ARCHITECTURE.md`, and the table of who may call what in
+   `docs/design/auth.md` list the routes.
