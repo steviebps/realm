@@ -59,6 +59,57 @@ type Watchable interface {
 	Watch(ctx context.Context) <-chan Change
 }
 
+// Revision is what one revision of the storage changed, as WatchRevisions
+// reports it.
+type Revision struct {
+	// Rev is the revision. Once it is reported, so is every change up to it.
+	Rev uint64
+	// Keys are the keys it wrote or deleted. Without any, the revision says
+	// only how far the feed has heard.
+	Keys []string
+	// Missed is set when changes up to Rev may have gone unreported, so that
+	// anything may have changed. Keys is then empty.
+	Missed bool
+}
+
+// Changes is what changed after a revision, as ChangedSince reports it.
+type Changes struct {
+	// Head is the revision the storage was at. It is below the revision asked
+	// about when the storage went back to an earlier one: it was restored
+	// from a backup, say.
+	Head uint64
+	// Keys are the keys written or deleted up to Head, each once, in no
+	// particular order.
+	Keys []string
+	// TooMany is set when more keys changed than the limit asked for, and
+	// Unknown when the storage cannot tell what changed, because it no longer
+	// keeps the history or could not read it in time. Either leaves Keys
+	// empty.
+	TooMany, Unknown bool
+}
+
+// Resumable is implemented by Watchable backends that keep a history of their
+// changes, so that a reader who was away can ask what it missed, of any
+// server sharing the backend.
+type Resumable interface {
+	Watchable
+	// WatchRevisions returns the changes that Watch does, a whole revision
+	// at a time, so that a reader knows up to where it has heard everything.
+	// It first reports the revision it starts from, without keys: every
+	// change after that one follows. Revisions that change nothing of the
+	// storage's own may be left out, or be reported without keys.
+	WatchRevisions(ctx context.Context) <-chan Revision
+	// Head returns the revision the storage is at. The storage's running
+	// WatchRevisions then report their way to it without delay, even when
+	// the changes up to it are none of the storage's own.
+	Head(ctx context.Context) (uint64, error)
+	// ChangedSince returns the keys changed after rev, up to limit of them,
+	// that are at the canonical path root, above it, or below it. Reserved
+	// ones (see IsReservedPath) are left out. The storage's WatchRevisions
+	// then report their way to Changes.Head as they do for Head.
+	ChangedSince(ctx context.Context, rev uint64, root string, limit int) (Changes, error)
+}
+
 // Locker is implemented by backends that are not Transactional but can
 // serialize Updates across every process sharing them, such as the file
 // backend's lock file.

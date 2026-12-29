@@ -109,7 +109,7 @@ func TestPostgresWatchReportsPrunedGap(t *testing.T) {
 	s := newPostgres(t, pgtest.URL(t))
 
 	out := make(chan Change, 8)
-	w := &watcher{p: s, fw: &feedWatch{out: out}}
+	w := &watcher{p: s, fw: &feedWatch{send: sendTo(out, changesOf)}}
 	for i := range 3 {
 		if err := s.Put(ctx, StorageEntry{Key: "/k" + strconv.Itoa(i) + "/", Value: json.RawMessage(`{}`)}); err != nil {
 			t.Fatal(err)
@@ -132,6 +132,48 @@ func TestPostgresWatchReportsPrunedGap(t *testing.T) {
 	}
 	if w.last != 3 {
 		t.Errorf("last = %d, want 3", w.last)
+	}
+}
+
+// TestPostgresChangedSinceWithoutHistory checks that ChangedSince says it
+// cannot tell what changed once the records it needs were pruned, or removed
+// with the step docs/design/subtree.md gives for a restored database.
+func TestPostgresChangedSinceWithoutHistory(t *testing.T) {
+	ctx := context.Background()
+	s := newPostgres(t, pgtest.URL(t))
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unknown := func(since, head uint64) {
+		t.Helper()
+		if got := mustChangedSince(t, s, since, "/", 10); !got.Unknown || got.Head != head || len(got.Keys) != 0 {
+			t.Errorf("ChangedSince %d = %+v, want unknown up to %d", since, got, head)
+		}
+	}
+	for i := range 4 {
+		mustPut(t, s, "/k"+strconv.Itoa(i)+"/", `{}`)
+	}
+
+	exec("DELETE FROM realm_changes WHERE rev <= 2")
+	unknown(1, 4)
+	if got := mustChangedSince(t, s, 2, "/", 10); got.Unknown || len(got.Keys) != 2 {
+		t.Errorf("ChangedSince the last pruned revision = %+v, want the two after it", got)
+	}
+
+	exec("UPDATE realm_revision SET rev = rev + 1000000000")
+	exec("DELETE FROM realm_changes")
+	for since := range uint64(6) {
+		unknown(since, 1000000004)
+	}
+	mustPut(t, s, "/new/", `{}`)
+	for since := range uint64(6) {
+		unknown(since, 1000000005)
+	}
+	if got := mustChangedSince(t, s, 1000000004, "/", 10); got.Unknown || !slices.Equal(got.Keys, []string{"/new/"}) {
+		t.Errorf("ChangedSince the restored revision = %+v, want /new/", got)
 	}
 }
 

@@ -134,6 +134,16 @@ func TestEtcdTxnTooLarge(t *testing.T) {
 	}
 }
 
+// compactOldest has the cluster, which holds a write, forget its first
+// revision and no later one: compaction reaches every prefix, and the tests
+// that other packages run beside these need the recent history.
+func compactOldest(t *testing.T, s *EtcdStorage) {
+	t.Helper()
+	if _, err := s.client.Compact(context.Background(), 2); err != nil && !errors.Is(err, rpctypes.ErrCompacted) {
+		t.Fatal(err)
+	}
+}
+
 // TestEtcdWatchAfterCompaction checks that a watch whose next revision was
 // compacted away reports a change to "/", then carries on.
 func TestEtcdWatchAfterCompaction(t *testing.T) {
@@ -141,14 +151,12 @@ func TestEtcdWatchAfterCompaction(t *testing.T) {
 	s := newEtcd(t, etcdtest.Options(t))
 
 	out := make(chan Change, 8)
-	w := &etcdWatcher{s: s, fw: &feedWatch{out: out}}
+	// it has yet to see the cluster's first revision
+	w := &etcdWatcher{s: s, fw: &feedWatch{send: sendTo(out, changesOf)}}
 	mustPut(t, s, "/a/", `1`)
-	w.last = versionOf(t, s, "/a/") - 1
 	mustPut(t, s, "/a/", `2`)
 	head := versionOf(t, s, "/a/")
-	if _, err := s.client.Compact(ctx, int64(head)); err != nil {
-		t.Fatal(err)
-	}
+	compactOldest(t, s)
 
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -168,6 +176,53 @@ func TestEtcdWatchAfterCompaction(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("watch after cancel = %v, want context.Canceled", err)
 	}
+}
+
+// TestEtcdHeadHastensFeed checks that asking for the head, or for what
+// changed, has the feed report that it has everything up to there at once,
+// when only another prefix's writes moved the cluster on: etcd sends the
+// feed nothing for those.
+func TestEtcdHeadHastensFeed(t *testing.T) {
+	old := etcdProgressInterval
+	etcdProgressInterval = time.Hour // so that only the question can prompt the feed
+	t.Cleanup(func() { etcdProgressInterval = old })
+
+	s, other := newEtcd(t, etcdtest.Options(t)), newEtcd(t, etcdtest.Options(t))
+	feed := newRevisionFeed(t, s)
+	for range 3 {
+		mustPut(t, other, "/elsewhere/", `{}`)
+		feed.reach(mustHead(t, s))
+		mustPut(t, other, "/elsewhere/", `{}`)
+		feed.reach(mustChangedSince(t, s, feed.at, "/", 10).Head)
+	}
+}
+
+// TestEtcdChangedSinceWithoutHistory checks that ChangedSince says it cannot
+// tell what changed once etcd has compacted the history it needs, or takes
+// too long to replay it.
+func TestEtcdChangedSinceWithoutHistory(t *testing.T) {
+	s := newEtcd(t, etcdtest.Options(t))
+	mustPut(t, s, "/a/", `1`)
+	since := versionOf(t, s, "/a/")
+	mustPut(t, s, "/b/", `1`)
+	head := versionOf(t, s, "/b/")
+	unknown := func(since uint64) {
+		t.Helper()
+		if got := mustChangedSince(t, s, since, "/", 10); !got.Unknown || got.Head < head || len(got.Keys) != 0 {
+			t.Errorf("ChangedSince %d = %+v, want unknown up to %d", since, got, head)
+		}
+	}
+
+	compactOldest(t, s)
+	unknown(0)
+	if got := mustChangedSince(t, s, since, "/", 10); got.Unknown || !slices.Equal(got.Keys, []string{"/b/"}) {
+		t.Errorf("ChangedSince a revision within the history = %+v, want /b/", got)
+	}
+
+	old := etcdReplayTimeout
+	etcdReplayTimeout = time.Nanosecond
+	t.Cleanup(func() { etcdReplayTimeout = old })
+	unknown(since)
 }
 
 // TestEtcdWatchAfterRewind checks that a watch that finds the cluster's

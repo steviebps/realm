@@ -57,7 +57,7 @@ func testFeed(t *testing.T, retry, maxRetry, stale time.Duration) *changeFeed {
 func TestChangeFeedRestartsWithBackoff(t *testing.T) {
 	f := testFeed(t, 20*time.Millisecond, 80*time.Millisecond, time.Minute)
 	sess := &fakeSession{step: func(ctx context.Context, n int, w *feedWatch) error {
-		if err := w.send(ctx, Change{Rev: uint64(n), Key: "/"}); err != nil {
+		if err := w.send(ctx, Revision{Rev: uint64(n), Missed: true}); err != nil {
 			return err
 		}
 		if n == 5 {

@@ -5,9 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"math"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,12 +20,13 @@ import (
 	"github.com/steviebps/realm/pkg/storage/pgtest"
 )
 
-// The tests in this file hold every Transactional and every Watchable backend
-// to the contracts that storage.Update and the server's change feed rely on.
-// A Transactional backend joins them by adding itself to
-// transactionalBackends; a backend that several servers can share (which
-// must be both Transactional and Watchable) adds itself to sharedBackends
-// instead, and is tested as Transactional too.
+// The tests in this file hold every Transactional, every Watchable, and every
+// Resumable backend to the contracts that storage.Update, the server's change
+// feed, and resumed streams rely on. A Transactional backend joins them by
+// adding itself to transactionalBackends; a backend that several servers can
+// share (which must be both Transactional and Watchable, and may be
+// Resumable) adds itself to sharedBackends instead, and is tested as
+// Transactional too.
 
 // sharedBackends maps every locally testable backend that several servers can
 // share to a function that prepares fresh, empty data for a test and returns
@@ -426,6 +431,359 @@ func TestWatchContract(t *testing.T) {
 				t.Run(c.name, func(t *testing.T) { c.run(t, prepare(t)) })
 			}
 		})
+	}
+}
+
+// resumableContract is what every backend that several servers can share must
+// do when it is Resumable. open opens another server's storage over the same
+// data. Writes to other data may move the revision on at any time: etcd
+// counts those of the whole cluster, which other tests share.
+var resumableContract = []struct {
+	name string
+	run  func(t *testing.T, open func() Resumable)
+}{
+	{"feeds whole revisions, from where it starts", func(t *testing.T, open func() Resumable) {
+		ctx := context.Background()
+		writer, watcher := open(), open()
+		mustPut(t, writer, "/before/", `{}`)
+		began := versionOf(t, writer, "/before/")
+
+		feed := newRevisionFeed(t, watcher)
+		if feed.at < began {
+			t.Errorf("the feed starts at %d, before the revision %d committed earlier", feed.at, began)
+		}
+		if err := writer.(Transactional).Txn(ctx, nil, []Op{put("/a/", `{}`), put("/b/", `{}`), put("/_realm/note/", `{}`)}); err != nil {
+			t.Fatal(err)
+		}
+		mustPut(t, writer, "/a/", `{"rules":{}}`)
+		if err := writer.Delete(ctx, "/before/"); err != nil {
+			t.Fatal(err)
+		}
+		feed.expect("/_realm/note/", "/a/", "/b/")
+		if want := versionOf(t, writer, "/b/"); feed.at != want {
+			t.Errorf("the transaction was reported at revision %d, want %d", feed.at, want)
+		}
+		feed.expect("/a/")
+		if want := versionOf(t, writer, "/a/"); feed.at != want {
+			t.Errorf("the write was reported at revision %d, want %d", feed.at, want)
+		}
+		feed.expect("/before/")
+	}},
+	{"a write of the root is a change like any other", func(t *testing.T, open func() Resumable) {
+		s := open()
+		feed := newRevisionFeed(t, s)
+		mustPut(t, s, "/", `{}`)
+		feed.expect("/")
+	}},
+	{"its feed reaches the head another server reads", func(t *testing.T, open func() Resumable) {
+		ctx := context.Background()
+		writer, reader := open(), open()
+		feed := newRevisionFeed(t, reader)
+		for i := range 3 {
+			mustPut(t, writer, "/a/", strconv.Itoa(i))
+			head, err := reader.Head(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v := versionOf(t, writer, "/a/"); head < v {
+				t.Errorf("Head = %d after a write at %d", head, v)
+			}
+			feed.reach(head)
+		}
+	}},
+	{"stops when its context is canceled", func(t *testing.T, open func() Resumable) {
+		ctx, cancel := context.WithCancel(context.Background())
+		revisions := open().WatchRevisions(ctx)
+		cancel()
+		expectDrained(t, revisions)
+	}},
+	{"stops when the storage is closed", func(t *testing.T, open func() Resumable) {
+		s := open()
+		revisions := s.WatchRevisions(context.Background())
+		if err := s.Close(context.Background()); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		expectDrained(t, revisions)
+	}},
+	{"names what changed at, above, and below a path", func(t *testing.T, open func() Resumable) {
+		ctx := context.Background()
+		s := open()
+		for _, p := range []string{"/", "/prod/", "/prod/a/", "/prod/a/x/", "/prod/ab/", "/prod/b/", "/staging/"} {
+			mustPut(t, s, p, `{}`)
+		}
+		since := mustHead(t, s)
+		remove := func(key string) {
+			t.Helper()
+			if err := s.Delete(ctx, key); err != nil {
+				t.Fatalf("Delete %s: %v", key, err)
+			}
+		}
+		if got := mustChangedSince(t, s, since, "/", 10); len(got.Keys) != 0 || got.TooMany || got.Unknown || got.Head < since {
+			t.Fatalf("ChangedSince the head %d = %+v, want nothing changed", since, got)
+		}
+
+		mustPut(t, s, "/prod/a/x/", `{"rules":{}}`) // written again
+		mustPut(t, s, "/prod/a/x/", `{}`)           // and again
+		mustPut(t, s, "/prod/a/new/", `{}`)         // created
+		remove("/prod/a/")                          // deleted
+		mustPut(t, s, "/prod/a/brief/", `{}`)       // created, then deleted
+		remove("/prod/a/brief/")
+		remove("/prod/b/") // deleted, then created again
+		mustPut(t, s, "/prod/b/", `{}`)
+		mustPut(t, s, "/prod/ab/", `{"rules":{}}`) // a name that begins like another
+		mustPut(t, s, "/staging/", `{"rules":{}}`)
+		if err := s.(Transactional).Txn(ctx, nil, []Op{put("/_realm/history/prod/", `{}`), put("/prod/a/_realm/", `{}`)}); err != nil {
+			t.Fatal(err)
+		}
+
+		below := []string{"/prod/a/", "/prod/a/_realm/", "/prod/a/brief/", "/prod/a/new/", "/prod/a/x/"}
+		for _, tc := range []struct {
+			root string
+			want []string
+		}{
+			{"/prod/a/", below},
+			{"/prod/a/x/", []string{"/prod/a/", "/prod/a/x/"}},
+			{"/prod/a/x/none/", []string{"/prod/a/", "/prod/a/x/"}},
+			{"/prod/b/", []string{"/prod/b/"}},
+			{"/prod/", append([]string{"/prod/ab/", "/prod/b/"}, below...)},
+			{"/", append([]string{"/prod/ab/", "/prod/b/", "/staging/"}, below...)},
+			{"/none/", nil},
+		} {
+			got := mustChangedSince(t, s, since, tc.root, 100)
+			slices.Sort(got.Keys)
+			slices.Sort(tc.want)
+			if got.TooMany || got.Unknown || got.Head <= since || !slices.Equal(got.Keys, tc.want) {
+				t.Errorf("changed at %s since %d = %+v, want %q", tc.root, since, got, tc.want)
+			}
+		}
+
+		// deleted chambers above the path count too
+		since = mustHead(t, s)
+		remove("/")
+		remove("/prod/")
+		got := mustChangedSince(t, s, since, "/prod/ab/", 10)
+		slices.Sort(got.Keys)
+		if want := []string{"/", "/prod/"}; got.Unknown || !slices.Equal(got.Keys, want) {
+			t.Errorf("changed at /prod/ab/ since %d = %+v, want %q", since, got, want)
+		}
+	}},
+	{"names no changes when there are more than the limit", func(t *testing.T, open func() Resumable) {
+		ctx := context.Background()
+		s := open()
+		mustPut(t, s, "/", `{}`)
+		for i := range 5 {
+			mustPut(t, s, "/gone/"+strconv.Itoa(i)+"/", `{}`)
+		}
+		since := mustHead(t, s)
+		for i := range 5 {
+			mustPut(t, s, "/new/"+strconv.Itoa(i)+"/", `{}`)
+			if err := s.Delete(ctx, "/gone/"+strconv.Itoa(i)+"/"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		head := mustHead(t, s)
+		for _, tc := range []struct {
+			root    string
+			changed int
+		}{{"/new/", 5}, {"/gone/", 5}, {"/", 10}} {
+			if got := mustChangedSince(t, s, since, tc.root, tc.changed); got.TooMany || got.Unknown || len(got.Keys) != tc.changed {
+				t.Errorf("%d changes at %s with a limit of as many = %+v", tc.changed, tc.root, got)
+			}
+			if got := mustChangedSince(t, s, since, tc.root, tc.changed-1); !got.TooMany || got.Unknown || len(got.Keys) != 0 || got.Head < head {
+				t.Errorf("%d changes at %s with a limit of one less = %+v, want too many, up to %d", tc.changed, tc.root, got, head)
+			}
+		}
+	}},
+	{"tells a revision it has not reached", func(t *testing.T, open func() Resumable) {
+		s := open()
+		mustPut(t, s, "/a/", `{}`)
+		head := mustHead(t, s)
+		for _, since := range []uint64{head + 1_000_000, math.MaxInt64, math.MaxUint64} {
+			if got := mustChangedSince(t, s, since, "/", 10); got.Head < head || got.Head >= since || len(got.Keys) != 0 {
+				t.Errorf("ChangedSince %d, past the head %d = %+v, want the head and no keys", since, head, got)
+			}
+		}
+	}},
+	{"agrees with the feed on what changed since every revision", func(t *testing.T, open func() Resumable) {
+		ctx := context.Background()
+		s := open()
+		mustPut(t, s, "/", `{}`)
+		feed := newRevisionFeed(t, s)
+		paths := []string{"/", "/r/", "/r/a/", "/r/a/x/", "/r/a/y/", "/r/b/", "/r/ab/", "/o/", "/_realm/n/"}
+		rnd := rand.New(rand.NewPCG(1, 2))
+		// changed holds the keys changed at each revision, and at its last
+		// revision the head
+		type revision struct {
+			rev  uint64
+			keys []string
+		}
+		log := []revision{{rev: feed.at}}
+		for range 40 {
+			keys := map[string]Op{}
+			for range 1 + rnd.IntN(3) {
+				p := paths[rnd.IntN(len(paths))]
+				keys[p] = put(p, `{}`)
+				if versionOf(t, s, p) != 0 && rnd.IntN(2) == 0 {
+					keys[p] = Op{Key: p}
+				}
+			}
+			names := slices.Sorted(maps.Keys(keys))
+			if err := s.(Transactional).Txn(ctx, nil, slices.Collect(maps.Values(keys))); err != nil {
+				t.Fatal(err)
+			}
+			feed.expect(names...)
+			log = append(log, revision{feed.at, names})
+		}
+
+		var wg sync.WaitGroup
+		for i, from := range log {
+			for _, root := range []string{"/r/", "/r/a/", "/"} {
+				wg.Go(func() {
+					want := map[string]bool{}
+					for _, r := range log[i+1:] {
+						for _, k := range r.keys {
+							if !IsReservedPath(k) && (strings.HasPrefix(k, root) || strings.HasPrefix(root, k)) {
+								want[k] = true
+							}
+						}
+					}
+					got, err := s.ChangedSince(ctx, from.rev, root, 100)
+					slices.Sort(got.Keys)
+					if keys := slices.Sorted(maps.Keys(want)); err != nil || got.TooMany || got.Unknown || got.Head < log[len(log)-1].rev || !slices.Equal(got.Keys, keys) {
+						t.Errorf("changed at %s since %d = %+v, %v; want %q", root, from.rev, got, err, keys)
+					}
+				})
+			}
+		}
+		wg.Wait()
+	}},
+	{"refuses an invalid path", func(t *testing.T, open func() Resumable) {
+		if _, err := open().ChangedSince(context.Background(), 0, "/a/../b/", 10); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("ChangedSince of a parent reference = %v, want ErrInvalidPath", err)
+		}
+	}},
+}
+
+func TestResumableContract(t *testing.T) {
+	for name, prepare := range sharedBackends() {
+		t.Run(name, func(t *testing.T) {
+			for _, c := range resumableContract {
+				t.Run(c.name, func(t *testing.T) {
+					open := prepare(t)
+					c.run(t, func() Resumable {
+						s, ok := History(open())
+						if !ok {
+							t.Skipf("%s is not Resumable", name)
+						}
+						return s
+					})
+				})
+			}
+		})
+	}
+}
+
+// revisionFeed reads what a WatchRevisions reports, holding it to revisions
+// that never go back.
+type revisionFeed struct {
+	t         *testing.T
+	revisions <-chan Revision
+	// at is the latest revision reported.
+	at uint64
+}
+
+// newRevisionFeed starts a WatchRevisions of s, until the test ends, and
+// reads where it starts.
+func newRevisionFeed(t *testing.T, s Resumable) *revisionFeed {
+	t.Helper()
+	f := &revisionFeed{t: t, revisions: s.WatchRevisions(t.Context())}
+	if r := f.next(); len(r.Keys) != 0 {
+		t.Fatalf("the feed starts with %+v, want a revision without keys", r)
+	}
+	return f
+}
+
+func (f *revisionFeed) next() Revision {
+	f.t.Helper()
+	select {
+	case r, ok := <-f.revisions:
+		if !ok {
+			f.t.Fatal("the feed closed")
+		}
+		if r.Missed {
+			f.t.Fatalf("the feed says it missed changes: %+v", r)
+		}
+		if r.Rev < f.at || (r.Rev == f.at && len(r.Keys) != 0) {
+			f.t.Fatalf("the feed reports %+v after revision %d", r, f.at)
+		}
+		f.at = r.Rev
+		return r
+	case <-time.After(changeWithin):
+		f.t.Fatalf("nothing within %v, after revision %d", changeWithin, f.at)
+		return Revision{}
+	}
+}
+
+// expect fails the test unless the next revision with changes holds keys,
+// given sorted.
+func (f *revisionFeed) expect(keys ...string) {
+	f.t.Helper()
+	for {
+		r := f.next()
+		if len(r.Keys) == 0 {
+			continue // it only says how far the feed has heard
+		}
+		got := slices.Sorted(slices.Values(r.Keys))
+		if !slices.Equal(got, keys) {
+			f.t.Fatalf("revision %d changed %q, want %q", r.Rev, got, keys)
+		}
+		return
+	}
+}
+
+// reach reads until the feed has reported rev.
+func (f *revisionFeed) reach(rev uint64) {
+	f.t.Helper()
+	for f.at < rev {
+		f.next()
+	}
+}
+
+func mustHead(t *testing.T, s Resumable) uint64 {
+	t.Helper()
+	head, err := s.Head(context.Background())
+	if err != nil {
+		t.Fatalf("Head: %v", err)
+	}
+	return head
+}
+
+func mustChangedSince(t *testing.T, s Resumable, rev uint64, root string, limit int) Changes {
+	t.Helper()
+	c, err := s.ChangedSince(context.Background(), rev, root, limit)
+	if err != nil {
+		t.Fatalf("ChangedSince %d at %s: %v", rev, root, err)
+	}
+	return c
+}
+
+// expectDrained fails the test unless revisions closes promptly, once what
+// it had buffered is read.
+func expectDrained(t *testing.T, revisions <-chan Revision) {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case r, ok := <-revisions:
+			if !ok {
+				return
+			}
+			if len(r.Keys) != 0 || r.Missed {
+				t.Fatalf("unexpected %+v, want the feed closed", r)
+			}
+		case <-timeout:
+			t.Fatal("the feed did not close")
+		}
 	}
 }
 

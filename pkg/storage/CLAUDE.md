@@ -18,21 +18,23 @@ skill.
 - `open.go`: `Open`, which the server starts from (creates the backend,
   creates the root chamber, closing the backend if that fails, and returns its
   `Chambers`)
-- optional `Transactional` / `Watchable` / `Locker` capabilities and `Update`
-  in `txn.go` (callers ask `CanScan`, `ChangeFeed`, `Health` rather than
-  type-asserting), and `Scanner` (every entry below a prefix without listing
+- optional `Transactional` / `Watchable` / `Resumable` (a `Watchable` that can
+  also say what changed since a revision) / `Locker` capabilities and `Update`
+  in `txn.go` (callers ask `CanScan`, `ChangeFeed`, `History`, `Health` rather
+  than type-asserting), and `Scanner` (every entry below a prefix without listing
   each level: one range read on `postgres`, `etcd`, `boltdb`; one listing and
   `Get`s ten at a time on `gcs` and `s3`, shared in `bucket.go`; one pass on
   `bigcache`; the source's `ScanKeys`, then each key from the cache or else
   the source, on `cacheable` over a `Scanner`) and `getInOrder` (the `Get`s,
   in key order) in `scan.go`
 - `feed.go`: `changeFeed`, the change feed shared by `postgres` and `etcd`
-  (running Watches, restart backoff, staleness, `Health`, the feed age metric,
-  `Close`), each supplying one `feedSession` (LISTEN and catch-up; an etcd
-  watch)
+  (running Watches, whole revisions or a change at a time, restart backoff,
+  staleness, `Health`, the feed age metric, `Close`), each supplying one
+  `feedSession` (LISTEN and catch-up; an etcd watch)
 - `file_{unix,windows,other}.go` hold the file backend's per-platform locking
 - `subtree.go`: `ListTree` (the paths below a root, capped; one `ScanKeys` on
-  a `Scanner`), the tree walk behind `Chambers.ReadTree` (each view, reading
+  a `Scanner`) and `ListStored` (also which of them hold a chamber), the tree
+  walk behind `Chambers.ReadTree` (each view, reading
   each chamber once, with one `Scan` when it can), `ScanLayers`, `ReadLayers`
   (`ScanLayers` or a read each)
 

@@ -166,6 +166,13 @@ func ChangeFeed(s Storage) (Watchable, bool) {
 	return w, ok
 }
 
+// History returns s as storage that can say what changed since an earlier
+// revision (see Resumable), if it is one.
+func History(s Storage) (Resumable, bool) {
+	r, ok := s.(Resumable)
+	return r, ok
+}
+
 // Health returns why s does not work as it should beyond answering reads
 // (see HealthReporter), or nil when it does or cannot tell.
 func Health(s Storage) error {

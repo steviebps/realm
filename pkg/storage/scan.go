@@ -78,7 +78,7 @@ func Entries(ctx context.Context, s Storage, prefix string) iter.Seq2[*StorageEn
 		return sc.Scan(ctx, prefix)
 	}
 	return func(yield func(*StorageEntry, error) bool) {
-		paths, err := listTree(ctx, s, prefix, 0)
+		paths, _, err := listTree(ctx, s, prefix, 0)
 		if err != nil {
 			yield(nil, err)
 			return
