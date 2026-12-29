@@ -77,6 +77,11 @@ type ServerConfig struct {
 	// subtree stream compresses its own copy of every event, so this trades
 	// bandwidth for CPU.
 	DisableSubtreeCompression bool `json:"disableSubtreeCompression,omitempty"`
+	// ResumeStreamsFor is how long an SDK that reconnects to a subtree watch
+	// may go on being sent only what changed meanwhile, before it is sent
+	// every view again (a duration such as "6h", the default; "0" sends it
+	// every view each time).
+	ResumeStreamsFor string `json:"resumeStreamsFor,omitempty"`
 }
 
 // ClientConfig is the "client" section of the config file: the server the

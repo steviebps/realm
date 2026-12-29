@@ -115,6 +115,29 @@ func TestCertReloader(t *testing.T) {
 	}
 }
 
+// TestResumeStreamsFor checks how the setting is read: not set, it leaves the
+// handler its default, and "0" turns resuming off.
+func TestResumeStreamsFor(t *testing.T) {
+	const off = -1
+	for setting, want := range map[string]time.Duration{
+		"":    0,
+		"6h":  6 * time.Hour,
+		"90m": 90 * time.Minute,
+		"0":   off,
+		"0s":  off,
+	} {
+		got, err := resumeStreamsFor(setting)
+		if err != nil || got != want {
+			t.Errorf("resumeStreamsFor(%q) = %v, %v; want %v", setting, got, err, want)
+		}
+	}
+	for _, setting := range []string{"-1h", "6", "never"} {
+		if got, err := resumeStreamsFor(setting); err == nil {
+			t.Errorf("resumeStreamsFor(%q) = %v, want an error", setting, got)
+		}
+	}
+}
+
 func TestRedactOptions(t *testing.T) {
 	cases := []struct {
 		name, option, value, want string

@@ -145,6 +145,8 @@ type eventStream struct {
 	signals <-chan struct{}
 	// retry schedules a failed attempt to produce what the stream sends.
 	retry *streamBackoff
+	// beat, when not nil, returns what to send with each heartbeat.
+	beat func() string
 	// drain ends the stream when the server shuts down.
 	drain StreamDrain
 	// release undoes what opening the stream did, last first.
@@ -252,7 +254,11 @@ func (st *eventStream) run(ctx context.Context, onSignal, onRefresh func() bool,
 		case <-st.retry.timer.C:
 			ok = onRefresh()
 		case <-heartbeat.C:
-			ok = st.conn.write(": ping\n\n")
+			text := ": ping\n\n"
+			if st.beat != nil {
+				text += st.beat()
+			}
+			ok = st.conn.write(text)
 		}
 		if !ok {
 			return

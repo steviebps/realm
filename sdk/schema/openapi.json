@@ -59,7 +59,7 @@
         ],
         "operationId": "getChamber",
         "summary": "Read or watch a chamber",
-        "description": "Reads the chamber at the path. What is read depends on the query:\n\n- no query: the inherited view, the chamber's flags over those of the chambers above it (a chamber that does not exist is 404);\n- `inherit=false`: the chamber exactly as stored, with its `ETag`, which writes are checked against;\n- `inherit=layers`: the lineage the inherited view is built from (`Layers`), with the stored chamber's `ETag`;\n- `subtree=true`: the inherited view of the path and of every chamber below it (`Subtree`), root first and parents before children, gzipped when the request accepts it; the root is never 404;\n- `list=true` (or the `LIST` method): the names below the path (`Names`);\n- `watch=true`: a stream of the inherited view (`chamber` events), or with `subtree=true`, of every view of the subtree (`chamber`, `deleted`, and `synced` events).",
+        "description": "Reads the chamber at the path. What is read depends on the query:\n\n- no query: the inherited view, the chamber's flags over those of the chambers above it (a chamber that does not exist is 404);\n- `inherit=false`: the chamber exactly as stored, with its `ETag`, which writes are checked against;\n- `inherit=layers`: the lineage the inherited view is built from (`Layers`), with the stored chamber's `ETag`;\n- `subtree=true`: the inherited view of the path and of every chamber below it (`Subtree`), root first and parents before children, gzipped when the request accepts it; the root is never 404;\n- `list=true` (or the `LIST` method): the names below the path (`Names`);\n- `watch=true`: a stream of the inherited view (`chamber` events), or with `subtree=true`, of every view of the subtree (`chamber`, `deleted`, `synced`, and `position` events), which `since` continues from where an earlier one ended.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Inherit"
@@ -72,14 +72,20 @@
           },
           {
             "$ref": "#/components/parameters/Watch"
+          },
+          {
+            "$ref": "#/components/parameters/Since"
           }
         ],
         "responses": {
           "200": {
-            "description": "The chamber, its layers, its subtree, or the names below it; or with watch=true, a stream. A chamber stream sends a `chamber` event (the inherited view) on opening, when the chamber exists, and again after each change that alters it; it sends nothing when the chamber is deleted. A subtree stream sends a snapshot, a `chamber` event for the root and for each path below it that holds a chamber, then `deleted` for each path held before that is gone (after a resync), then `synced`; then `chamber` and `deleted` events as views change. It sends a snapshot again when more than 1,024 paths change at once.",
+            "description": "The chamber, its layers, its subtree, or the names below it; or with watch=true, a stream. A chamber stream sends a `chamber` event (the inherited view) on opening, when the chamber exists, and again after each change that alters it; it sends nothing when the chamber is deleted. A subtree stream sends a snapshot, a `chamber` event for the root and for each path below it that holds a chamber, then `deleted` for each path held before that is gone (after a resync), then `synced`; then `chamber` and `deleted` events as views change. It sends a snapshot again when more than 1,024 paths change at once. With `since`, it may resume instead: before `synced`, it then sends only a `chamber` event for each view that a change after that position may have altered, and `deleted` for each path deleted after it. A `position` event follows the events of each change, and comes with a heartbeat when changes elsewhere have moved the position on.",
             "headers": {
               "X-Realm-Revision": {
                 "$ref": "#/components/headers/Revision"
+              },
+              "X-Realm-Position": {
+                "$ref": "#/components/headers/Position"
               },
               "ETag": {
                 "$ref": "#/components/headers/ETag"
@@ -161,6 +167,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/SyncedEvent"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PositionEvent"
                     }
                   ]
                 }
@@ -193,7 +202,22 @@
             }
           },
           "503": {
-            "$ref": "#/components/responses/TooManyStreams"
+            "description": "The server holds as many streams as it serves; or, for a subtree stream with `since`, it has yet to hear of changes the storage holds, so that what it would send could be older than what the client has. Try again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Errors"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$"
+                }
+              }
+            }
           }
         }
       },
@@ -2747,7 +2771,7 @@
         "additionalProperties": false
       },
       "SyncedEvent": {
-        "description": "Subtree streams: the snapshot is complete.",
+        "description": "Subtree streams: the client's views are now complete, after a snapshot or after what changed since the request's `since`.",
         "type": "object",
         "properties": {
           "event": {
@@ -2760,13 +2784,52 @@
               "type": "object",
               "properties": {
                 "chambers": {
-                  "description": "The views the snapshot holds.",
+                  "description": "The views the snapshot holds. When `resumed`, it counts every chamber the client should now know of, those the stream did not send included.",
                   "type": "integer",
                   "minimum": 0
+                },
+                "resumed": {
+                  "description": "The stream continues from the request's `since`: it sent only what changed, and the client's other views stay. Absent from a whole snapshot.",
+                  "const": true
+                },
+                "position": {
+                  "description": "How far through the storage's changes the views are complete, to send as `since` (see X-Realm-Position). Absent when the server cannot resume streams.",
+                  "type": "string"
                 }
               },
               "required": [
                 "chambers"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "PositionEvent": {
+        "description": "Subtree streams: the views the stream has sent are now complete up to this position, which replaces the last one.",
+        "type": "object",
+        "properties": {
+          "event": {
+            "const": "position"
+          },
+          "data": {
+            "type": "string",
+            "contentMediaType": "application/json",
+            "contentSchema": {
+              "type": "object",
+              "properties": {
+                "position": {
+                  "description": "The position, to send as `since` (see X-Realm-Position).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "position"
               ],
               "additionalProperties": false
             }
@@ -3040,6 +3103,14 @@
           "type": "boolean"
         }
       },
+      "Since": {
+        "name": "since",
+        "in": "query",
+        "description": "With `subtree=true` and `watch=true`: the last position the client was given, by a subtree read (`X-Realm-Position`) or by a `synced` or `position` event. The stream then sends only what changed after it, or everything when the server cannot tell what did; its `synced` says which. Other requests ignore it.",
+        "schema": {
+          "type": "string"
+        }
+      },
       "Recursive": {
         "name": "recursive",
         "in": "query",
@@ -3081,6 +3152,12 @@
         "schema": {
           "type": "string",
           "pattern": "^[1-9][0-9]*$"
+        }
+      },
+      "Position": {
+        "description": "Subtree reads: how far through the storage's changes the views are complete. Send it as `since` to watch the subtree from there. It is opaque: a client never looks inside one, or compares two. Absent when the server cannot resume streams, as with storage that keeps no history of its changes.",
+        "schema": {
+          "type": "string"
         }
       },
       "ETag": {

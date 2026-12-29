@@ -64,6 +64,25 @@ func TestParseReadQuery(t *testing.T) {
 	}
 }
 
+// TestParseReadQuerySince checks that only subtree streams read since, and
+// as it was sent.
+func TestParseReadQuerySince(t *testing.T) {
+	for query, want := range map[string]string{
+		"subtree=true&watch=true&since=1.2%2B3": "1.2+3",
+		"subtree=true&watch=true&since=":        "",
+		"subtree=true&watch=true":               "",
+		"subtree=true&since=1":                  "",
+		"watch=true&since=1":                    "",
+		"list=true&since=1":                     "",
+		"since=1":                               "",
+	} {
+		q, err := parseReadQuery(httptest.NewRequest(http.MethodGet, "/v1/chambers/prod/?"+query, nil), "/prod/")
+		if err != nil || q.Since != want {
+			t.Errorf("%s: since %q, %v; want %q", query, q.Since, err, want)
+		}
+	}
+}
+
 func TestIsWatchRequest(t *testing.T) {
 	tests := []struct {
 		method, target string

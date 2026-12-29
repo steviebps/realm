@@ -17,24 +17,23 @@ import (
 // Series names one series of realm.flag.evaluations.
 type Series struct{ Flag, Rule string }
 
-var (
-	once   sync.Once
-	reader *sdkmetric.ManualReader
-)
+// Reader returns the reader of a meter provider, which its first call installs
+// as the global one. The global provider can be set only once in a process, so
+// tests that read other instruments beside Collect's read them from it too.
+var Reader = sync.OnceValue(func() *sdkmetric.ManualReader {
+	reader := sdkmetric.NewManualReader()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	return reader
+})
 
 // Collect returns the series of realm.flag.evaluations of the flags whose
 // keys start with prefix, with their counts, as a meter provider collects
-// them. The first call installs that provider as the global one. The counts
-// are process-wide, so each test counts flags of its own, under a prefix no
-// other test's flags start with; see Since.
+// them (see Reader). The counts are process-wide, so each test counts flags of
+// its own, under a prefix no other test's flags start with; see Since.
 func Collect(t testing.TB, prefix string) map[Series]int64 {
 	t.Helper()
-	once.Do(func() {
-		reader = sdkmetric.NewManualReader()
-		otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
-	})
 	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(context.Background(), &rm); err != nil {
+	if err := Reader().Collect(context.Background(), &rm); err != nil {
 		t.Fatal(err)
 	}
 	got := map[Series]int64{}

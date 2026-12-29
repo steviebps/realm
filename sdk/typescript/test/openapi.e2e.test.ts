@@ -141,6 +141,32 @@ describe.skipIf(!address)('a server without auth answers as its OpenAPI document
     expect(defined(events).map((e) => e.event)).toContain('synced');
   });
 
+  it('resumes subtree streams', async () => {
+    const watch = `${base}?subtree=true&watch=true`;
+    /** What a stream's first synced event says. */
+    const synced = (x: Exchange) => JSON.parse(defined(defined(x.events).find((e) => e.event === 'synced')).data) as { chambers: number; resumed?: boolean };
+    // a position no server gave is no error: it gets everything
+    const everything = synced(await send(`${watch}&since=none`, { until: sent('synced') }));
+    expect(everything).toMatchObject({ chambers: expect.any(Number) as number });
+    expect(everything.resumed).toBeUndefined();
+
+    const read = await send(`${base}?subtree=true`);
+    const position = read.headers.get('x-realm-position');
+    if (position === null) return; // storage without a history, such as a --dev server's
+    let change: Promise<Exchange> | undefined;
+    const resumed = await send(`${watch}&since=${encodeURIComponent(position)}`, {
+      until: (events) => {
+        if (sent('synced')(events)) change ??= send(`${base}later/`, { method: 'POST', ...json({ rules: {} }) });
+        return sent('position')(events);
+      },
+    });
+    expect((await change)?.status).toBe(201);
+    // before synced, it may repeat a change the server heard of after the read
+    const names = defined(resumed.events).map((e) => e.event);
+    expect(names.slice(names.indexOf('synced'))).toEqual(['synced', 'chamber', 'position']);
+    expect(synced(resumed)).toMatchObject({ chambers: everything.chambers, resumed: true });
+  });
+
   it('evaluates flags, and streams them', async () => {
     const evaluate = `${address}/v1/evaluate/contract/child/`;
     expect((await send(evaluate, { method: 'POST', ...json({ key: 'vip', attributes: { tier: '3' } }) })).status).toBe(200);

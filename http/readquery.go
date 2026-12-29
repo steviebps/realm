@@ -52,6 +52,9 @@ type readQuery struct {
 	// Watch streams the read's changes (watch=true): only the inherited
 	// view and subtrees stream.
 	Watch bool
+	// Since is the position a subtree stream is asked to continue from
+	// (since=), as the client sent it; "" for none.
+	Since string
 }
 
 // parseReadQuery returns what r, a GET or LIST of the chamber at the
@@ -60,7 +63,8 @@ type readQuery struct {
 // subtree that is not a boolean) or that combines what cannot be served
 // together: a subtree with inherit=false or inherit=layers, and a stream of
 // anything but the inherited view or a subtree. list=true takes precedence
-// over inherit and subtree, which it ignores.
+// over inherit and subtree, which it ignores; since is ignored by all but
+// subtree streams, and never refused.
 func parseReadQuery(r *http.Request, path string) (readQuery, error) {
 	q := r.URL.Query()
 	rq := readQuery{Path: path, Watch: q.Get("watch") == "true"}
@@ -94,6 +98,9 @@ func parseReadQuery(r *http.Request, path string) (readQuery, error) {
 			return readQuery{}, fmt.Errorf("subtree=true cannot be combined with inherit=%s", inherit)
 		}
 		rq.Mode = readSubtree
+		if rq.Watch {
+			rq.Since = q.Get("since")
+		}
 		return rq, nil
 	}
 

@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/steviebps/realm/api"
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/helper/logging"
 	realm "github.com/steviebps/realm/pkg"
@@ -50,9 +52,20 @@ type subtreeEvent struct {
 
 // syncedEvent is the data of a subtree stream's synced event.
 type syncedEvent struct {
-	// Chambers counts the views the snapshot held, including any it could
-	// not build.
+	// Chambers counts the views the client should then know of, including
+	// any that could not be built: those of the snapshot or, when Resumed,
+	// those the stream left out too.
 	Chambers int `json:"chambers"`
+	// Resumed reports that the stream sent only what changed after the
+	// position its client sent.
+	Resumed bool `json:"resumed,omitempty"`
+	// Position is the client's position; "" when streams do not resume.
+	Position string `json:"position,omitempty"`
+}
+
+// positionEvent is the data of a subtree stream's position event.
+type positionEvent struct {
+	Position string `json:"position"`
 }
 
 // subtrees serves subtree reads and watches (GET
@@ -68,19 +81,18 @@ type subtrees struct {
 	// compress gzips responses to requests that accept it (see
 	// HandlerConfig.DisableSubtreeCompression).
 	compress bool
+	// positions are how clients resume streams; nil when they do not.
+	positions *positions
 }
 
-func (s *subtrees) list(ctx context.Context, w http.ResponseWriter, root string) ([]string, bool) {
-	paths, err := storage.ListTree(ctx, s.chambers.Store(), root, s.limit)
-	switch {
-	case errors.Is(err, storage.ErrSubtreeTooLarge):
-		respondErr(ctx, w, fmt.Errorf("%w; read a smaller subtree", err))
-	case err != nil:
-		respondErr(ctx, w, err)
-	default:
-		return paths, true
+// list returns what storage.ListStored does for the subtree at root, with an
+// error to answer the request with.
+func (s *subtrees) list(ctx context.Context, root string) (paths, stored []string, err error) {
+	paths, stored, err = storage.ListStored(ctx, s.chambers.Store(), root, s.limit)
+	if errors.Is(err, storage.ErrSubtreeTooLarge) {
+		err = fmt.Errorf("%w; read a smaller subtree", err)
 	}
-	return nil, false
+	return paths, stored, err
 }
 
 // serve responds with the view of root and every chamber below it, written
@@ -88,7 +100,8 @@ func (s *subtrees) list(ctx context.Context, w http.ResponseWriter, root string)
 // the request may read root, which covers the paths below it. A failure
 // partway through ends the body early, so clients see JSON that does not
 // parse and retry. The body is gzipped when the request accepts it, and
-// each flush sends the entries written so far.
+// each flush sends the entries written so far. A header gives the client its
+// position (see api.PositionHeader).
 func (s *subtrees) serve(w http.ResponseWriter, r *http.Request, root string) {
 	ctx := r.Context()
 	logger := logging.Ctx(ctx)
@@ -96,9 +109,15 @@ func (s *subtrees) serve(w http.ResponseWriter, r *http.Request, root string) {
 	span.SetAttributes(attribute.Bool("realm.server.subtree", true))
 	varyByEncoding(w)
 
-	paths, ok := s.list(ctx, w, root)
-	if !ok {
+	// before anything is read, so that what is covers every change up to it
+	heard := s.brk.Heard()
+	paths, _, err := s.list(ctx, root)
+	if err != nil {
+		respondErr(ctx, w, err)
 		return
+	}
+	if at := s.positions.at(root, heard, time.Now()); at != "" {
+		w.Header().Set(api.PositionHeader, at)
 	}
 	principal := auth.FromContext(ctx)
 
@@ -150,31 +169,38 @@ func (s *subtrees) serve(w http.ResponseWriter, r *http.Request, root string) {
 // stream holds an SSE connection open and keeps the client's views of root
 // and every chamber below it current (see docs/design/subtree.md): a
 // snapshot of every view, then synced, then the views each change affects.
-// The stream is gzipped when the request accepts it, and each flush (a
-// batch of events, or a heartbeat) sends what was written so far. The
-// caller has checked that the request may read root.
-func (s *subtrees) stream(w http.ResponseWriter, r *http.Request, root string) {
+// With since, the position the client was last given, it sends what changed
+// after it instead of the snapshot, when it can tell (see
+// subtreeStream.resume). The stream is gzipped when the request accepts it,
+// and each flush (a batch of events, or a heartbeat) sends what was written so
+// far. The caller has checked that the request may read root.
+func (s *subtrees) stream(w http.ResponseWriter, r *http.Request, root, since string) {
 	ctx := r.Context()
 	logger := logging.Ctx(ctx)
 	span := trace.SpanFromContext(ctx)
 	span.SetAttributes(attribute.Bool("realm.server.watch", true), attribute.Bool("realm.server.subtree", true))
 	varyByEncoding(w)
 
-	var sub *treeSubscription
-	var paths []string
+	st := &subtreeStream{subtrees: s, principal: auth.FromContext(ctx), root: root, pending: map[string]struct{}{}}
+	// first sends what the stream starts with
+	var first func(context.Context) error
 	stream := openStream(ctx, w, s.brk.drain, func() (<-chan struct{}, func(), bool) {
-		var unsubscribe func()
-		var ok bool
-		if sub, unsubscribe, ok = s.brk.SubscribeTree(root); !ok {
+		sub, unsubscribe, ok := s.brk.SubscribeTree(root)
+		if !ok {
 			return nil, nil, false
 		}
+		st.sub = sub
 		return sub.C(), unsubscribe, true
 	}, func(w http.ResponseWriter) (http.ResponseWriter, func(), bool) {
-		// listed after subscribing, so a chamber created meanwhile is
-		// listed, announced, or both; and before responding, so an
-		// oversized subtree is refused with a status
-		var ok bool
-		if paths, ok = s.list(ctx, w, root); !ok {
+		var err error
+		if first, err = st.prepare(ctx, since); err != nil {
+			if errors.Is(err, errBehind) {
+				w.Header().Set("Retry-After", "1")
+				// clients reuse connections, on which the next attempt
+				// would reach this server again
+				w.Header().Set("Connection", "close")
+			}
+			respondErr(ctx, w, err)
 			return nil, nil, false
 		}
 		cw, end := compressible(w, r, s.compress)
@@ -184,8 +210,7 @@ func (s *subtrees) stream(w http.ResponseWriter, r *http.Request, root string) {
 		return
 	}
 	defer stream.close()
-
-	st := &subtreeStream{subtrees: s, principal: auth.FromContext(ctx), conn: stream.conn, sub: sub, root: root, pending: map[string]struct{}{}}
+	st.conn, stream.beat = stream.conn, st.beat
 	retry := stream.retry
 
 	// attempt runs step, and schedules it to run again after a failed read.
@@ -210,8 +235,7 @@ func (s *subtrees) stream(w http.ResponseWriter, r *http.Request, root string) {
 	}
 	update := func() bool { return attempt(func() error { return st.update(ctx) }) }
 
-	st.resyncDue = true
-	if !attempt(func() error { return st.snapshot(ctx, paths) }) {
+	if !attempt(func() error { return first(ctx) }) {
 		return
 	}
 	onSignal := func() bool {
@@ -226,7 +250,9 @@ var errStreamGone = errors.New("the stream's client is gone")
 
 // heldView is what a subtree stream last sent for a path it holds.
 type heldView struct {
-	// sum is the hash of the data last sent.
+	// sum is the hash of the data last sent, or zero when it was an earlier
+	// stream that sent it (see resume): the view is then sent again the first
+	// time a change may have altered it.
 	sum [sha256.Size]byte
 }
 
@@ -256,22 +282,99 @@ type subtreeStream struct {
 	// listed holds the subtree's paths, as listed again for relistDue, until
 	// the views at each are sent. Other streams share it.
 	listed []string
+	// heard is the storage revision up to which every change was taken: the
+	// client's views are complete up to it once those pending are sent. It is
+	// 0 while not known (see broker.Heard).
+	heard uint64
+	// told is the revision of the position the client was last given.
+	told uint64
+	// full is when the client was last sent every view, by this stream or an
+	// earlier one.
+	full time.Time
+	// resuming reports that the stream continues an earlier one, and that the
+	// client has yet to be sent all of what changed in between.
+	resuming bool
 }
 
+// prepare lists the subtree and, when since is set, readies the stream to
+// resume from it. It returns what sends the client its first events. The
+// stream has subscribed, so that a chamber created meanwhile is listed,
+// announced, or both, and has not responded, so that an error can still be
+// answered with its status.
+func (s *subtreeStream) prepare(ctx context.Context, since string) (first func(context.Context) error, err error) {
+	s.restart()
+	paths, stored, err := s.list(ctx, s.root)
+	if err != nil {
+		return nil, err
+	}
+	if since != "" {
+		return s.update, s.resume(ctx, since, stored)
+	}
+	s.resyncDue = true // should the snapshot fail
+	return func(ctx context.Context) error { return s.snapshot(ctx, paths) }, nil
+}
+
+// take notes the changes announced since the last take as pending.
 func (s *subtreeStream) take() {
 	changes := s.sub.Take()
+	s.heard = changes.heard
 	s.resyncDue = s.resyncDue || changes.overflow
 	s.relistDue = s.relistDue || changes.missed
 	for _, c := range changes.paths {
-		switch {
-		case storage.IsReservedPath(c):
-			// realm's metadata is never a chamber
-		case strings.HasPrefix(s.root, c):
-			s.pendingAll = true
-		case strings.HasPrefix(c, s.root):
-			s.pending[c] = struct{}{}
-		}
+		s.changed(c)
 	}
+}
+
+// changed notes a change of the chamber at path as pending.
+func (s *subtreeStream) changed(path string) {
+	switch {
+	case storage.IsReservedPath(path):
+		// realm's metadata is never a chamber
+	case strings.HasPrefix(s.root, path):
+		s.pendingAll = true
+	case strings.HasPrefix(path, s.root):
+		s.pending[path] = struct{}{}
+	}
+}
+
+// at returns the client's position, which it is about to be given: its views
+// are complete once what was written so far arrives. It returns "" when there
+// is none to give.
+func (s *subtreeStream) at() string {
+	s.told = s.heard
+	return s.positions.at(s.root, s.heard, s.full)
+}
+
+// moved returns a position event, or "" when the client's position has not
+// moved since it was last given, or there is none to give.
+func (s *subtreeStream) moved() string {
+	if s.told == s.heard {
+		return ""
+	}
+	at := s.at()
+	if at == "" {
+		return ""
+	}
+	data, _ := json.Marshal(positionEvent{Position: at})
+	return eventText("position", 0, data)
+}
+
+// beat returns what to send with a heartbeat: a position event, when changes
+// elsewhere have moved the client's position. It returns "" while changes
+// that concern the client are pending, whose signal or retry is still to come.
+func (s *subtreeStream) beat() string {
+	s.take()
+	if s.resyncDue || s.relistDue || s.pendingAll || len(s.pending) > 0 {
+		return ""
+	}
+	return s.moved()
+}
+
+// synced writes the synced event that follows a snapshot or, when resumed,
+// what changed since an earlier stream, with chambers views in all.
+func (s *subtreeStream) synced(chambers int, resumed bool) bool {
+	data, _ := json.Marshal(syncedEvent{Chambers: chambers, Resumed: resumed, Position: s.at()})
+	return s.conn.buffer(eventText("synced", 0, data))
 }
 
 // snapshot sends the view of every path in paths (from ListTree), views
@@ -320,22 +423,18 @@ func (s *subtreeStream) snapshot(ctx context.Context, paths []string) error {
 			return errStreamGone
 		}
 	}
-	data, _ := json.Marshal(syncedEvent{Chambers: len(held)})
-	if !s.conn.buffer(eventText("synced", 0, data)) || !s.conn.flush() {
+	s.full = time.Now()
+	if !s.synced(len(held), false) || !s.conn.flush() {
 		return errStreamGone
 	}
 	s.held = held
-	s.resyncDue = false
+	s.resyncDue, s.resuming = false, false
 	return nil
 }
 
 // resync lists the subtree again and sends a whole snapshot.
 func (s *subtreeStream) resync(ctx context.Context) error {
-	// The snapshot reads every view after this, so it covers every change
-	// recorded so far.
-	s.sub.Take()
-	s.settle()
-	s.relistDue = false
+	s.restart()
 	paths, err := s.views.tree(ctx, s.root, s.limit)
 	if err != nil {
 		return err
@@ -358,6 +457,14 @@ func (s *subtreeStream) relist(ctx context.Context) error {
 	return nil
 }
 
+// restart forgets the changes announced so far: the caller is about to list
+// the subtree and read every view, which covers them.
+func (s *subtreeStream) restart() {
+	s.heard = s.sub.Take().heard
+	s.settle()
+	s.relistDue = false
+}
+
 // settle forgets the pending changes, once they have been sent.
 func (s *subtreeStream) settle() {
 	clear(s.pending)
@@ -367,7 +474,8 @@ func (s *subtreeStream) settle() {
 
 // update sends the views that pending changes affect and that differ from
 // what the client holds, and deleted for the paths that no longer hold a
-// chamber, flushing them together. After a failed read the changes stay
+// chamber, then the client's position, or synced when the stream is resuming,
+// flushing them together. After a failed read the changes stay
 // pending. A new chamber that takes the subtree past its limit returns an
 // error wrapping storage.ErrSubtreeTooLarge, which ends the stream: the
 // client reconnects, and is refused as ListTree would.
@@ -380,7 +488,7 @@ func (s *subtreeStream) update(ctx context.Context) error {
 			return err
 		}
 	}
-	if !s.pendingAll && len(s.pending) == 0 {
+	if !s.pendingAll && len(s.pending) == 0 && !s.resuming {
 		return nil
 	}
 	// tree holds the paths below the root that the held views lead to,
@@ -405,7 +513,8 @@ func (s *subtreeStream) update(ctx context.Context) error {
 		data, sum := v.event(s.principal)
 		switch {
 		case p != s.root && !v.Stored:
-			if !held {
+			// an earlier stream may have sent it, when this one resumes
+			if !held && !s.resuming {
 				continue
 			}
 			delete(s.held, p)
@@ -440,6 +549,17 @@ func (s *subtreeStream) update(ctx context.Context) error {
 		}
 	}
 	s.settle()
+	switch {
+	case s.resuming:
+		s.resuming, sent = false, true
+		if !s.synced(len(s.held), true) {
+			return errStreamGone
+		}
+	case sent:
+		if at := s.moved(); at != "" && !s.conn.buffer(at) {
+			return errStreamGone
+		}
+	}
 	return flush()
 }
 

@@ -7,13 +7,16 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
+	"github.com/steviebps/realm/api"
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/sdk/schema"
@@ -21,9 +24,9 @@ import (
 
 // The OpenAPI document, sdk/schema/openapi.json, describes the HTTP API.
 // These tests hold it to the routes the server registers, the methods each
-// serves, and which of them answer without credentials;
-// sdk/typescript/test/openapi.e2e.test.ts checks real responses and stream
-// events against it.
+// serves, which of them answer without credentials, and the positions streams
+// resume from; sdk/typescript/test/openapi.e2e.test.ts checks real responses
+// and stream events against it.
 
 // openAPIDocument is the part of the OpenAPI document these tests read.
 type openAPIDocument struct {
@@ -202,6 +205,108 @@ func TestOpenAPISecurity(t *testing.T) {
 	if res, _ := serve(t, h, http.MethodGet, uiRoute, nil); res.StatusCode == http.StatusUnauthorized {
 		t.Errorf("GET %s without credentials: 401, want the UI's page", uiRoute)
 	}
+}
+
+// TestOpenAPIPositions checks what a server that resumes streams tells clients
+// of their position against the document: its synced and position events, and
+// the header of a subtree read. The server that openapi.e2e.test.ts runs
+// against keeps no history of its changes, and so gives none.
+func TestOpenAPIPositions(t *testing.T) {
+	type eventSchema struct {
+		Properties struct {
+			Event struct{ Const string }
+			Data  struct{ ContentSchema documentedData }
+		}
+	}
+	var doc struct {
+		Paths map[string]struct {
+			Get struct {
+				Responses map[string]struct{ Headers map[string]any }
+			}
+		}
+		Components struct {
+			Schemas struct{ SyncedEvent, PositionEvent eventSchema }
+		}
+	}
+	if err := json.Unmarshal(schema.OpenAPI, &doc); err != nil {
+		t.Fatal(err)
+	}
+	documented := map[string]documentedData{}
+	for _, s := range []eventSchema{doc.Components.Schemas.SyncedEvent, doc.Components.Schemas.PositionEvent} {
+		documented[s.Properties.Event.Const] = s.Properties.Data.ContentSchema
+	}
+	if _, ok := doc.Paths["/v1/chambers/{path}"].Get.Responses["200"].Headers[api.PositionHeader]; !ok {
+		t.Errorf("the document gives reads no header %s", api.PositionHeader)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		s := newHistoryStore(t)
+		c := serveHistory(t, s, nil)
+		seen := map[string]bool{}
+		check := func(ev sseEvent) {
+			t.Helper()
+			for field := range documented[ev.name].check(t, ev) {
+				seen[ev.name+" "+field] = true
+			}
+		}
+		events, end := openStreamOf(t, c, tenants)
+		_, synced := eventsUntil(t, events, "synced")
+		check(synced)
+		mustPutRaw(t, s, "/prod/tenants/t-2/", `{"rules":{}}`)
+		_, position := eventsUntil(t, events, "position")
+		check(position)
+		end()
+		events, _ = openStreamOf(t, c, since(tenants, position.data.Position))
+		check(nextEvent(t, events))
+		for name, data := range documented {
+			for field := range data.Properties {
+				if !seen[name+" "+field] {
+					t.Errorf("no %s event had the field %s", name, field)
+				}
+			}
+		}
+	})
+}
+
+// documentedData is the schema of an event's data, as far as those of the
+// events that give positions use JSON Schema.
+type documentedData struct {
+	Properties map[string]struct {
+		Type  string
+		Const any
+	}
+	Required             []string
+	AdditionalProperties *bool
+}
+
+// check checks the data of ev against d, and returns its fields.
+func (d documentedData) check(t *testing.T, ev sseEvent) map[string]any {
+	t.Helper()
+	var data map[string]any
+	if err := json.Unmarshal([]byte(ev.raw), &data); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range d.Required {
+		if _, ok := data[field]; !ok {
+			t.Errorf("%s event %s lacks %s", ev.name, ev.raw, field)
+		}
+	}
+	for field, value := range data {
+		p, ok := d.Properties[field]
+		_, isString := value.(string)
+		n, isNumber := value.(float64)
+		switch {
+		case !ok:
+			if d.AdditionalProperties != nil && !*d.AdditionalProperties {
+				t.Errorf("%s event %s has %s, which the document does not", ev.name, ev.raw, field)
+			}
+		case p.Const != nil && value != p.Const,
+			p.Type == "string" && !isString,
+			p.Type == "integer" && (!isNumber || n != math.Trunc(n)):
+			t.Errorf("%s event %s: %s is not %+v", ev.name, ev.raw, field, p)
+		}
+	}
+	return data
 }
 
 // TestContractServed checks that the contract is served as the files built

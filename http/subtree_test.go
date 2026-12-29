@@ -77,6 +77,8 @@ type subtreeView struct {
 	Revision uint64                 `json:"revision"`
 	Error    string                 `json:"error"`
 	Chambers int                    `json:"chambers"`
+	Resumed  bool                   `json:"resumed"`
+	Position string                 `json:"position"`
 }
 
 // describe summarizes a view as "path={flag:value ...}", or "path!error".
@@ -101,6 +103,14 @@ func getSubtree(t *testing.T, url, token string) (*http.Response, []subtreeView,
 	if err != nil {
 		t.Fatal(err)
 	}
+	views, body := decodeSubtree(t, resp)
+	return resp, views, body
+}
+
+// decodeSubtree returns the views of resp, which answers a subtree read, none
+// when it is an error, and its body, which it closes.
+func decodeSubtree(t *testing.T, resp *http.Response) ([]subtreeView, string) {
+	t.Helper()
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	var out struct {
@@ -113,7 +123,7 @@ func getSubtree(t *testing.T, url, token string) (*http.Response, []subtreeView,
 			t.Fatalf("decode %s: %v", body, err)
 		}
 	}
-	return resp, out.Data.Chambers, string(body)
+	return out.Data.Chambers, string(body)
 }
 
 func describeAll(views []subtreeView) []string {
@@ -377,7 +387,12 @@ func (e sseEvent) String() string {
 	case "chamber":
 		return "chamber " + e.data.describe()
 	case "synced":
+		if e.data.Resumed {
+			return fmt.Sprintf("resumed %d", e.data.Chambers)
+		}
 		return fmt.Sprintf("synced %d", e.data.Chambers)
+	case "position":
+		return "position"
 	}
 	return e.name + " " + e.data.Path
 }
@@ -388,16 +403,40 @@ func openSubtreeStream(t testing.TB, url, token string) <-chan sseEvent {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	events, _ := sendStreamRequest(t, http.DefaultClient, req)
+	return events
+}
+
+// openStreamOf opens the stream at url, and returns its events and a function
+// that ends it, as a client that disconnects does.
+func openStreamOf(t testing.TB, c *http.Client, url string) (events <-chan sseEvent, end func()) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	return sendStreamRequest(t, c, req)
+}
+
+func sendStreamRequest(t testing.TB, c *http.Client, req *http.Request) (events <-chan sseEvent, end func()) {
+	t.Helper()
+	resp, end := requestStream(t, c, req)
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("open %s: %d %s", req.URL, resp.StatusCode, body)
+	}
+	return sseEvents(resp.Body), end
+}
+
+// requestStream sends req, which asks for a stream, and returns the response
+// and a function that ends it. The caller leaves the body open: closing it
+// waits for the read under way, for good in a synctest bubble.
+func requestStream(t testing.TB, c *http.Client, req *http.Request) (_ *http.Response, end func()) {
+	t.Helper()
+	ctx, end := context.WithCancel(req.Context())
+	t.Cleanup(end)
+	resp, err := c.Do(req.WithContext(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { resp.Body.Close() })
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("open %s: %d %s", url, resp.StatusCode, body)
-	}
-	return sseEvents(resp.Body)
+	return resp, end
 }
 
 func sseEvents(body io.Reader) <-chan sseEvent {
@@ -442,6 +481,19 @@ func nextEvent(t testing.TB, events <-chan sseEvent) sseEvent {
 	}
 }
 
+// eventsUntil returns the events up to and including the next one named name,
+// and that one.
+func eventsUntil(t testing.TB, events <-chan sseEvent, name string) (got []string, last sseEvent) {
+	t.Helper()
+	for {
+		ev := nextEvent(t, events)
+		got = append(got, ev.String())
+		if ev.name == name {
+			return got, ev
+		}
+	}
+}
+
 // untilSynced returns the events before the next synced event, checking
 // that synced counts the chamber events among them, and that those come
 // first.
@@ -467,19 +519,31 @@ func untilSynced(t *testing.T, events <-chan sseEvent) []string {
 	}
 }
 
+// expectEvents checks that the next events are want, and that no other
+// follows. It leaves out position events, which follow each change on storage
+// that keeps its history (resume_test.go checks those).
 func expectEvents(t *testing.T, events <-chan sseEvent, want ...string) {
 	t.Helper()
 	var got []string
-	for range want {
-		got = append(got, nextEvent(t, events).String())
+	for len(got) < len(want) {
+		if ev := nextEvent(t, events); ev.name != "position" {
+			got = append(got, ev.String())
+		}
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("events =\n  %q\nwant\n  %q", got, want)
 	}
-	select {
-	case ev := <-events:
-		t.Errorf("unexpected event %s", ev)
-	case <-time.After(150 * time.Millisecond):
+	quiet := time.After(150 * time.Millisecond)
+	for {
+		select {
+		case ev := <-events:
+			if ev.name == "position" {
+				continue
+			}
+			t.Errorf("unexpected event %s", ev)
+		case <-quiet:
+		}
+		return
 	}
 }
 

@@ -141,7 +141,11 @@ func runServer(cmd *cobra.Command) error {
 	if serverConfig.MaxSubtreeChambers < 0 {
 		return fmt.Errorf("invalid maxSubtreeChambers %d: want a positive number, or 0 for the default", serverConfig.MaxSubtreeChambers)
 	}
-	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: requestTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: realmhttp.StreamDrain{Start: drainStreams, Period: drainPeriod}, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression, Webhooks: hooks})
+	resumeFor, err := resumeStreamsFor(serverConfig.ResumeStreamsFor)
+	if err != nil {
+		return err
+	}
+	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: requestTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: realmhttp.StreamDrain{Start: drainStreams, Period: drainPeriod}, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression, ResumeStreamsFor: resumeFor, Version: Version, Webhooks: hooks})
 	if err != nil {
 		return err
 	}
@@ -336,6 +340,23 @@ func init() {
 	serverCmd.Flags().String("port", "", "port to run server on")
 	serverCmd.Flags().Bool("dev", false, "run server in dev mode")
 	rootCmd.AddCommand(serverCmd)
+}
+
+// resumeStreamsFor returns [realmhttp.HandlerConfig.ResumeStreamsFor] as the
+// setting of that name asks for it: "" leaves the default, and "0" turns
+// resuming off.
+func resumeStreamsFor(setting string) (time.Duration, error) {
+	if setting == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(setting)
+	switch {
+	case err != nil || d < 0:
+		return 0, fmt.Errorf("invalid resumeStreamsFor %q: want a duration such as \"6h\", or \"0\" to send reconnecting clients everything", setting)
+	case d == 0:
+		return -1, nil
+	}
+	return d, nil
 }
 
 // redactOptions returns storage options safe to log. Only the options
