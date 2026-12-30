@@ -704,8 +704,7 @@ its own, which costs a login when etcd has authentication, so one runs at a
 time, and the calls that arrive meanwhile share the next (`etcdReplays`). Calls
 about more than 1,000 revisions, which can take etcd too long, share replays of
 their own. Before 3.5.18, a watch can lose a deletion, or never say that it has
-sent every change, so unless every member that `endpoints` names is known to run
-that version or later, the storage is not `Resumable` (`onEtcdMembers`).
+sent every change, so `NewEtcdStorage` refuses an older etcd.
 
 Two wrappers compose backends:
 

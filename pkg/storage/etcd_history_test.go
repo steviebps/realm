@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net"
@@ -29,8 +30,10 @@ type fakeEtcd struct {
 	etcdserverpb.UnimplementedKVServer
 	etcdserverpb.UnimplementedWatchServer
 	etcdserverpb.UnimplementedMaintenanceServer
-	head   int64
-	answer func(*etcdserverpb.WatchRequest) []*etcdserverpb.WatchResponse
+	head      int64
+	answer    func(*etcdserverpb.WatchRequest) []*etcdserverpb.WatchResponse
+	version   string // "" for one that realm accepts
+	statusErr error  // the answer when asked for the version, if set
 }
 
 func (f *fakeEtcd) Range(context.Context, *etcdserverpb.RangeRequest) (*etcdserverpb.RangeResponse, error) {
@@ -38,7 +41,7 @@ func (f *fakeEtcd) Range(context.Context, *etcdserverpb.RangeRequest) (*etcdserv
 }
 
 func (f *fakeEtcd) Status(context.Context, *etcdserverpb.StatusRequest) (*etcdserverpb.StatusResponse, error) {
-	return &etcdserverpb.StatusResponse{Version: "3.7.3", StorageVersion: "3.7.0"}, nil
+	return &etcdserverpb.StatusResponse{Version: cmp.Or(f.version, "3.7.3")}, f.statusErr
 }
 
 func (f *fakeEtcd) Watch(stream etcdserverpb.Watch_WatchServer) error {
@@ -55,9 +58,8 @@ func (f *fakeEtcd) Watch(stream etcdserverpb.Watch_WatchServer) error {
 	}
 }
 
-// open serves f until the test ends, and returns storage on it, whose keys
-// begin with /realm.
-func (f *fakeEtcd) open(t *testing.T) *EtcdStorage {
+// serve serves f until the test ends, and returns its address.
+func (f *fakeEtcd) serve(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -69,7 +71,13 @@ func (f *fakeEtcd) open(t *testing.T) *EtcdStorage {
 	etcdserverpb.RegisterMaintenanceServer(server, f)
 	go func() { _ = server.Serve(ln) }() // returns once server stops
 	t.Cleanup(server.Stop)
-	return newEtcd(t, map[string]string{"endpoints": ln.Addr().String()})
+	return ln.Addr().String()
+}
+
+// open returns storage on f, whose keys begin with /realm.
+func (f *fakeEtcd) open(t *testing.T) *EtcdStorage {
+	t.Helper()
+	return newEtcd(t, map[string]string{"endpoints": f.serve(t)})
 }
 
 // TestEtcdReplayOutlastsEarlyProgress checks that a replay reports every
