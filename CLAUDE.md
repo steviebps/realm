@@ -241,8 +241,9 @@ the places the change must reach.
 A rule in this file, or in a directory's `CLAUDE.md`, with a row here fails a
 check when a change breaks it. A rule without a row is held by review alone.
 When the same correction is made twice, give the rule a check and a row, and
-show the check fail on the mistake it is for. The `corrections` skill, which
-the user runs at a session's end, proposes them.
+show the check fail on the mistake it is for. The `corrections` skill proposes
+them: run it once a session's last pull request is merged or waits only for the
+user.
 
 | Rule | Check | Runs in |
 |---|---|---|
