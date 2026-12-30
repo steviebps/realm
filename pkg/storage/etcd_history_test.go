@@ -12,6 +12,7 @@ import (
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 )
 
@@ -108,6 +109,19 @@ type quietEtcd struct {
 	answers atomic.Int64
 }
 
+// storage returns storage on q, whose replays read history.
+func (q *quietEtcd) storage(t *testing.T, history etcdHistory) *EtcdStorage {
+	client := clientv3.NewCtxClient(t.Context())
+	client.KV, client.Watcher = q, q
+	return &EtcdStorage{
+		client:      client,
+		tracer:      otel.Tracer("test"),
+		feed:        testFeed(t, time.Second, time.Second, time.Minute),
+		replays:     newEtcdReplays(history),
+		longReplays: newEtcdReplays(history),
+	}
+}
+
 func (q *quietEtcd) Get(context.Context, string, ...clientv3.OpOption) (*clientv3.GetResponse, error) {
 	return &clientv3.GetResponse{Header: headerAt(q.head.Load())}, nil
 }
@@ -147,11 +161,8 @@ func (q *quietEtcd) RequestProgress(ctx context.Context) error {
 func TestEtcdHastenAfterRewind(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cluster := &quietEtcd{asked: make(chan struct{})}
-		client := clientv3.NewCtxClient(t.Context())
-		client.KV, client.Watcher = cluster, cluster
-		s := &EtcdStorage{client: client, feed: testFeed(t, time.Second, time.Second, time.Minute)}
-
 		cluster.head.Store(100)
+		s := cluster.storage(t, nil)
 		revisions := s.WatchRevisions(t.Context())
 		if r := <-revisions; r.Rev != 100 {
 			t.Fatalf("the Watch begins with %+v, want revision 100", r)
@@ -177,5 +188,49 @@ func TestEtcdHastenAfterRewind(t *testing.T) {
 		s.hasten(102)                        // as Head does, had etcd answered it before the restore
 		synctest.Sleep(etcdProgressInterval) // until the next check is done
 		ask(51)
+	})
+}
+
+// TestEtcdChangedSinceLongAgo checks that clients whose positions are from long
+// ago, whose replays take until they are given up, neither fail nor delay those
+// with a recent one.
+func TestEtcdChangedSinceLongAgo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cluster := &quietEtcd{asked: make(chan struct{})}
+		cluster.head.Store(100_000)
+		s := cluster.storage(t, func(ctx context.Context, since, _ int64) (map[string]int64, error) {
+			if since < 90_000 {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			time.Sleep(etcdSyncInterval)
+			return map[string]int64{"/a/": 99_999}, nil
+		})
+		type answer struct {
+			got Changes
+			err error
+		}
+		longAgo := make(chan answer)
+		for range 2 {
+			go func() {
+				got, err := s.ChangedSince(t.Context(), 1, "/", 10)
+				longAgo <- answer{got, err}
+			}()
+			synctest.Wait() // until its replay runs, or waits for its turn
+		}
+		began := time.Now()
+		for range 3 {
+			if got := mustChangedSince(t, s, 99_990, "/", 10); got.Unknown || !slices.Equal(got.Keys, []string{"/a/"}) {
+				t.Errorf("ChangedSince = %+v, want /a/", got)
+			}
+		}
+		if took := time.Since(began); took != 3*etcdSyncInterval {
+			t.Errorf("3 replays took %v, want %v", took, 3*etcdSyncInterval)
+		}
+		for range 2 {
+			if a := <-longAgo; a.err != nil || !a.got.Unknown {
+				t.Errorf("ChangedSince long ago = %+v, %v; want unknown", a.got, a.err)
+			}
+		}
 	})
 }

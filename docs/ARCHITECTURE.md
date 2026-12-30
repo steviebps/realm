@@ -702,10 +702,11 @@ waits for it). Health fails after 30 seconds without being current.
 deletions from etcd's history: a listing cannot show a key that was created and
 then deleted. Each replay is a watch on a stream of its own, which costs a login
 when etcd has authentication, so one runs at a time, and the calls that arrive
-meanwhile share the next (`etcdReplays`). Before 3.5.18, a watch can lose a
-deletion, or never say that it has sent them all, so unless every member that
-`endpoints` names is known to run that version or later, the storage is not
-`Resumable` (`onEtcdMembers`).
+meanwhile share the next (`etcdReplays`). Calls about more than 1,000 revisions,
+which can take etcd too long, share replays of their own. Before 3.5.18, a watch
+can lose a deletion, or never say that it has sent them all, so unless every
+member that `endpoints` names is known to run that version or later, the storage
+is not `Resumable` (`onEtcdMembers`).
 
 Two wrappers compose backends:
 

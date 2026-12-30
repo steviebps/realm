@@ -45,8 +45,10 @@ type EtcdStorage struct {
 
 	// feed runs the Watches (see changeFeed).
 	feed *changeFeed
-	// replays tells ChangedSince what was deleted.
-	replays *etcdReplays
+	// replays tells ChangedSince what was deleted: longReplays when that may
+	// take etcd more than one round, so that a replay that takes until it is
+	// given up fails and delays only others like it.
+	replays, longReplays *etcdReplays
 }
 
 var (
@@ -180,11 +182,14 @@ func NewEtcdStorage(conf map[string]string) (Storage, error) {
 			age:        etcdFeedAgeGauge,
 		}),
 	}
-	s.replays = newEtcdReplays(s.replay)
+	s.replays, s.longReplays = newEtcdReplays(s.replay), newEtcdReplays(s.replay)
 	return onEtcdMembers(ctx, s, client, endpoints), nil
 }
 
 const (
+	// etcdRoundRevisions is the most revisions whose changes etcd sends a watch
+	// in one round (see etcdSyncInterval).
+	etcdRoundRevisions = 1000
 	// etcdReplaysHistory is the version from which a watch started at an
 	// earlier revision reports every change after it, and says when it has.
 	// Older ones have confirmed changes that they had yet to send (before
@@ -645,8 +650,12 @@ func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string,
 	if head <= rev {
 		return Changes{Head: head}, nil
 	}
+	replays := s.replays
+	if head-rev > etcdRoundRevisions {
+		replays = s.longReplays
+	}
 	since := signedRevision(rev)
-	replay, err := s.replays.get(ctx, since, int64(head))
+	replay, err := replays.get(ctx, since, int64(head))
 	switch {
 	case ctx.Err() != nil:
 		recordError(span, ctx.Err())
