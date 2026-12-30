@@ -698,15 +698,14 @@ cluster's revision: the feed is current when nothing was committed past what
 etcd confirmed delivering (an event, or a progress notification, which it
 requests when the revision has moved, and at once when a stream that resumes
 waits for it). Health fails after 30 seconds without being current.
-`ChangedSince` lists the keys written after the revision, and replays the
-deletions from etcd's history: a listing cannot show a key that was created and
-then deleted. Each replay is a watch on a stream of its own, which costs a login
-when etcd has authentication, so one runs at a time, and the calls that arrive
-meanwhile share the next (`etcdReplays`). Calls about more than 1,000 revisions,
-which can take etcd too long, share replays of their own. Before 3.5.18, a watch
-can lose a deletion, or never say that it has sent them all, so unless every
-member that `endpoints` names is known to run that version or later, the storage
-is not `Resumable` (`onEtcdMembers`).
+`ChangedSince` replays etcd's history after the revision: a listing cannot show
+a key that was created and then deleted. Each replay is a watch on a stream of
+its own, which costs a login when etcd has authentication, so one runs at a
+time, and the calls that arrive meanwhile share the next (`etcdReplays`). Calls
+about more than 1,000 revisions, which can take etcd too long, share replays of
+their own. Before 3.5.18, a watch can lose a deletion, or never say that it has
+sent every change, so unless every member that `endpoints` names is known to run
+that version or later, the storage is not `Resumable` (`onEtcdMembers`).
 
 Two wrappers compose backends:
 

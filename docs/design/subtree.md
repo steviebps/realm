@@ -257,8 +257,9 @@ error. That happens when:
 
 - **The history is gone.** Postgres keeps the records of its last 10,000
   revisions, and etcd keeps its history until it is compacted.
-- **The database could not say in time what changed.** Its query failed, or
-  etcd took more than 2 seconds to replay its history.
+- **The database could not say what changed.** Its query failed, or etcd took
+  more than 2 seconds to replay its history, or sent more than 32 MiB of it at
+  once.
 - **The position is ahead of the database**, which went back to an earlier
   revision: it was restored, or failed over to a server that missed commits.
 - **A chamber at or above the root changed**, so every view may have.
@@ -372,10 +373,9 @@ turn resuming off (`resumeStreamsFor` at `"0"`) for as long as a position lasts,
     to which revision it has heard everything. It also says when it may have
     missed some, after a restore or a long disconnection.
   - It returns the chambers changed after a revision, or says that it cannot.
-    Postgres reads its change records. etcd lists the keys written since, and
-    replays the deletions from its history. Comparing two listings instead
-    would miss a chamber created and then deleted in between, and leave the
-    views below it wrong.
+    Postgres reads its change records, and etcd replays its history. Comparing
+    two listings instead would miss a chamber created and then deleted in
+    between, and leave the views below it wrong.
 - **Missed changes.** When the feed may have missed some, no change names the
   chambers created in between. So each open stream lists its subtree again,
   and sends what differs.
@@ -401,7 +401,7 @@ turn resuming off (`resumeStreamsFor` at `"0"`) for as long as a position lasts,
 
 With 100 chambers changed, a resumed stream took 50 ms on Postgres and 0.2 s on
 etcd. When 500 clients came back at once, as after a replica goes away, all had
-resumed after 0.3 s on Postgres and 0.9 s on etcd. Sending each of them a full
+resumed after 0.3 s on Postgres and 0.4 s on etcd. Sending each of them a full
 snapshot took 25 s. All were measured on a 4-core cloud machine that also ran
 the database and the clients, with no password on etcd.
 

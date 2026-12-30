@@ -302,6 +302,22 @@ func TestEtcdChangedSinceWithoutHistory(t *testing.T) {
 	}
 }
 
+// TestEtcdChangedSinceLargeWrites checks that ChangedSince names what changed
+// when the chambers written since hold more, together, than a message of
+// gRPC's may by default (4 MiB).
+func TestEtcdChangedSinceLargeWrites(t *testing.T) {
+	s := newEtcd(t, etcdtest.Options(t))
+	since := mustHead(t, s)
+	want := []string{"/a/", "/b/", "/c/", "/d/", "/e/"}
+	for _, p := range want {
+		mustPut(t, s, p, `"`+strings.Repeat("x", 1<<20)+`"`)
+	}
+	got := mustChangedSince(t, s, since, "/", 10)
+	if slices.Sort(got.Keys); !slices.Equal(got.Keys, want) {
+		t.Errorf("ChangedSince = %+v, want %q", got, want)
+	}
+}
+
 // TestEtcdWatchAfterRewind checks that a watch that finds the cluster's
 // revision below the one it confirmed, as after a restore from an older
 // backup, reports a change to "/" and watches from the cluster's revision.

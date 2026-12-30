@@ -45,9 +45,9 @@ type EtcdStorage struct {
 
 	// feed runs the Watches (see changeFeed).
 	feed *changeFeed
-	// replays tells ChangedSince what was deleted: longReplays when that may
-	// take etcd more than one round, so that a replay that takes until it is
-	// given up fails and delays only others like it.
+	// replays tells ChangedSince what changed: longReplays when that may take
+	// etcd more than one round, so that a replay that takes until it is given
+	// up fails and delays only others like it.
 	replays, longReplays *etcdReplays
 }
 
@@ -190,6 +190,11 @@ const (
 	// etcdRoundRevisions is the most revisions whose changes etcd sends a watch
 	// in one round (see etcdSyncInterval).
 	etcdRoundRevisions = 1000
+	// etcdReplayResponse bounds, in bytes, a response of a replay, which holds
+	// all that one round's revisions wrote: the server needs about three times
+	// as much memory to read it. etcd could send it in fragments, but takes
+	// seconds to split one of many small writes.
+	etcdReplayResponse = 32 << 20
 	// etcdReplaysHistory is the version from which a watch started at an
 	// earlier revision reports every change after it, and says when it has.
 	// Older ones have confirmed changes that they had yet to send (before
@@ -630,9 +635,8 @@ func (s *EtcdStorage) hasten(rev uint64) {
 	s.feed.eachSession(func(fs feedSession) { fs.(*etcdWatcher).hasten(rev) })
 }
 
-// ChangedSince implements [Resumable]. It lists the keys written after rev,
-// and replays the deletions after it from etcd's history: the listing cannot
-// show a key that was created and then deleted.
+// ChangedSince implements [Resumable]. It replays etcd's history after rev:
+// the keys there are now do not show one that was created and then deleted.
 func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string, limit int) (Changes, error) {
 	ctx, span := s.tracer.Start(ctx, "EtcdStorage ChangedSince", trace.WithAttributes(attribute.String("realm.etcd.root", root)))
 	defer span.End()
@@ -664,39 +668,18 @@ func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string,
 		return Changes{}, err
 	}
 	head = uint64(replay.head)
-
-	changed := map[string]struct{}{}
-	// note adds path when it is one ChangedSince reports
-	note := func(path string) {
-		if !IsReservedPath(path) && (strings.HasPrefix(path, root) || strings.HasPrefix(root, path)) {
-			changed[path] = struct{}{}
-		}
-	}
+	var keys []string
 	for path, at := range replay.changed {
-		if at > since {
-			note(path)
+		within := strings.HasPrefix(path, root) || strings.HasPrefix(root, path)
+		if at <= since || !within {
+			continue
 		}
-	}
-	// the root and what is below it, then each key above it
-	ranges := scanRanges(root)
-	for _, a := range consultedAncestors(root) {
-		ranges = append(ranges, [2]string{a, a + "\x00"})
-	}
-	for _, r := range ranges {
-		resp, err := s.client.Get(ctx, s.prefix+r[0], clientv3.WithRange(s.prefix+r[1]), clientv3.WithRev(replay.head),
-			clientv3.WithMinModRev(since+1), clientv3.WithKeysOnly(), clientv3.WithLimit(int64(limit)+1))
-		if err != nil {
-			recordError(span, err)
-			return Changes{}, err
-		}
-		for _, kv := range resp.Kvs {
-			note(string(kv.Key[len(s.prefix):]))
-		}
-		if resp.More || len(changed) > limit {
+		if len(keys) == limit {
 			return Changes{Head: head, TooMany: true}, nil
 		}
+		keys = append(keys, path)
 	}
-	return Changes{Head: head, Keys: slices.Collect(maps.Keys(changed))}, nil
+	return Changes{Head: head, Keys: keys}, nil
 }
 
 // etcdWatcher is a Watch's session: one etcd watch at a time.

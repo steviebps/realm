@@ -11,6 +11,7 @@ import (
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc"
 )
 
 // etcdHistory returns what changed after the revision since, up to the
@@ -119,8 +120,8 @@ func (rs *etcdReplays) run(ctx context.Context, r *etcdReplay) {
 	}
 }
 
-// replay is the etcdHistory of the deletions of s's entries. It leaves out
-// reserved paths (see IsReservedPath).
+// replay is the etcdHistory of s's entries. It leaves out reserved paths (see
+// IsReservedPath).
 //
 // It opens a watch stream of its own. Through the client's Watch, it would
 // share the feed's, on which etcd confirms no progress to either while the
@@ -132,7 +133,7 @@ func (s *EtcdStorage) replay(ctx context.Context, since, head int64) (map[string
 	defer asking.Wait()
 	defer cancel() // which ends the stream
 
-	stream, err := etcdserverpb.NewWatchClient(s.client.ActiveConnection()).Watch(ctx)
+	stream, err := etcdserverpb.NewWatchClient(s.client.ActiveConnection()).Watch(ctx, grpc.MaxCallRecvMsgSize(etcdReplayResponse))
 	if err != nil {
 		return nil, rpctypes.Error(err)
 	}
@@ -143,7 +144,6 @@ func (s *EtcdStorage) replay(ctx context.Context, since, head int64) (map[string
 			Key:           []byte(s.prefix + r[0]),
 			RangeEnd:      []byte(s.prefix + r[1]),
 			StartRevision: since + 1,
-			Filters:       []etcdserverpb.WatchCreateRequest_FilterType{etcdserverpb.WatchCreateRequest_NOPUT},
 		}}})
 	}
 	asking.Go(func() {
