@@ -71,3 +71,7 @@ A comment is a collaborator's when its `author_association` is `OWNER`,
 small ask that is yours to do, answer on its thread, and resolve it. A
 larger one (the API, a schema, the design) goes to the user with a
 proposal.
+
+When the comment you act on suggests a fix, make that one. When a test shows
+that it is not enough, do what the test needs, and say so on the thread.
+Anything more is a change of its own.

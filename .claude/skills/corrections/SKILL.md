@@ -1,7 +1,6 @@
 ---
 name: corrections
 description: At the end of a session, list what the user corrected and propose for each a check, a rule, or nothing, so the same correction is not needed twice. Changes nothing until the user picks.
-disable-model-invocation: true
 ---
 
 # Turn this session's corrections into checks
