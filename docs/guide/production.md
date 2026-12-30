@@ -40,8 +40,9 @@ replicas. With any other, run one server.
 
 ### On etcd
 
-realm needs etcd 3.5.18 or later, and is tested with etcd 3.7. Older versions can
-lose a change that a client missed while it was disconnected.
+realm needs etcd 3.5.18 or later on every member, and is tested with etcd 3.7.
+Older versions can lose a change that a client missed while it was disconnected.
+As it starts, the server asks one member, and stops when that one is older.
 
 ```json
 {

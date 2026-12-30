@@ -16,6 +16,7 @@ import (
 
 	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/utils"
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.opentelemetry.io/otel"
@@ -30,8 +31,7 @@ import (
 // Watchable, so any number of servers can share one cluster: writes are
 // version-checked by etcd, and every server learns of every change through an
 // etcd watch. It is Resumable for as long as the cluster keeps its history,
-// which ends where it was last compacted; NewEtcdStorage returns storage that
-// is not when that history cannot be relied on.
+// which ends where it was last compacted.
 //
 // An entry's Version is the etcd revision that last modified it. etcd issues
 // one revision per committed write, cluster-wide, so revisions increase but
@@ -106,10 +106,8 @@ var (
 // TLS is used when an endpoint is an https:// URL or any of the files are
 // set. It checks that the cluster answers before returning.
 //
-// The storage is an [EtcdStorage] when every member that endpoints names is
-// known to run etcd 3.5.18 or later. Otherwise it is one that is not
-// [Resumable], whose Watch logs why. An endpoint that several members share,
-// such as a load balancer's, says the version of only one of them.
+// Every member must run etcd 3.5.18 or later. NewEtcdStorage asks one, and
+// returns an error when that one is older.
 //
 // A transaction is limited by the cluster's --max-txn-ops (128 by default):
 // deleting a chamber tree takes two or three operations per chamber. Writes
@@ -168,6 +166,10 @@ func NewEtcdStorage(conf map[string]string) (Storage, error) {
 		_ = client.Close()
 		return nil, fmt.Errorf("could not reach etcd at %s: %w", strings.Join(endpoints, ", "), err)
 	}
+	if err := checkEtcdVersion(ctx, client); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
 
 	s := &EtcdStorage{
 		client: client,
@@ -183,7 +185,7 @@ func NewEtcdStorage(conf map[string]string) (Storage, error) {
 		}),
 	}
 	s.replays, s.longReplays = newEtcdReplays(s.replay), newEtcdReplays(s.replay)
-	return onEtcdMembers(ctx, s, client, endpoints), nil
+	return s, nil
 }
 
 const (
@@ -195,79 +197,29 @@ const (
 	// as much memory to read it. etcd could send it in fragments, but takes
 	// seconds to split one of many small writes.
 	etcdReplayResponse = 32 << 20
-	// etcdReplaysHistory is the version from which a watch started at an
-	// earlier revision reports every change after it, and says when it has.
-	// Older ones have confirmed changes that they had yet to send (before
-	// 3.5.8, etcd's issue 15220), or never confirmed them (before 3.5.13, its
-	// pull request 17566). They have also lost a deletion made at the very
-	// revision they compacted at (before 3.5.16, its pull request 18474, and
-	// before 3.5.18 when the member crashed meanwhile, 19249).
-	etcdReplaysHistory = "v3.5.18"
-	// etcdStoresVersion is the version from which a cluster's storage says
-	// what version every member runs at least.
-	etcdStoresVersion = "v3.6.0"
-	// etcdVersionTimeout bounds asking the members for their versions: etcd's
-	// client keeps trying one that is down, and the server starts only after.
-	etcdVersionTimeout = 2 * time.Second
+	// etcdMinVersion is the version from which a watch started at an earlier
+	// revision reports every change after it, and says when it has. Older ones
+	// have confirmed changes that they had yet to send (before 3.5.8, etcd's
+	// issue 15220), or never confirmed them (before 3.5.13, its pull request
+	// 17566). They have also lost a deletion made at the very revision they
+	// compacted at (before 3.5.16, its pull request 18474, and before 3.5.18
+	// when the member crashed meanwhile, 19249).
+	etcdMinVersion = "3.5.18"
 )
 
-// onEtcdMembers returns s, a cluster's storage, as one that is Resumable only
-// when every member that endpoints names is known to run etcdReplaysHistory or
-// later. It asks each endpoint for its version, for at most etcdVersionTimeout
-// and only until the answers settle that.
-func onEtcdMembers(ctx context.Context, s *EtcdStorage, members clientv3.Maintenance, endpoints []string) Storage {
-	ctx, cancel := context.WithTimeout(ctx, etcdVersionTimeout)
-	defer cancel() // which ends the requests whose answers are not needed
-	type answer struct {
-		endpoint string
-		status   *clientv3.StatusResponse
-		err      error
+// checkEtcdVersion asks one member for its version, and returns an error when
+// it is older than etcdMinVersion.
+func checkEtcdVersion(ctx context.Context, client *clientv3.Client) error {
+	status, err := clientv3.RetryMaintenanceClient(client, client.ActiveConnection()).Status(ctx, &etcdserverpb.StatusRequest{})
+	switch {
+	case errors.Is(rpctypes.Error(err), rpctypes.ErrPermissionDenied):
+		return nil // some newer versions, such as 3.6.0, tell only root
+	case err != nil:
+		return fmt.Errorf("could not ask etcd for its version: %w", err)
+	case semver.Compare("v"+status.Version, "v"+etcdMinVersion) < 0:
+		return fmt.Errorf("etcd runs version %s, and realm needs %s or later", status.Version, etcdMinVersion)
 	}
-	answers := make(chan answer, len(endpoints))
-	for _, endpoint := range endpoints {
-		go func() {
-			status, err := members.Status(ctx, endpoint)
-			answers <- answer{endpoint, status, err}
-		}()
-	}
-	var reason error
-	for range endpoints {
-		a := <-answers
-		switch {
-		case a.err != nil:
-			reason = fmt.Errorf("etcd at %s did not say which version it runs: %w", a.endpoint, a.err)
-		case semver.Compare("v"+a.status.Version, etcdReplaysHistory) < 0:
-			return etcdWithoutHistory{s, fmt.Errorf("etcd at %s runs version %s", a.endpoint, a.status.Version)}
-		case semver.Compare("v"+a.status.StorageVersion, etcdStoresVersion) >= 0:
-			return s
-		}
-	}
-	if reason != nil {
-		return etcdWithoutHistory{s, reason}
-	}
-	return s
-}
-
-// sharedStorage is what an EtcdStorage is, but for Resumable.
-type sharedStorage interface {
-	Transactional
-	Watchable
-	HealthReporter
-	Scanner
-}
-
-// etcdWithoutHistory is an EtcdStorage that is not Resumable, for the reason
-// it holds (see onEtcdMembers).
-type etcdWithoutHistory struct {
-	sharedStorage
-	reason error
-}
-
-// Watch implements [Watchable]. It logs the reason, which NewEtcdStorage has
-// no logger for: a server watches its storage once, as it starts.
-func (s etcdWithoutHistory) Watch(ctx context.Context) <-chan Change {
-	logging.Ctx(ctx).WarnCtx(ctx).Str("reason", s.reason.Error()).Msg("clients that reconnect to a subtree are sent every chamber again, rather than what changed, until realm starts with every etcd member at version " + etcdReplaysHistory[1:] + " or later")
-	return s.sharedStorage.Watch(ctx)
+	return nil
 }
 
 // etcdTLS returns the TLS configuration for endpoints, or nil when they are
