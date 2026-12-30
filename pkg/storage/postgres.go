@@ -641,12 +641,13 @@ func (p *PostgresStorage) Head(ctx context.Context) (rev uint64, err error) {
 // changedQuery reads, from one snapshot, the current revision, the first
 // revision after $1 that still has records, and up to $3 keys changed after
 // $1 that are at $2, above it, or below it, but not reserved. Without such
-// keys, it returns one row with none.
+// keys, it returns one row with none. It looks for prefixes with strpos:
+// PostgreSQL has starts_with only from version 11.
 const changedQuery = `SELECT h.rev, (SELECT min(rev) FROM realm_changes WHERE rev > $1), c.key
 	FROM realm_revision h LEFT JOIN LATERAL (
 		SELECT DISTINCT key FROM realm_changes
-		WHERE rev > $1 AND (starts_with(key, $2) OR starts_with($2, key))
-			AND NOT starts_with(lower(key), '` + ReservedPrefix + `')
+		WHERE rev > $1 AND (strpos(key, $2) = 1 OR strpos($2, key) = 1)
+			AND strpos(lower(key), '` + ReservedPrefix + `') <> 1
 		LIMIT $3
 	) c ON true`
 

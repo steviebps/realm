@@ -256,6 +256,8 @@ error. That happens when:
 
 - **The history is gone.** Postgres keeps the records of its last 10,000
   revisions, and etcd keeps its history until it is compacted.
+- **The database could not say in time what changed.** Its query failed, or
+  etcd took more than 2 seconds to replay its history.
 - **The position is ahead of the database**, which went back to an earlier
   revision: it was restored, or failed over to a server that missed commits.
 - **A chamber at or above the root changed**, so every view may have.

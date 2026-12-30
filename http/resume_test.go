@@ -30,6 +30,8 @@ type historyStore struct {
 	storage.Storage
 	// failReads has every read of a chamber fail, and failLists every listing.
 	failReads, failLists atomic.Bool
+	// failHistory has the next ChangedSince fail.
+	failHistory atomic.Bool
 
 	mu  sync.Mutex
 	rev uint64
@@ -216,6 +218,9 @@ func (s *historyStore) Head(context.Context) (uint64, error) {
 }
 
 func (s *historyStore) ChangedSince(_ context.Context, rev uint64, root string, limit int) (storage.Changes, error) {
+	if s.failHistory.Swap(false) {
+		return storage.Changes{}, errors.New("storage unavailable")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := storage.Changes{Head: s.rev}
@@ -435,6 +440,11 @@ func TestResumeSubtreeStream(t *testing.T) {
 				s.prune()
 			},
 			outcome: outcomeHistoryGone,
+		},
+		{
+			name:    "the storage fails to say what changed",
+			away:    func(_ *testing.T, s *historyStore) { s.failHistory.Store(true) },
+			outcome: outcomeHistoryFailed,
 		},
 		{
 			name: "a backup was restored",

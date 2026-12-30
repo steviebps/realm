@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/pkg/storage"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -125,6 +126,9 @@ const (
 	// outcomeHistoryGone is that of a position older than the history of its
 	// changes that the storage still has.
 	outcomeHistoryGone resumeOutcome = "history_gone"
+	// outcomeHistoryFailed is that of a position when the storage failed to
+	// say what changed after it.
+	outcomeHistoryFailed resumeOutcome = "history_failed"
 	// outcomeTooManyChanges is that of a position with more changes after it
 	// than maxDirtyPaths.
 	outcomeTooManyChanges resumeOutcome = "too_many_changes"
@@ -193,7 +197,12 @@ func (s *subtreeStream) resumeFrom(ctx context.Context, since string, stored []s
 		// asked after the subtree was listed, so that the answer covers
 		// every change the listing saw
 		changes, err = s.positions.history.ChangedSince(ctx, p.rev, s.root, maxDirtyPaths)
-	} else {
+		if err != nil && ctx.Err() == nil {
+			logging.Ctx(ctx).WarnCtx(ctx).Str("path", s.root).Str("error", err.Error()).Msg("could not read what changed since a client's position, so its stream cannot resume")
+			unusable = outcomeHistoryFailed
+		}
+	}
+	if unusable != "" {
 		changes.Head, err = s.positions.history.Head(ctx)
 	}
 	if err != nil {
