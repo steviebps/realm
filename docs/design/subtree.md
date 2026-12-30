@@ -377,8 +377,9 @@ turn resuming off (`resumeStreamsFor` at `"0"`) for as long as a position lasts,
   below the root (refusing a subtree over the cap with `413`), and only then
   asks what changed after the position, so that the answer covers everything
   the listing saw. It waits for its feed, and reads only the views it has to
-  send. Streams that resume between two changes share one listing, because the
-  clients of a replica that went away all come back at once.
+  send. When those are many, one scan of the subtree reads them, as for a full
+  snapshot. Streams that resume between two changes share one listing, because
+  the clients of a replica that went away all come back at once.
 - **A counter**, `realm.server.streams.resumes`, counts the streams opened
   with `since` by `outcome`: `resumed`, `behind` (a `503`), or the reason
   everything was sent. Without it, a server that never manages to resume

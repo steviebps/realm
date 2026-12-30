@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"math/rand/v2"
 	"net/http"
@@ -24,11 +25,11 @@ import (
 	"github.com/steviebps/realm/pkg/storage"
 )
 
-// historyStore is storage that keeps a history of its changes, as Postgres
-// and etcd do, under a test's control. Each write through it is a revision;
-// those a test makes to the Storage inside are known to nobody.
+// historyStore is storage that keeps a history of its changes, and can scan, as
+// Postgres and etcd do, under a test's control. Each write through it is a
+// revision; those a test makes to the Scanner inside are known to nobody.
 type historyStore struct {
-	storage.Storage
+	storage.Scanner
 	// failReads has every read of a chamber fail, and failLists every listing.
 	failReads, failLists atomic.Bool
 	// failHistory has the next ChangedSince fail.
@@ -44,7 +45,7 @@ type historyStore struct {
 	// unheard holds what the feeds have yet to report while they are held.
 	unheard []storage.Revision
 	held    bool
-	// lists counts the times each path was listed.
+	// lists counts the times each subtree was listed, by root.
 	lists map[string]int
 }
 
@@ -52,7 +53,7 @@ type historyStore struct {
 // subtreeTree, for the test of a synctest bubble.
 func newHistoryStore(t *testing.T) *historyStore {
 	t.Helper()
-	s := &historyStore{Storage: newBigCache(t), lists: map[string]int{}}
+	s := &historyStore{Scanner: newBigCache(t).(storage.Scanner), lists: map[string]int{}}
 	// the cache's cleanup goroutine must end before the bubble does
 	t.Cleanup(func() { s.Close(context.Background()) })
 	storeSubtree(t, s)
@@ -63,36 +64,50 @@ func (s *historyStore) Get(ctx context.Context, key string) (*storage.StorageEnt
 	if s.failReads.Load() {
 		return nil, errors.New("storage unavailable")
 	}
-	return s.Storage.Get(ctx, key)
+	return s.Scanner.Get(ctx, key)
 }
 
-func (s *historyStore) List(ctx context.Context, prefix string) ([]string, error) {
-	s.mu.Lock()
-	s.lists[prefix]++
-	s.mu.Unlock()
-	if s.failLists.Load() {
-		return nil, errors.New("storage unavailable")
+func (s *historyStore) Scan(ctx context.Context, prefix string) iter.Seq2[*storage.StorageEntry, error] {
+	return func(yield func(*storage.StorageEntry, error) bool) {
+		if s.failReads.Load() {
+			yield(nil, errors.New("storage unavailable"))
+			return
+		}
+		s.Scanner.Scan(ctx, prefix)(yield)
 	}
-	return s.Storage.List(ctx, prefix)
 }
 
-// listed returns how many times path was listed since the last call.
-func (s *historyStore) listed(path string) int {
+func (s *historyStore) ScanKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		s.mu.Lock()
+		s.lists[prefix]++
+		s.mu.Unlock()
+		if s.failLists.Load() {
+			yield("", errors.New("storage unavailable"))
+			return
+		}
+		s.Scanner.ScanKeys(ctx, prefix)(yield)
+	}
+}
+
+// listed returns how many times the subtree at root was listed since the last
+// call.
+func (s *historyStore) listed(root string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := s.lists[path]
-	delete(s.lists, path)
+	n := s.lists[root]
+	delete(s.lists, root)
 	return n
 }
 
 func (s *historyStore) Put(ctx context.Context, e storage.StorageEntry) error {
-	err := s.Storage.Put(ctx, e)
+	err := s.Scanner.Put(ctx, e)
 	s.commit(e.Key)
 	return err
 }
 
 func (s *historyStore) Delete(ctx context.Context, key string) error {
-	err := s.Storage.Delete(ctx, key)
+	err := s.Scanner.Delete(ctx, key)
 	s.commit(key)
 	return err
 }
@@ -190,7 +205,7 @@ func (s *historyStore) shake(t *testing.T, rnd *rand.Rand) {
 func (s *historyStore) restore(t *testing.T, rnd *rand.Rand) {
 	t.Helper()
 	s.goBack(s.rev - min(s.rev-1, uint64(rnd.IntN(10))))
-	mustPutRaw(t, s.Storage, shaken[rnd.IntN(len(shaken))], `{"rules":{}}`)
+	mustPutRaw(t, s.Scanner, shaken[rnd.IntN(len(shaken))], `{"rules":{}}`)
 	s.release(true)
 }
 
@@ -450,7 +465,7 @@ func TestResumeSubtreeStream(t *testing.T) {
 		{
 			name: "a backup was restored",
 			away: func(t *testing.T, s *historyStore) {
-				mustPutRaw(t, s.Storage, "/prod/tenants/t-2/", `{"rules":{}}`)
+				mustPutRaw(t, s.Scanner, "/prod/tenants/t-2/", `{"rules":{}}`)
 				s.goBack(3)
 				s.release(true)
 				mustPutRaw(t, s, "/prod-eu/", `{"rules":{}}`)
@@ -725,28 +740,50 @@ func TestResumingStreamsShareTheListing(t *testing.T) {
 	}
 }
 
-// TestNotResumingListsAfresh verifies that a server that does not resume
-// streams, and so does not wait until it has heard of every change, sends a
-// client that asks to resume the subtree as it is, whatever other streams have
-// listed.
+// TestNotResumingListsAfresh verifies that a stream that does not wait until its
+// server has heard of every change is sent the subtree as it is, whatever other
+// streams have listed and read: one that has no position, and any on a server
+// that does not resume streams.
 func TestNotResumingListsAfresh(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s := newHistoryStore(t)
-		c := serveHistory(t, s, func(c *HandlerConfig) { c.ResumeStreamsFor = -1 })
-		asking := since(tenants, "1.1.1798416000.5c1d9e02")
-		visit(t, c, asking)
+	asking := since(tenants, "1.1.1798416000.5c1d9e02")
+	for _, tt := range []struct {
+		name, stream string
+		off          bool
+	}{
+		{"no position", tenants, false},
+		{"no position, and resuming is off", tenants, true},
+		{"resuming is off", asking, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newHistoryStore(t)
+				c := serveHistory(t, s, func(c *HandlerConfig) {
+					if tt.off {
+						c.ResumeStreamsFor = -1
+					}
+				})
+				visit(t, c, tt.stream)
 
-		// made through another server, which this one has yet to hear of
-		s.hold()
-		mustPutRaw(t, s, "/prod/tenants/t-3/", `{"rules":{}}`)
-		if err := s.Delete(context.Background(), "/prod/tenants/t-2/"); err != nil {
-			t.Fatal(err)
-		}
-		want, _ := visit(t, c, tenants)
-		if got, _ := visit(t, c, asking); !slices.Equal(got, want) {
-			t.Errorf("sent\n  %q\nwant what a new client is\n  %q", got, want)
-		}
-	})
+				// made through another server, which this one has yet to hear of
+				s.hold()
+				mustPutRaw(t, s, "/prod/tenants/t-3/", `{"rules":{}}`)
+				if err := s.Delete(context.Background(), "/prod/tenants/t-2/"); err != nil {
+					t.Fatal(err)
+				}
+				want := []string{
+					"chamber /prod/tenants/={beta:false limit:500 theme:classic}",
+					"chamber /prod/tenants/t-1/={beta:false limit:1000 theme:classic}",
+					"chamber /prod/tenants/t-1/loc-1/={beta:true limit:1000 theme:classic}",
+					"chamber /prod/tenants/t-1/loc-2/={beta:false limit:1000 theme:classic}",
+					"chamber /prod/tenants/t-3/={beta:false limit:500 theme:classic}",
+					"synced 5",
+				}
+				if got, _ := visit(t, c, tt.stream); !slices.Equal(got, want) {
+					t.Errorf("sent\n  %q\nwant\n  %q", got, want)
+				}
+			})
+		})
+	}
 }
 
 // TestResumeOnAServerThatLags verifies that a client is told of the chambers
@@ -780,6 +817,77 @@ func TestResumeOnAServerThatLags(t *testing.T) {
 			t.Errorf("sent %q, want %q", got, want)
 		}
 	})
+}
+
+// scanAlways has every stream that resumes scan the subtree, however few of its
+// views it needs, until t ends.
+func scanAlways(t *testing.T) {
+	old := scanOver
+	scanOver = 0
+	t.Cleanup(func() { scanOver = old })
+}
+
+// TestResumeScans verifies that a stream that resumes reads the subtree with one
+// scan when it needs many of its views, and a large part of them. For fewer, as
+// on an open stream, each chamber needed is read on its own.
+func TestResumeScans(t *testing.T) {
+	const stream = "http://realm.test/v1/chambers/r/?subtree=true&watch=true"
+	for _, tt := range []struct {
+		name string
+		// changed is how many of the subtree's views the change affects, and
+		// others how many it does not.
+		changed, others int
+		open, scanned   bool
+	}{
+		{"few", 2, 5, false, false},
+		{"a large part, but not many", scanOver, 5, false, false},
+		{"many, but a small part", scanOver + 1, scanShare * scanOver, false, false},
+		{"many, and a large part", scanOver + 1, 5, false, true},
+		{"many, and a large part, on an open stream", scanOver + 1, 5, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newHistoryStore(t)
+				counted := &countingScanner{Scanner: s.Scanner}
+				s.Scanner = counted
+				mustPutRaw(t, s, "/r/a/", `{"rules":{}}`)
+				for i := range tt.changed - 1 {
+					mustPutRaw(t, s, fmt.Sprintf("/r/a/%d/", i), `{"rules":{}}`)
+				}
+				for i := range tt.others {
+					mustPutRaw(t, s, fmt.Sprintf("/r/%d/", i), `{"rules":{}}`)
+				}
+				c := serveHistory(t, s, nil)
+				events, end := openStreamOf(t, c, stream)
+				_, synced := eventsUntil(t, events, "synced")
+				if !tt.open {
+					end()
+					synctest.Wait() // until that stream has ended: the next shares what it reads
+				}
+				counted.reset()
+
+				mustPutRaw(t, s, "/r/a/", `{"rules":{"limit":{"type":"number","value":1}}}`)
+				synctest.Wait()
+				last := "position"
+				if !tt.open {
+					events, _ = openStreamOf(t, c, since(stream, synced.data.Position))
+					last = "synced"
+				}
+				if got, _ := eventsUntil(t, events, last); len(got) != tt.changed+1 {
+					t.Errorf("sent %d events, want %d views and %s", len(got), tt.changed, last)
+				}
+				scans, gets := 0, tt.changed+2 // with /r/ and /
+				if tt.scanned {
+					scans, gets = 1, 1 // only / is outside the scan
+				}
+				counted.mu.Lock()
+				defer counted.mu.Unlock()
+				if counted.scans != scans || len(counted.gets) != gets {
+					t.Errorf("read with %d scans and %d gets, want %d and %d", counted.scans, len(counted.gets), scans, gets)
+				}
+			})
+		})
+	}
 }
 
 // TestLimitCountsWhatAChangeLeaves verifies that a subtree's limit applies to
@@ -831,10 +939,10 @@ func TestLimitCountsWhatAChangeLeaves(t *testing.T) {
 
 				s.hold()
 				for _, p := range tt.created {
-					mustPutRaw(t, s.Storage, p, `{"rules":{}}`)
+					mustPutRaw(t, s.Scanner, p, `{"rules":{}}`)
 				}
 				for _, p := range tt.deleted {
-					if err := s.Storage.Delete(context.Background(), p); err != nil {
+					if err := s.Scanner.Delete(context.Background(), p); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -1042,14 +1150,22 @@ func TestResumedStreamGoesOn(t *testing.T) {
 // it has lost track of the changes by then.
 func TestResumeRetries(t *testing.T) {
 	limitDirtyPaths(t, 3)
+	changed := []string{"deleted /prod/tenants/t-1/loc-1/", "chamber /prod/tenants/t-2/={beta:false limit:500 theme:classic}", "chamber /prod/tenants/t-3/={beta:false limit:500 theme:classic}", "resumed 5"}
 	for name, tt := range map[string]struct {
 		// during are created, by one revision, while the storage fails.
 		during []string
-		want   []string
+		// scans has the stream read what changed with one scan.
+		scans bool
+		want  []string
 	}{
 		"the storage is back": {
 			during: []string{"/prod/tenants/t-3/"},
-			want:   []string{"deleted /prod/tenants/t-1/loc-1/", "chamber /prod/tenants/t-2/={beta:false limit:500 theme:classic}", "chamber /prod/tenants/t-3/={beta:false limit:500 theme:classic}", "resumed 5"},
+			want:   changed,
+		},
+		"the storage is back, for a scan": {
+			during: []string{"/prod/tenants/t-3/"},
+			scans:  true,
+			want:   changed,
 		},
 		"too much changed meanwhile": {
 			during: []string{"/prod/tenants/t-3/", "/prod/tenants/t-4/", "/prod/tenants/t-5/", "/prod/tenants/t-6/"},
@@ -1067,6 +1183,9 @@ func TestResumeRetries(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tt.scans {
+				scanAlways(t)
+			}
 			synctest.Test(t, func(t *testing.T) {
 				s := newHistoryStore(t)
 				c := serveHistory(t, s, nil)
@@ -1080,7 +1199,7 @@ func TestResumeRetries(t *testing.T) {
 				events, _ := openStreamOf(t, c, since(tenants, synced.data.Position))
 				expectSoFar(t, events)
 				for _, p := range tt.during {
-					mustPutRaw(t, s.Storage, p, `{"rules":{}}`)
+					mustPutRaw(t, s.Scanner, p, `{"rules":{}}`)
 				}
 				s.commit(tt.during...)
 				expectSoFar(t, events)
@@ -1233,13 +1352,17 @@ func (f *follower) set(path, view string) {
 // at some moment, while chambers of it and above it are written, created, and
 // deleted, the change feed falls behind or misses changes, the history is
 // pruned, and the storage goes back to an earlier revision. Whenever the
-// client is up to date, it must have the views that a read returns.
+// client is up to date, it must have the views that a read returns. With an odd
+// seed, its streams scan the subtree when they resume.
 func TestResumeRandomly(t *testing.T) {
 	const seeds, steps = 5, 200
 	limitDirtyPaths(t, 4)
 	before := resumes(t)
 	for seed := range uint64(seeds) {
 		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
+			if seed%2 == 1 {
+				scanAlways(t)
+			}
 			synctest.Test(t, func(t *testing.T) {
 				rnd := rand.New(rand.NewPCG(seed, 0))
 				s := newHistoryStore(t)

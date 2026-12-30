@@ -550,7 +550,8 @@ broker's current generation, each stored chamber is read at most once
 asks. A snapshot on a `Scanner` backend first fills the cache with one `Scan`
 of the root (`storage.ScanLayers`), shared by the streams of that root, so
 sending every view (a stream's first load, a resync) is one scan rather
-than a read per chamber. A stream only shares what was read after the latest
+than a read per chamber. So is resuming a stream that needs many of them
+(`scanOver`). A stream only shares what was read after the latest
 change announced before it asked, so it never receives a view read before the
 change that woke it. Shared reads are detached from the stream that started
 them and bounded by the request timeout; failures are not shared (the next

@@ -470,11 +470,8 @@ func (s *subtreeStream) resync(ctx context.Context) error {
 // relist lists the subtree again, so that update looks at every chamber it
 // now holds as well as every view the client does.
 func (s *subtreeStream) relist(ctx context.Context) error {
-	listed, err := s.sharedList(ctx, s.root)
+	listed, err := s.scan(ctx)
 	if err != nil {
-		return err
-	}
-	if err := s.views.prefill(ctx, listed.paths); err != nil {
 		return err
 	}
 	s.changed(s.root)
@@ -487,6 +484,16 @@ func (s *subtreeStream) relist(ctx context.Context) error {
 	return nil
 }
 
+// scan lists the subtree and, when the storage can, reads all of it with one
+// scan, for an update that needs much of it.
+func (s *subtreeStream) scan(ctx context.Context) (listing, error) {
+	listed, err := s.sharedList(ctx, s.root)
+	if err != nil {
+		return listing{}, err
+	}
+	return listed, s.views.prefill(ctx, listed.paths)
+}
+
 // restart forgets the changes announced so far: the caller is about to list
 // the subtree and read every view, which covers them.
 func (s *subtreeStream) restart() {
@@ -494,6 +501,16 @@ func (s *subtreeStream) restart() {
 	clear(s.pending)
 	s.relistDue = false
 }
+
+// A stream that resumes scans the subtree, as a snapshot does, when it needs more
+// than scanOver views, and more than one in scanShare of those the client holds.
+// With 0.5 ms to the database and back, scanning 10,000 chambers takes as long as
+// reading about 600 one at a time. An open stream reads what a change affects one
+// at a time, because the streams of other roots share those reads.
+var (
+	scanOver  = 256
+	scanShare = 10
+)
 
 // update sends the views that pending changes affect and that differ from
 // what the client holds, and deleted for the paths that no longer hold a
@@ -515,6 +532,11 @@ func (s *subtreeStream) update(ctx context.Context) error {
 		return nil
 	}
 	affected := s.affected()
+	if n := len(affected); s.resuming && n > scanOver && n > len(s.held)/scanShare {
+		if _, err := s.scan(ctx); err != nil {
+			return err
+		}
+	}
 	// tree is what treeAfter returned at the first new chamber, or at one
 	// created since
 	var tree map[string]struct{}
