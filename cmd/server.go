@@ -2,9 +2,13 @@ package cmd
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log" //nolint:depguard // http.Server.ErrorLog takes a *log.Logger: serverErrorLog makes one that writes to the structured log
 	"net"
 	"net/http"
@@ -23,6 +27,7 @@ import (
 	realmhttp "github.com/steviebps/realm/http"
 	storage "github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/webhooks"
+	"golang.org/x/mod/semver"
 )
 
 var serverCmd = &cobra.Command{
@@ -145,7 +150,8 @@ func runServer(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: requestTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: realmhttp.StreamDrain{Start: drainStreams, Period: drainPeriod}, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression, ResumeStreamsFor: resumeFor, Version: Version, Webhooks: hooks})
+	executable, _ := os.Executable() // buildVersion reports that it cannot read it
+	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: requestTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: realmhttp.StreamDrain{Start: drainStreams, Period: drainPeriod}, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression, ResumeStreamsFor: resumeFor, Version: buildVersion(ctx, Version, executable), Webhooks: hooks})
 	if err != nil {
 		return err
 	}
@@ -357,6 +363,27 @@ func resumeStreamsFor(setting string) (time.Duration, error) {
 		return -1, nil
 	}
 	return d, nil
+}
+
+// buildVersion returns the version that tells this server's build from any that
+// may build views differently (see [realmhttp.HandlerConfig.Version]): a
+// release's version or, since builds may share any other name, a hash of the
+// executable.
+func buildVersion(ctx context.Context, version, executable string) string {
+	if v := "v" + version; semver.Canonical(v) == v && semver.Prerelease(v) == "" {
+		return version
+	}
+	hash := sha256.New()
+	f, err := os.Open(executable)
+	if err == nil {
+		defer f.Close()
+		_, err = io.Copy(hash, f)
+	}
+	if err != nil {
+		logging.Ctx(ctx).WarnCtx(ctx).Str("error", err.Error()).Msg("could not read this server's executable: a client can resume its stream only on the server it was connected to")
+		return rand.Text()
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }
 
 // redactOptions returns storage options safe to log. Only the options

@@ -138,6 +138,32 @@ func TestResumeStreamsFor(t *testing.T) {
 	}
 }
 
+// TestBuildVersion checks which builds a server takes for its own: those of the
+// same release or, for one that is not a release, of the same executable.
+func TestBuildVersion(t *testing.T) {
+	build := func(content string) string { return writeConfig(t, filepath.Join(t.TempDir(), "realm"), content) }
+	unreadable := filepath.Join(t.TempDir(), "missing")
+	for _, tt := range []struct {
+		name, version, executable, otherVersion, otherExecutable string
+		same                                                     bool
+	}{
+		{"one release, for two platforms", "0.14.0", build("a"), "0.14.0", build("b"), true},
+		{"two releases", "0.14.0", build("a"), "0.15.0", build("a"), false},
+		{"one build that is not a release", Version, build("a"), Version, build("a"), true},
+		{"two builds without a version", Version, build("a"), Version, build("b"), false},
+		{"two builds of one name", "staging", build("a"), "staging", build("b"), false},
+		{"two builds before one release", "0.14.0-next", build("a"), "0.14.0-next", build("b"), false},
+		{"an executable that cannot be read", Version, unreadable, Version, unreadable, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, other := buildVersion(t.Context(), tt.version, tt.executable), buildVersion(t.Context(), tt.otherVersion, tt.otherExecutable)
+			if (got == other) != tt.same {
+				t.Errorf("versions %q and %q; want them to be the same: %v", got, other, tt.same)
+			}
+		})
+	}
+}
+
 func TestRedactOptions(t *testing.T) {
 	cases := []struct {
 		name, option, value, want string

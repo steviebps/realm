@@ -266,7 +266,8 @@ error. That happens when:
   changes itself** (see [How the server does it](#how-the-server-does-it)).
 - **Another realm version gave the position**, and may build views
   differently. An upgrade therefore costs each client a full snapshot. The
-  same goes for another `inheritable` setting, or another root.
+  same goes for another `inheritable` setting, or another root. For a build that
+  is not a release, a hash of its executable stands in for the version.
 - **The client was last sent everything more than 6 hours ago.** A full
   snapshot repairs a copy that has gone wrong, for whatever reason, and this
   limit bounds how long such a copy can last. `resumeStreamsFor` in the server
