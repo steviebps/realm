@@ -214,11 +214,10 @@ func TestReplicasResumeFromReads(t *testing.T) {
 	forEachSharedBackend(t, func(t *testing.T, a, b *httptest.Server) {
 		const watch = "/v1/chambers/app/?subtree=true&watch=true"
 		putChamber(t, a.URL, "app/api", `{"rules":{}}`)
-		// a stream synced after the write shows that a has heard of it
 		events, end := openStreamOf(t, http.DefaultClient, a.URL+watch)
 		untilSynced(t, events)
 		putChamber(t, a.URL, "app/web", `{"rules":{}}`)
-		eventsUntil(t, events, "position")
+		eventsUntil(t, events, "position") // so a has heard of both writes
 		end()
 
 		resp, views, _ := getSubtree(t, a.URL+"/v1/chambers/app/?subtree=true", "")

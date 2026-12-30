@@ -813,7 +813,7 @@ server errors (5xx) get a log line of their own.
 | S3 storage | ✅ Done | `pkg/storage/s3.go` |
 | Postgres storage + multi-replica safety | ✅ Done | `pkg/storage/postgres.go`, `storage.Update` in `pkg/storage/txn.go` |
 | etcd storage (multi-replica) | ✅ Done | `pkg/storage/etcd.go`; shared contract tests in `pkg/storage/conformance_test.go` |
-| **Real-time streaming ("immediately sourced", SSE)** | ✅ Done | `http/broker.go`, `streamChamber` in `http/handler.go`, `Realm.stream` in `pkg/realm.go` |
+| **Real-time streaming ("immediately sourced", SSE)** | ✅ Done | `http/broker.go`, `streamChamber` in `http/stream.go`, `Realm.stream` in `pkg/refresh.go` |
 | Webhooks that tell a website to refresh after writes | ✅ Done | `webhooks/`, `http/write.go`, `server.webhooks` ([design](design/webhooks.md)) |
 | SDKs that tell an application when a schedule next changes its values | ✅ Done | `Realm.ValidUntil`, `pin().validUntil()` in `sdk/typescript` ([design](design/webhooks.md#schedules)) |
 | Cross-replica stream fanout (multi-instance) | ✅ Done | `Watchable` storage feeds the broker (`http/handler.go`) |

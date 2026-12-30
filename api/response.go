@@ -35,7 +35,8 @@ const RevisionHeader = "X-Realm-Revision"
 // far through the storage's changes the views it holds are complete. A client
 // sends the value back, as it was given, in the since query parameter of a
 // subtree watch, which then sends only what changed after it. It is absent
-// when the server cannot resume streams.
+// when the server cannot resume streams, or does not know yet how far it has
+// heard of the storage's changes.
 const PositionHeader = "X-Realm-Position"
 
 // OnBehalfOfHeader names the request header with which a chamber write

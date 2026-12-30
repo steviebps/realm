@@ -614,12 +614,12 @@ var resumableContract = []struct {
 		feed := newRevisionFeed(t, s)
 		paths := []string{"/", "/r/", "/r/a/", "/r/a/x/", "/r/a/y/", "/r/b/", "/r/ab/", "/o/", "/_realm/n/"}
 		rnd := rand.New(rand.NewPCG(1, 2))
-		// changed holds the keys changed at each revision, and at its last
-		// revision the head
 		type revision struct {
 			rev  uint64
 			keys []string
 		}
+		// log holds the revision the feed starts at, and then those of the
+		// writes below, with the keys each changed
 		log := []revision{{rev: feed.at}}
 		for range 40 {
 			keys := map[string]Op{}

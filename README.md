@@ -568,7 +568,8 @@ docker run -p 8080:8080 \
   fails, streams stay open and retry with backoff; clients keep their values.
 - **Restores.** When you restore `postgres` or `etcd` from a backup, follow
   [After a restore](docs/design/subtree.md#after-a-restore). Without it, clients
-  may keep flags from before the restore for up to `resumeStreamsFor`.
+  may keep flags from before the restore for up to 25 minutes more than
+  `resumeStreamsFor`.
 - **Capacity.** An idle stream takes about 50 KiB of memory (70 KiB when its
   chamber has 200 flags), and a change costs 40 to 260 µs of CPU per stream:
   allow about 10,000 streams per GiB of memory, and set `maxStreams` to

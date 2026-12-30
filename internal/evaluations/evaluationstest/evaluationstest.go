@@ -1,5 +1,5 @@
-// Package evaluationstest reads realm.flag.evaluations in tests, as an
-// OpenTelemetry meter provider collects it.
+// Package evaluationstest reads realm's counters in tests, above all
+// realm.flag.evaluations, as an OpenTelemetry meter provider collects them.
 package evaluationstest
 
 import (

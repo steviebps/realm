@@ -40,7 +40,8 @@ that path returns) of the root and of every chamber below it:
   The response carries no revision header.
 - **`X-Realm-Position`**, a response header, is the position of the views,
   which a stream can [continue from](#positions). It is absent when the server
-  does not resume streams.
+  does not resume streams, or does not know yet how far it has heard of the
+  database's changes.
 - **A view that cannot be built** (this chamber or one above it cannot be
   parsed) has an entry with `path` and `error` instead of `rules`, and the
   response carries on. Clients keep any view they already hold for that path,
@@ -270,8 +271,10 @@ error. That happens when:
   is not a release, a hash of its executable stands in for the version.
 - **The client was last sent everything more than 6 hours ago.** A full
   snapshot repairs a copy that has gone wrong, for whatever reason, and this
-  limit bounds how long such a copy can last. `resumeStreamsFor` in the server
-  config sets it (default `"6h"`), and `"0"` turns resuming off.
+  limit bounds how long such a copy can last. A client that resumes just before
+  the limit keeps its copy until that stream ends, up to 25 minutes later.
+  `resumeStreamsFor` in the server config sets the limit (default `"6h"`), and
+  `"0"` turns resuming off.
 
 ### Reconnecting to another replica
 

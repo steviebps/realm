@@ -92,7 +92,8 @@ func (ps *positions) views(root string) string {
 
 // at returns the position of a client whose views of the subtree at root are
 // complete up to the storage revision rev, and which was last sent them all at
-// full. It returns "", no position, when rev is 0, not known.
+// full. It returns "", no position, when rev is 0: the revision is not known,
+// or the storage was emptied.
 func (ps *positions) at(root string, rev uint64, full time.Time) string {
 	if ps == nil || rev == 0 {
 		return ""

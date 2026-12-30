@@ -33,8 +33,7 @@ var ErrSubtreeTooLarge = errors.New("the subtree holds too many chambers")
 //
 // When limit is positive and more than limit paths lie below root, ListTree
 // stops listing and returns an error wrapping ErrSubtreeTooLarge. A path that
-// only leads to chambers below it counts toward the limit too: which paths
-// hold a chamber is known only once they are read.
+// only leads to chambers below it counts toward the limit too.
 func ListTree(ctx context.Context, s Storage, root string, limit int) ([]string, error) {
 	paths, _, err := ListStored(ctx, s, root, limit)
 	return paths, err

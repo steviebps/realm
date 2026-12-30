@@ -60,7 +60,7 @@ type syncedEvent struct {
 	// Resumed reports that the stream sent only what changed after the
 	// position its client sent.
 	Resumed bool `json:"resumed,omitempty"`
-	// Position is the client's position; "" when streams do not resume.
+	// Position is the client's position; "" when it has none.
 	Position string `json:"position,omitempty"`
 }
 
@@ -494,8 +494,9 @@ func (s *subtreeStream) scan(ctx context.Context) (listing, error) {
 	return listed, s.views.prefill(ctx, listed.paths)
 }
 
-// restart forgets the changes announced so far: the caller is about to list
-// the subtree and read every view, which covers them.
+// restart forgets the changes announced so far. What the caller does next
+// covers them: it lists the subtree, then reads every view or, to resume, asks
+// the storage what changed since the client's position.
 func (s *subtreeStream) restart() {
 	s.heard = s.sub.Take().heard
 	clear(s.pending)

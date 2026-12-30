@@ -2793,7 +2793,7 @@
                   "const": true
                 },
                 "position": {
-                  "description": "How far through the storage's changes the views are complete, to send as `since` (see X-Realm-Position). Absent when the server cannot resume streams.",
+                  "description": "How far through the storage's changes the views are complete, to send as `since` (see X-Realm-Position). Absent when the server cannot resume streams, or does not know yet how far it has heard of the storage's changes.",
                   "type": "string"
                 }
               },
@@ -3155,7 +3155,7 @@
         }
       },
       "Position": {
-        "description": "Subtree reads: how far through the storage's changes the views are complete. Send it as `since` to watch the subtree from there. It is opaque: a client never looks inside one, or compares two. Absent when the server cannot resume streams, as with storage that keeps no history of its changes.",
+        "description": "Subtree reads: how far through the storage's changes the views are complete. Send it as `since` to watch the subtree from there. It is opaque: a client never looks inside one, or compares two. Absent when the server cannot resume streams, as with storage that keeps no history of its changes, or does not know yet how far it has heard of them.",
         "schema": {
           "type": "string"
         }
