@@ -21,8 +21,8 @@ var emptyChamber = []byte(`{"rules":{}}`)
 // unless it exists, so that every chamber has one to inherit from. Servers
 // starting together against shared storage create it once. Closing the
 // chambers closes the backend; Open closes it itself when it fails after
-// creating it. It refuses options that typ does not have, which are more often
-// misspelled than meant to be ignored.
+// creating it. It refuses options that typ does not have, unless another
+// package registered typ.
 func Open(ctx context.Context, typ string, options map[string]string, inheritable bool) (*Chambers, error) {
 	create, exists := StorageOptions[typ]
 	if !exists {
@@ -48,8 +48,7 @@ func Open(ctx context.Context, typ string, options map[string]string, inheritabl
 	return NewChambers(backend, inheritable), nil
 }
 
-// checkOptions returns an error naming the options that storage type typ
-// does not have. It never shows their values, which may be secret.
+// checkOptions never shows an unknown option's value, which may be secret.
 func checkOptions(typ string, options map[string]string) error {
 	known := knownOptions(typ, options)
 	if known == nil {
@@ -68,9 +67,9 @@ func checkOptions(typ string, options map[string]string) error {
 	return fmt.Errorf("storage type %q has no option %s: its options are %s", typ, strings.Join(unknown, ", "), strings.Join(known, ", "))
 }
 
-// knownOptions returns the options storage type typ has, given options, or nil
-// when they are not known: typ was registered by another package, or it is
-// cacheable over a type that does not exist, which its creator reports.
+// knownOptions returns the options typ has, or nil when they are not known: typ
+// was registered by another package, or is cacheable over a type that does not
+// exist, which its creator reports.
 func knownOptions(typ string, options map[string]string) []string {
 	if typ != "cacheable" {
 		return optionNames[typ]

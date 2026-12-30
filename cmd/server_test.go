@@ -117,11 +117,9 @@ func TestCertReloader(t *testing.T) {
 	}
 }
 
-// TestServerRefusesMisspelledConfig checks that a server does not start with a
-// setting it does not know, which it would otherwise ignore.
 func TestServerRefusesMisspelledConfig(t *testing.T) {
-	// maxStreams stops a server that takes the setting before it listens,
-	// which would otherwise run on
+	// maxStreams is invalid, so that a server that accepts the misspelling
+	// stops too, rather than hang the test
 	tests := []struct {
 		name, server, err string
 	}{

@@ -58,9 +58,7 @@ USER nonroot:nonroot
 WORKDIR /var/lib/realm
 VOLUME /var/lib/realm
 EXPOSE 8080
-# Asks the server for /healthz, at the port in the config file that $REALM_CONFIG
-# or the default location names: it does not see the server's own flags, such
-# as --config and --port.
+# Reads the port from the config file, as the server's flags are not passed to it.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s CMD ["/usr/local/bin/realm", "health"]
 ENTRYPOINT ["/usr/local/bin/realm"]
 # Reads /etc/realm/realm.json, one of realm's default config locations.

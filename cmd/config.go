@@ -83,8 +83,7 @@ type ServerConfig struct {
 	// every view each time).
 	ResumeStreamsFor string `json:"resumeStreamsFor,omitempty"`
 	// HostnameHeader names this server's host in the X-Realm-Hostname header
-	// of every response, to tell replicas apart (default false: anyone who
-	// can reach the server would read it).
+	// of every response, to anyone who can reach the server (default false).
 	HostnameHeader bool `json:"hostnameHeader,omitempty"`
 }
 

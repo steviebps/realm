@@ -83,11 +83,8 @@ var (
 	feedStaleAfter = 30 * time.Second
 )
 
-// postgresConnectTimeout bounds an attempt to connect to one address of the
-// database, from the dial to the end of authentication, when nothing else
-// sets a bound. An attempt keeps its place in the pool after the request that
-// started it has given up, so attempts that hang would leave none for the
-// requests that come once the database answers again.
+// postgresConnectTimeout is the default connect_timeout: an attempt that hangs
+// keeps its place in the pool after its request has given up.
 const postgresConnectTimeout = 5 * time.Second
 
 // keepAlive probes idle connections, so the operating system notices a
@@ -189,15 +186,12 @@ func holdsPassword(s string) bool {
 //	           standard PG* environment variables are used
 //	max_conns  optional maximum size of the connection pool; when empty, the
 //	           url's pool_max_conns, or else the larger of 4 and the number
-//	           of CPUs the process may run on, which a container's CPU limit
-//	           does not lower
+//	           of CPUs
 //
-// Each watch (WatchRevisions, of which a server has one) holds a connection
-// of its own beyond those of the pool.
+// Each watch (WatchRevisions) holds a connection outside the pool.
 //
-// An attempt to connect to one of the database's addresses is given up after
-// 5 seconds, unless connect_timeout in the url, or PGCONNECT_TIMEOUT, sets
-// another number of seconds; 0 is taken for unset.
+// Connecting to an address times out after 5 seconds, unless connect_timeout in
+// the url, or PGCONNECT_TIMEOUT, sets another number (0 counts as unset).
 //
 // A url written into the config may not hold a password: make the whole
 // url a reference, or leave the password out of it and set PGPASSWORD or a
@@ -242,8 +236,6 @@ func NewPostgresStorage(conf map[string]string) (Storage, error) {
 	return p, nil
 }
 
-// postgresConfig returns the configuration of the connection pool that conf,
-// the options of NewPostgresStorage, asks for.
 func postgresConfig(conf map[string]string) (*pgxpool.Config, error) {
 	connString, err := postgresURL(conf["url"])
 	if err != nil {
@@ -263,7 +255,7 @@ func postgresConfig(conf map[string]string) (*pgxpool.Config, error) {
 	if cfg.ConnConfig.ConnectTimeout == 0 {
 		cfg.ConnConfig.ConnectTimeout = postgresConnectTimeout
 	}
-	// keep the timeout, which ParseConfig gives the dialer this replaces
+	// keep connect_timeout, which ParseConfig gave the dialer this replaces
 	dialer := &net.Dialer{Timeout: cfg.ConnConfig.ConnectTimeout, KeepAliveConfig: keepAlive}
 	cfg.ConnConfig.DialFunc = dialer.DialContext
 	cfg.AfterConnect = applySessionDefaults

@@ -62,7 +62,6 @@ func (s *sharedStorage) Close(ctx context.Context) error {
 	return s.Transactional.Close(ctx)
 }
 
-// freePort returns a port that nothing listened on a moment ago.
 func freePort(t *testing.T) int {
 	t.Helper()
 	ln, err := net.Listen("tcp", ":0")
@@ -73,12 +72,11 @@ func freePort(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-// serverTimeout ends a test whose server never starts, or never stops.
+// serverTimeout only ends a test that would otherwise hang.
 const serverTimeout = 30 * time.Second
 
-// startServer runs the server cmd configures, and returns what it returns,
-// once ready receives. It fails the test when the server stops
-// first.
+// startServer runs cmd's server, waits for ready, and returns the channel that
+// receives runServer's result.
 func startServer(t *testing.T, cmd *cobra.Command, ready <-chan struct{}) (returned <-chan error) {
 	t.Helper()
 	t.Cleanup(func() { signal.Reset(syscall.SIGINT, syscall.SIGTERM) })
@@ -94,8 +92,6 @@ func startServer(t *testing.T, cmd *cobra.Command, ready <-chan struct{}) (retur
 	return result
 }
 
-// sendStop tells the server startServer started to stop, as an orchestrator
-// does.
 func sendStop(t *testing.T) {
 	t.Helper()
 	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
@@ -103,8 +99,6 @@ func sendStop(t *testing.T) {
 	}
 }
 
-// awaitStop waits until the server has returned, and checks that it returned
-// no error.
 func awaitStop(t *testing.T, returned <-chan error) {
 	t.Helper()
 	select {
@@ -145,7 +139,6 @@ func TestShutdownStopsWebhooks(t *testing.T) {
 	}
 }
 
-// awaitedLog is a log's output; written receives once a line holds text.
 type awaitedLog struct {
 	text    string
 	written chan struct{}
@@ -155,24 +148,20 @@ func (l *awaitedLog) Write(p []byte) (int, error) {
 	if strings.Contains(string(p), l.text) {
 		select {
 		case l.written <- struct{}{}:
-		default: // an earlier line held it
+		default: // already sent
 		}
 	}
 	return len(p), nil
 }
 
-// TestShutdownDrainsStreams checks that a server told to stop ends the streams
-// it holds open itself, so that their clients see them end and reconnect
-// elsewhere, rather than cutting them off once its wait for them is over.
 func TestShutdownDrainsStreams(t *testing.T) {
 	const streams = 3
 	port := freePort(t)
-	cmd := testCmd(t, "--dev", "--port", strconv.Itoa(port)) // drains at once
+	cmd := testCmd(t, "--dev", "--port", strconv.Itoa(port))
 	log := &awaitedLog{text: "Listening on port", written: make(chan struct{}, 1)}
 	cmd.SetContext(logging.New(log).WithContext(cmd.Context()))
 	returned := startServer(t, cmd, log.written)
 
-	// only ends a test whose streams would otherwise never
 	ctx, cancel := context.WithTimeout(t.Context(), serverTimeout)
 	defer cancel()
 	ended := make(chan error, streams)
@@ -190,7 +179,6 @@ func TestShutdownDrainsStreams(t *testing.T) {
 		}
 		go func() {
 			defer res.Body.Close()
-			// io.ErrUnexpectedEOF when the connection is cut off
 			_, err := io.Copy(io.Discard, res.Body)
 			ended <- err
 		}()

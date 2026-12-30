@@ -17,28 +17,25 @@ import (
 	"github.com/steviebps/realm/client"
 )
 
-// healthTimeout is how long health waits for an answer: less than the
-// Dockerfile's HEALTHCHECK --timeout, so that health says itself what is wrong.
+// healthTimeout must be less than the Dockerfile's HEALTHCHECK --timeout, for
+// health to report the failure itself.
 const healthTimeout = 5 * time.Second
 
-// maxHealthBody bounds how much of an answer health reads, which holds one
-// line when realm wrote it.
 const maxHealthBody = 1 << 10
 
 var healthCmd = &cobra.Command{
 	Use:   "health",
 	Short: "Check that a realm server is up",
 	Long: `Check that a realm server is up (GET /healthz), and fail when it is not, as a
-container's health check does. A server whose storage is down is still up: ask
-GET /readyz whether it should receive traffic.
+container's health check does.
 
 It checks the server on this machine, at the port that the config file's
 "server" section gives, or 8080. Pass --config when the server was given it.
-To check another server, or one started with --port, pass --address. $` + AddressEnv + ` and client.address, which name the server
-that realm client calls, are not used.`,
-	// in place of the root command's, which also sets telemetry up: a check in
-	// a container inherits the server's $REALM_TRACES, and would export a
-	// trace each time, and wait for the collector
+To check another server, or one started with --port, pass --address.
+$` + AddressEnv + ` and client.address, which name the server that realm client
+calls, are not used.`,
+	// replaces the root command's, which would export telemetry on every check
+	// when the container sets $REALM_TRACES
 	PersistentPreRun: func(cmd *cobra.Command, _ []string) { setLogLevel(cmd) },
 	Args:             cobra.NoArgs,
 	SilenceUsage:     true,
@@ -49,8 +46,6 @@ func init() {
 	rootCmd.AddCommand(healthCmd)
 }
 
-// runHealth asks the server that cmd's flags or config file name whether it
-// is up, and returns why not.
 func runHealth(cmd *cobra.Command) error {
 	var config client.HttpClientConfig
 	config.Address, _ = cmd.Flags().GetString("address")
@@ -65,7 +60,6 @@ func runHealth(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	// not /readyz: replacing a container does not bring its storage back
 	req, err := c.NewAPIRequest(cmd.Context(), http.MethodGet, "/healthz", nil)
 	if err != nil {
 		return err
@@ -87,9 +81,8 @@ func runHealth(cmd *cobra.Command) error {
 	return err
 }
 
-// localServer returns how to reach, on this machine, the server that the
-// config file is for, or a server with the default settings when there is no
-// config file.
+// localServer returns how to reach this machine's server, as the config file
+// sets it up, or with the default settings when there is no config file.
 func localServer(cmd *cobra.Command) (client.HttpClientConfig, error) {
 	config, _, err := loadConfig(cmd)
 	if err != nil {
@@ -112,12 +105,9 @@ func localServer(cmd *cobra.Command) (client.HttpClientConfig, error) {
 	return client.HttpClientConfig{Address: "https://" + host, Transport: transport}, nil
 }
 
-// trustCertFile returns the TLS configuration of a client that accepts, at
-// whatever address, a server that presents the certificate in certFile, or
-// another for the same host by an issuer in that file: a server goes on
-// presenting its last certificate for a while after a renewal (see
-// certReloader). The certificate must name a host as a subject alternative
-// name.
+// trustCertFile returns the TLS configuration of a client that accepts, at any
+// address, a certificate for certFile's host that is in that file or issued by
+// one in it.
 func trustCertFile(certFile string) (*tls.Config, error) {
 	data, err := os.ReadFile(certFile)
 	if err != nil {

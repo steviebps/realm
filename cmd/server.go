@@ -251,8 +251,6 @@ func shutdown(ctx context.Context, server *http.Server, wait time.Duration) erro
 
 const defaultPort = 8080
 
-// listenPort returns the port that setting, --port's or the config file's,
-// asks for, or defaultPort when it is "".
 func listenPort(setting string) (int, error) {
 	if setting == "" {
 		return defaultPort, nil

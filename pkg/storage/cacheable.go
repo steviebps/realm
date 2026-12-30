@@ -216,8 +216,6 @@ func (c *transactionalCacheable) Txn(ctx context.Context, checks []Check, ops []
 	return err
 }
 
-// defaultCache is the storage type of a cacheable's cache when its options
-// name none.
 const defaultCache = "bigcache"
 
 // NewCacheableStorageWithConf creates the storage [StorageOptions] lists as

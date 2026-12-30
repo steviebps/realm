@@ -314,8 +314,6 @@ func TestParentReferencesAreBadRequests(t *testing.T) {
 	}
 }
 
-// TestHostnameHeader checks that responses, which anyone may ask for, name
-// the server's host only when it is told to.
 func TestHostnameHeader(t *testing.T) {
 	hostname, err := os.Hostname()
 	if err != nil {

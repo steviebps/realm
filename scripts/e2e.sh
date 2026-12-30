@@ -220,8 +220,7 @@ REALM_SECRET=$secret REALM_ADMIN_KEY_HASH=$admin_hash "$bin" server --config "$w
 pid=$!
 wait_ready "$auth_addr"
 
-# As the image's health check does: the server is found by its config's port,
-# not by REALM_ADDRESS.
+# health finds the server by its config's port, not by REALM_ADDRESS
 REALM_ADDRESS=http://127.0.0.1:1 "$bin" health --config "$work/auth.json" >/dev/null || fail "health of a running server"
 if "$bin" health --address http://127.0.0.1:1 >/dev/null 2>&1; then fail "health passed with no server"; fi
 

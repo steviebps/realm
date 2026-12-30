@@ -15,7 +15,6 @@ import (
 	"time"
 )
 
-// runHealthWith runs the health command with args, as realm would.
 func runHealthWith(t *testing.T, args ...string) error {
 	t.Helper()
 	cmd := testCmd(t, args...)
@@ -56,23 +55,18 @@ func TestHealth(t *testing.T) {
 	}
 }
 
-// TestHealthFindsTheConfiguredServer checks that health asks the server that
-// the config file is for, and never the one that the CLI's own settings name.
-// Over HTTPS, it takes a certificate that the configured file vouches for,
-// though it names another host than the one asked, and no other.
 func TestHealthFindsTheConfiguredServer(t *testing.T) {
 	tests := []struct {
-		name  string
-		hosts []string
-		// other has the server present another certificate than the config
-		// file's first, and bundled adds that one to the file
-		other, bundled bool
-		err            string
+		name          string
+		hosts         []string
+		servesOther   bool
+		fileHoldsBoth bool
+		err           string
 	}{
 		{name: "a certificate", hosts: []string{"realm.example.com"}},
 		{name: "a wildcard certificate", hosts: []string{"*.example.com"}},
-		{name: "another certificate", hosts: []string{"realm.example.com"}, other: true, err: "certificate signed by unknown authority"},
-		{name: "another certificate that the file vouches for", hosts: []string{"realm.example.com"}, other: true, bundled: true},
+		{name: "another certificate", hosts: []string{"realm.example.com"}, servesOther: true, err: "certificate signed by unknown authority"},
+		{name: "another certificate that the file vouches for", hosts: []string{"realm.example.com"}, servesOther: true, fileHoldsBoth: true},
 		{name: "a certificate that names no host", err: "names no host"},
 	}
 	for _, tt := range tests {
@@ -80,10 +74,10 @@ func TestHealthFindsTheConfiguredServer(t *testing.T) {
 			userPath, _ := isolateConfig(t)
 			certFile, keyFile := writeCert(t, t.TempDir(), 1, time.Now(), tt.hosts...)
 			served, servedKey := certFile, keyFile
-			if tt.other {
+			if tt.servesOther {
 				served, servedKey = writeCert(t, t.TempDir(), 2, time.Now(), tt.hosts...)
 			}
-			if tt.bundled {
+			if tt.fileHoldsBoth {
 				first, err := os.ReadFile(certFile)
 				if err != nil {
 					t.Fatal(err)
@@ -105,7 +99,6 @@ func TestHealthFindsTheConfiguredServer(t *testing.T) {
 			srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 			srv.StartTLS()
 			t.Cleanup(srv.Close)
-			// %q: a path on Windows holds backslashes
 			writeConfig(t, userPath, fmt.Sprintf(
 				`{"client":{"address":"http://192.0.2.1"},"server":{"port":"%d","certFile":%q,"keyFile":%q}}`,
 				srv.Listener.Addr().(*net.TCPAddr).Port, certFile, keyFile))
@@ -128,8 +121,6 @@ func TestHealthFindsTheConfiguredServer(t *testing.T) {
 	}
 }
 
-// TestHealthSetsUpNoTelemetry checks that a health check, which inherits the
-// server's environment in a container, exports nothing.
 func TestHealthSetsUpNoTelemetry(t *testing.T) {
 	t.Setenv(TracesEnv, tracesStdout)
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -142,8 +133,8 @@ func TestHealthSetsUpNoTelemetry(t *testing.T) {
 	})
 	rootCmd.SetArgs([]string{"health", "--address", srv.URL})
 	rootCmd.SetOut(io.Discard)
-	// cobra keeps healthCmd's first context, so it must outlive this test for
-	// the test to be repeated
+	// cobra keeps a subcommand's first context, so t.Context() would be
+	// cancelled when this test is repeated
 	if err := rootCmd.ExecuteContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}

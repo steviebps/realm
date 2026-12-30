@@ -58,9 +58,6 @@ func TestOpenKeepsAnExistingRoot(t *testing.T) {
 	}
 }
 
-// TestOpenRefusesUnknownOptions checks that a misspelled option stops the
-// server, rather than leaving its default in place unnoticed, and that every
-// option a backend has is taken.
 func TestOpenRefusesUnknownOptions(t *testing.T) {
 	const secret = "hunter2"
 	dir := t.TempDir()
@@ -68,8 +65,7 @@ func TestOpenRefusesUnknownOptions(t *testing.T) {
 		name    string
 		typ     string
 		options map[string]string
-		// err is part of the error; "" when the storage opens
-		err string
+		err     string
 	}{
 		{"every option", "bigcache", map[string]string{"shards": "16", "life_window": "1h", "clean_window": "1m"}, ""},
 		{"misspelled", "postgres", map[string]string{"max_cons": secret}, `storage type "postgres" has no option "max_cons": its options are url, max_conns`},
@@ -102,8 +98,7 @@ func TestOpenRefusesUnknownOptions(t *testing.T) {
 	}
 }
 
-// TestOptionNames checks that Open knows the options of every storage type:
-// it lets any option of one it does not know through.
+// Open does not check the options of a type that optionNames lacks.
 func TestOptionNames(t *testing.T) {
 	for typ := range StorageOptions {
 		if _, ok := optionNames[typ]; !ok {

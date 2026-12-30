@@ -40,9 +40,7 @@ func isolateConfig(t *testing.T) (userPath, systemPath string) {
 	return userPath, systemPath
 }
 
-// testCmd returns a command with the flags that realm's commands and server
-// read, parsed from args. rootCmd is not used because cobra keeps flag values
-// between executions.
+// testCmd stands in for rootCmd, which keeps flag values between executions.
 func testCmd(t *testing.T, args ...string) *cobra.Command {
 	t.Helper()
 	cmd := &cobra.Command{Use: "test"}
@@ -135,19 +133,11 @@ func TestLoadConfigNamedFileMustExist(t *testing.T) {
 	}
 }
 
-// TestSampleConfigs checks that the server can start from each sample config,
-// which release archives ship: configs/realm.json, that docs/guide/server.md
-// starts from, and configs/realm.dev.json. Only the second leaves the server
-// open to anyone, and its name says what it is for.
 func TestSampleConfigs(t *testing.T) {
 	t.Run("realm.json", func(t *testing.T) { testSampleConfig(t, "realm.json", true) })
 	t.Run("realm.dev.json", func(t *testing.T) { testSampleConfig(t, "realm.dev.json", false) })
 }
 
-// testSampleConfig checks that the server can start from configs/name, read
-// as `realm server --config` reads it, and whether it then requires
-// credentials. The config's storage path is resolved below an empty directory,
-// where ./.realm does not exist yet, as in a fresh checkout.
 func testSampleConfig(t *testing.T, name string, requiresAuth bool) {
 	ctx := context.Background()
 	sample := filepath.Join("..", "configs", name)
@@ -156,6 +146,7 @@ func testSampleConfig(t *testing.T, name string, requiresAuth bool) {
 		t.Fatal(err)
 	}
 	server := config.Server
+	// a path whose parent does not exist yet, as in a fresh checkout
 	server.StorageOptions["path"] = filepath.Join(t.TempDir(), server.StorageOptions["path"])
 
 	chambers, err := storage.Open(ctx, server.StorageType, server.StorageOptions, server.Inheritable)

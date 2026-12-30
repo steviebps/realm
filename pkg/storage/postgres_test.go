@@ -31,15 +31,13 @@ func newPostgres(t *testing.T, url string, more ...map[string]string) *PostgresS
 	return s.(*PostgresStorage)
 }
 
-// TestPostgresConfig checks how the pool is bounded, by the options, the url,
-// the environment, or by default. It needs no database.
 func TestPostgresConfig(t *testing.T) {
 	const url = "postgres://realm@db/realm"
 	defaultConns := int32(max(4, runtime.NumCPU()))
 	tests := []struct {
 		name    string
 		conf    map[string]string
-		env     string // PGCONNECT_TIMEOUT
+		env     string
 		timeout time.Duration
 		conns   int32
 	}{

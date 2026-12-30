@@ -115,7 +115,6 @@ func Execute() {
 	}
 }
 
-// setLogLevel logs at info and above, or at debug with --debug.
 func setLogLevel(cmd *cobra.Command) {
 	zerolog.SetGlobalLevel(zerolog.InfoLevel)
 	if debug, _ := cmd.Flags().GetBool("debug"); debug {
@@ -123,8 +122,8 @@ func setLogLevel(cmd *cobra.Command) {
 	}
 }
 
-// sets up logging and telemetry for the sub-commands, except those with a
-// PersistentPreRunE of their own
+// sets up logging and telemetry for the sub-commands without a pre-run of
+// their own
 func persistentPreRunE(cmd *cobra.Command, args []string) error {
 	ctx := cmd.Context()
 	logger := logging.Ctx(ctx)

@@ -79,9 +79,8 @@ var SourcableStorageOptions = map[string]StorageCreator{
 	"boltdb":   NewBoltStorage,
 }
 
-// optionNames are the options each storage type reads. Open refuses any
-// other, so an option a creator reads must also be here. cacheable reads
-// those of its cache and its source as well (see knownOptions).
+// optionNames are the options each storage type reads; Open refuses any other.
+// cacheable also reads those of its cache and its source (see knownOptions).
 var optionNames = map[string][]string{
 	"file":      {"path"},
 	"bigcache":  {"shards", "life_window", "clean_window"},
