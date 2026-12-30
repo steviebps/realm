@@ -129,5 +129,6 @@ backend, a route) are in `.claude/skills/`:
 ## Where to start
 
 `docs/ARCHITECTURE.md` has a "Path to LaunchDarkly parity" table listing the
-next capabilities (recurring schedules, more language SDKs). Those are good
-first contributions, and the seams for several already exist.
+capabilities not built yet, such as recurring schedules. Those are good first
+contributions, and the seams for several already exist. SDKs are added one
+language at a time: [Goals](docs/GOALS.md#what-comes-first) says which is next.

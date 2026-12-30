@@ -32,6 +32,7 @@ binary is three things at once:
 
 **North star:** an open-source LaunchDarkly — immediately sourced feature
 flags, served the same everywhere an application runs, with progressive rollout.
+`docs/GOALS.md` says who it is for, what it promises, and what comes first.
 
 **In brief:** flags are grouped into hierarchical **chambers** that inherit
 from their parents; a parent can **seal** a flag, and a flag's

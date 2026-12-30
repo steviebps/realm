@@ -1,6 +1,6 @@
 ---
 name: test-an-idea
-description: Test a new idea for realm before it is planned - hold it against the design principles and what was already decided, then run the cheapest experiment that could prove it wrong, and give a verdict. Use when "How a change is made" asks for it before a plan or design doc, and when asked whether realm should do something, or which of several ways is best.
+description: Test a new idea for realm before it is planned - hold it against the goals, the design principles, and what was already decided, then run the cheapest experiment that could prove it wrong, and give a verdict. Use when "How a change is made" asks for it before a plan or design doc, and when asked whether realm should do something, or which of several ways is best.
 ---
 
 # Test an idea before planning it
@@ -18,11 +18,16 @@ would have to keep forever, such as an operator, a field, or a route.
 
 ## 2. Hold it against what is decided
 
-1. Grep `docs/design/`, `docs/ARCHITECTURE.md`, and the titles of the issues
+1. Read `docs/GOALS.md`, and write which goal the idea serves, or that it
+   serves none. If it needs something under "What realm will not do", look for
+   a form that does not. If there is none, go straight to "Give the verdict":
+   drop it. If it needs something under "Undecided", finish this list, then
+   give the verdict without an experiment: the choice is the user's.
+2. Grep `docs/design/`, `docs/ARCHITECTURE.md`, and the titles of the issues
    (closed ones too) for the idea's own words and their synonyms, and read
    only what matches: the files are long. A refusal is as often one sentence in
    a design as an entry under "Non-goals" or "Alternatives considered".
-2. Read `docs/design/principles.md`. For each principle whose "Applies when"
+3. Read `docs/design/principles.md`. For each principle whose "Applies when"
    covers the idea, write whether it speaks for the idea or against it, and
    how. Leave out the ones that do not apply.
 
@@ -66,8 +71,11 @@ user, a paid service) goes under "Still open".
 ## 4. Give the verdict
 
 - **The idea:** step 1's sentences.
-- **Verdict:** go, change it (to what), or drop it. Something else that solves
-  the problem, such as a paragraph in a guide, is "change it".
+- **Verdict:** go, change it (to what), drop it, or the user's choice (what
+  the goals leave undecided). Something else that solves the problem, such as
+  a paragraph in a guide, is "change it".
+- **Goal:** the one it serves, or none, and anything it needs that the goals
+  rule out or leave undecided.
 - **Principles:** the ones that apply, and how the idea stands to each.
 - **Evidence:** the prediction, what you ran, and what came out.
 - **Turned down:** the other forms you considered, each with its reason. In a
@@ -75,5 +83,6 @@ user, a paid service) goes under "Still open".
 - **Still open:** what you did not test, and what it would take.
 
 A go, or a change whose new form held up in step 3, goes in the plan or the
-design doc, which the user approves. On a drop, or when a question that could
-sink the idea is still open, stop and give the verdict to the user.
+design doc, which the user approves. On a drop, on a choice that is the
+user's, or when a question that could sink the idea is still open, stop and
+give the verdict to the user.
