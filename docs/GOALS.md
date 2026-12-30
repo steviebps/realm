@@ -56,7 +56,13 @@ Store secrets, or records that belong in a database. [Write
 flags](guide/flags.md#what-does-not-belong-in-realm) says which those are, and
 where to keep them.
 
+## Wanted, with no date
+
+Statistics for experiments, so that a team learns from realm whether a change
+helped. This is decided; only the date is open, and what comes first does not
+wait for it.
+
 ## Undecided
 
-A hosted service, and statistics for experiments. Neither is planned or ruled
-out, so work toward either needs the owner's decision first.
+A hosted service. It is neither planned nor ruled out, so work toward it needs
+the owner's decision first.
