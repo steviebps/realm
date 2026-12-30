@@ -690,6 +690,30 @@ func TestResumingStreamsShareTheListing(t *testing.T) {
 	}
 }
 
+// TestNotResumingListsAfresh verifies that a server that does not resume
+// streams, and so does not wait until it has heard of every change, sends a
+// client that asks to resume the subtree as it is, whatever other streams have
+// listed.
+func TestNotResumingListsAfresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newHistoryStore(t)
+		c := serveHistory(t, s, func(c *HandlerConfig) { c.ResumeStreamsFor = -1 })
+		asking := since(tenants, "1.1.1798416000.5c1d9e02")
+		visit(t, c, asking)
+
+		// made through another server, which this one has yet to hear of
+		s.hold()
+		mustPutRaw(t, s, "/prod/tenants/t-3/", `{"rules":{}}`)
+		if err := s.Delete(context.Background(), "/prod/tenants/t-2/"); err != nil {
+			t.Fatal(err)
+		}
+		want, _ := visit(t, c, tenants)
+		if got, _ := visit(t, c, asking); !slices.Equal(got, want) {
+			t.Errorf("sent\n  %q\nwant what a new client is\n  %q", got, want)
+		}
+	})
+}
+
 // TestResumeOnAServerThatLags verifies that a client is told of the chambers
 // it should know of although the server, which has yet to hear of the last
 // changes, listed them before: it waits until it has.

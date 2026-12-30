@@ -141,6 +141,10 @@ var streamResumes, _ = meter.Int64Counter(
 	metric.WithDescription("Subtree streams opened with a position to resume from, by outcome: resumed, behind (refused, for the client to try again), or why every view was sent."),
 	metric.WithUnit("{stream}"))
 
+func countResume(ctx context.Context, outcome resumeOutcome) {
+	streamResumes.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", string(outcome))))
+}
+
 // errBehind refuses to open a stream that asks to resume while this server
 // has yet to hear of changes the storage holds: the views it would send may
 // be older than those the client has.
@@ -172,7 +176,7 @@ func (s *subtreeStream) resume(ctx context.Context, since string, stored []strin
 	if err != nil {
 		return err
 	}
-	streamResumes.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", string(outcome))))
+	countResume(ctx, outcome)
 	if outcome == outcomeBehind {
 		return errBehind
 	}
@@ -182,9 +186,6 @@ func (s *subtreeStream) resume(ctx context.Context, since string, stored []strin
 }
 
 func (s *subtreeStream) resumeFrom(ctx context.Context, since string, stored []string) (resumeOutcome, error) {
-	if s.positions == nil {
-		return outcomeOff, nil
-	}
 	p, unusable := s.positions.read(s.root, since)
 	var changes storage.Changes
 	var err error

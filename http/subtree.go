@@ -312,6 +312,10 @@ type subtreeStream struct {
 // answered with its status.
 func (s *subtreeStream) prepare(ctx context.Context, since string) (first func(context.Context) error, err error) {
 	s.restart()
+	if since != "" && s.positions == nil {
+		countResume(ctx, outcomeOff)
+		since = ""
+	}
 	if since != "" {
 		// All the clients of a server that went away resume at once, so they
 		// share a listing. What it is too old to hold is announced after the
