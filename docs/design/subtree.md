@@ -350,7 +350,10 @@ the servers start:
 - **etcd:** add `--bump-revision 1000000000 --mark-compacted` to
   `etcdutl snapshot restore` (etcd 3.5.10 or later).
 
-Every client then gets a full snapshot.
+Every client then gets a full snapshot. The number is added to the backup's
+revision, so at each later restore use at least twice the number used the last
+time (2000000000, then 4000000000). With the same number again, a position given
+out since the last restore could become usable again.
 
 Moving realm to another database is like a restore, because a position says
 nothing about the new database's changes. Where the revision cannot be raised,
