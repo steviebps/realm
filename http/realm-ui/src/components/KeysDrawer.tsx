@@ -38,6 +38,9 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
   const [delegate, setDelegate] = useState(false);
   // only writes record who they were made for
   const mayDelegate = access === 'write';
+  const [attributes, setAttributes] = useState<{ name: string; value: string }[]>([]);
+  // only evaluate keys fix context attributes on evaluate requests
+  const mayFixAttributes = access === 'evaluate';
   const [created, setCreated] = useState<CreatedKey | null>(null);
 
   const settled = () => invalidateAccess(queryClient);
@@ -46,6 +49,7 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
     onSuccess: (result) => {
       setCreated(result);
       setName('');
+      setAttributes([]);
     },
     onSettled: settled,
   });
@@ -96,12 +100,20 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
           className="flex flex-col gap-3 rounded border border-line p-3"
           onSubmit={(e) => {
             e.preventDefault();
+            const fixed: Record<string, string> = {};
+            if (mayFixAttributes) {
+              for (const row of attributes) {
+                const attrName = row.name.trim();
+                if (attrName) fixed[attrName] = row.value;
+              }
+            }
             create.mutate({
               name: name.trim(),
               access,
               path: scope,
               catalog: mayLabel && labelsCatalog,
               delegate: mayDelegate && delegate,
+              ...(Object.keys(fixed).length > 0 ? { attributes: fixed } : {}),
             });
           }}
         >
@@ -153,6 +165,57 @@ export const KeysDrawer = ({ path, open, onClose }: Props) => {
                   as the key&apos;s claim and doesn&apos;t verify it.
                 </p>
               </div>
+            </div>
+          )}
+          {mayFixAttributes && (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-sm font-medium">Fixed attributes</span>
+                  <p className="text-sm text-slate">
+                    Merged over every evaluation request; the browser cannot override them.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  color="light"
+                  onClick={() => setAttributes((rows) => [...rows, { name: '', value: '' }])}
+                >
+                  Add attribute
+                </Button>
+              </div>
+              {attributes.map((row, idx) => (
+                <div key={idx} className="grid grid-cols-[1fr_1fr_auto] items-center gap-2">
+                  <TextInput
+                    sizing="sm"
+                    aria-label={`Attribute name ${idx + 1}`}
+                    placeholder="tenantId"
+                    value={row.name}
+                    onChange={(e) =>
+                      setAttributes((rows) => rows.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))
+                    }
+                  />
+                  <TextInput
+                    sizing="sm"
+                    aria-label={`Attribute value ${idx + 1}`}
+                    placeholder="t-42"
+                    value={row.value}
+                    onChange={(e) =>
+                      setAttributes((rows) => rows.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))
+                    }
+                  />
+                  <Button
+                    type="button"
+                    size="xs"
+                    color="light"
+                    aria-label={`Remove attribute ${idx + 1}`}
+                    onClick={() => setAttributes((rows) => rows.filter((_, i) => i !== idx))}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              ))}
             </div>
           )}
           {create.error instanceof Error && <Alert color="failure">{create.error.message}</Alert>}

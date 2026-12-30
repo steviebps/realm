@@ -277,3 +277,56 @@ test('the drawer is named by its title, and out of reach while closed', async ()
   await user.keyboard('{Escape}');
   assert.equal(drawer.hasAttribute('inert'), true);
 });
+
+test('creating an evaluate key with fixed attributes sends them and shows them in the list', async () => {
+  const server = realm();
+  const { user } = renderKeys();
+  assert.ok(!screen.queryByRole('button', { name: 'Add attribute' }));
+
+  await user.selectOptions(screen.getByLabelText('Access'), 'evaluate');
+  await user.click(screen.getByRole('button', { name: 'Add attribute' }));
+  await user.type(screen.getByLabelText('Attribute name 1'), 'tenantId');
+  await user.type(screen.getByLabelText('Attribute value 1'), 't-42');
+  await user.click(screen.getByRole('button', { name: 'Add attribute' }));
+  await user.type(screen.getByLabelText('Attribute name 2'), 'locationId');
+  await user.type(screen.getByLabelText('Attribute value 2'), 'loc-7');
+  await user.type(screen.getByLabelText('Name'), 'tablet-loc-7');
+  await user.click(createButton());
+
+  await screen.findByLabelText('New API key token');
+  assert.deepEqual(server.sent('POST', '/v1/keys')[0].body, {
+    name: 'tablet-loc-7',
+    access: 'evaluate',
+    path: '/prod/',
+    catalog: false,
+    delegate: false,
+    attributes: { tenantId: 't-42', locationId: 'loc-7' },
+  });
+  // fixed attribute inputs reset after creation, and the listed key shows them
+  assert.ok(!screen.queryByLabelText('Attribute name 1'));
+  const listed = within(await waitFor(() => listedKey('tablet-loc-7')));
+  assert.ok(listed.getByText('tenantId=t-42'));
+  assert.ok(listed.getByText('locationId=loc-7'));
+});
+
+test('fixed attributes entered for an evaluate key are not sent after switching to read', async () => {
+  const server = realm();
+  const { user } = renderKeys();
+  await user.selectOptions(screen.getByLabelText('Access'), 'evaluate');
+  await user.click(screen.getByRole('button', { name: 'Add attribute' }));
+  await user.type(screen.getByLabelText('Attribute name 1'), 'tenantId');
+  await user.type(screen.getByLabelText('Attribute value 1'), 't-42');
+  await user.selectOptions(screen.getByLabelText('Access'), 'read');
+  assert.ok(!screen.queryByRole('button', { name: 'Add attribute' }));
+  await user.type(screen.getByLabelText('Name'), 'backend');
+  await user.click(createButton());
+
+  await screen.findByLabelText('New API key token');
+  assert.deepEqual(server.sent('POST', '/v1/keys')[0].body, {
+    name: 'backend',
+    access: 'read',
+    path: '/prod/',
+    catalog: false,
+    delegate: false,
+  });
+});

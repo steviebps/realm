@@ -11,6 +11,14 @@ export const KeyBadges = ({ apiKey }: { apiKey: ApiKey }) => (
         delegate
       </Badge>
     )}
+    {apiKey.attributes &&
+      Object.keys(apiKey.attributes)
+        .sort()
+        .map((name) => (
+          <Badge key={name} color="gray" title="Fixed evaluation attribute">
+            {name}={apiKey.attributes?.[name]}
+          </Badge>
+        ))}
     <code className="text-sm text-slate">{apiKey.path}</code>
   </>
 );

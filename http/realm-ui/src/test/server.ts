@@ -458,6 +458,7 @@ export class FakeRealm {
       path: ensureSlash(key.path || '/'),
       ...(key.catalog ? { catalog: true } : {}),
       ...(key.delegate ? { delegate: true } : {}),
+      ...(key.attributes && Object.keys(key.attributes).length > 0 ? { attributes: key.attributes } : {}),
       createdAt: '2026-01-01T00:00:00Z',
       createdBy: this.me.user?.id ?? 'anonymous',
     };

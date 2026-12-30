@@ -117,6 +117,8 @@ export type Principal = {
   catalog?: boolean;
   /** Whether a key may name the user it acts for (a delegate key). Omitted when it may not. */
   delegate?: boolean;
+  /** Fixed evaluation context attributes on an evaluate key. Omitted when none are set. */
+  attributes?: Record<string, string>;
 };
 
 export type Provider = {
@@ -157,6 +159,8 @@ export type ApiKey = {
   createdBy: string;
   /** Whether the key may name the user it acts for. Omitted when it may not. */
   delegate?: boolean;
+  /** Fixed evaluation context attributes on an evaluate key. Omitted when none are set. */
+  attributes?: Record<string, string>;
 };
 
 /** A key to create; its access is limited to path, or `/` when it is empty. */
@@ -168,6 +172,8 @@ export type NewKey = {
   catalog?: boolean;
   /** Creates a delegate key, which may name the user it acts for: write keys only. */
   delegate?: boolean;
+  /** Fixed evaluation context attributes merged over evaluate requests: evaluate keys only. */
+  attributes?: Record<string, string>;
 };
 
 /** A newly created key; the token is shown only once. */

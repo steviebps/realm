@@ -37,7 +37,11 @@ func runKeys(t *testing.T, addr, token string, args ...string) (string, string, 
 	err := rootCmd.Execute()
 	// flags keep their values between runs of the same command
 	clientKeysCreate.Flags().VisitAll(func(f *pflag.Flag) {
-		_ = f.Value.Set(f.DefValue)
+		if sv, ok := f.Value.(pflag.SliceValue); ok {
+			_ = sv.Replace(nil)
+		} else {
+			_ = f.Value.Set(f.DefValue)
+		}
 		f.Changed = false
 	})
 	return stdout.String(), stderr.String(), err
@@ -131,16 +135,43 @@ func TestClientKeysDelegate(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 3 || !strings.HasSuffix(strings.TrimSpace(lines[0]), "DELEGATE") {
-		t.Fatalf("list = %q, want a header ending in DELEGATE and two keys", out)
+	if len(lines) != 3 || !strings.Contains(lines[0], "DELEGATE") {
+		t.Fatalf("list = %q, want a header with DELEGATE and two keys", out)
 	}
 	for _, line := range lines[1:] {
 		fields := strings.Fields(line)
-		// the last column, so the others keep their places
-		got := fields[len(fields)-1]
+		// DELEGATE is second to last, before ATTRIBUTES
+		got := fields[len(fields)-2]
 		if want := map[string]string{"settings-api": "yes", "ci": "no"}[fields[1]]; got != want {
 			t.Errorf("delegate of %s = %q, want %q (line %q)", fields[1], got, want, line)
 		}
+	}
+}
+
+func TestClientKeysAttributes(t *testing.T) {
+	srv := keysServer(t)
+
+	if _, _, err := runKeys(t, srv.URL, adminKey, "create", "--name", "bad", "--access", "evaluate", "--attr", "noequals"); err == nil || !strings.Contains(err.Error(), "want name=value") {
+		t.Errorf("malformed --attr: err = %v, want name=value error", err)
+	}
+	if _, _, err := runKeys(t, srv.URL, adminKey, "create", "--name", "sdk", "--access", "read", "--attr", "tenantId=t-42"); err == nil || !strings.Contains(err.Error(), "only evaluate keys may fix attributes") {
+		t.Errorf("read key with --attr: err = %v, want refusal", err)
+	}
+
+	_, msg, err := runKeys(t, srv.URL, adminKey, "create", "--name", "tablet-loc-7", "--access", "evaluate", "--path", "/prod/", "--attr", "tenantId=t-42", "--attr", "locationId=loc-7")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if !strings.Contains(msg, "locationId=loc-7, tenantId=t-42") {
+		t.Errorf("create message %q does not list fixed attributes", msg)
+	}
+
+	out, _, err := runKeys(t, srv.URL, adminKey, "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "ATTRIBUTES") || !strings.Contains(out, "locationId=loc-7, tenantId=t-42") {
+		t.Errorf("list = %q, want ATTRIBUTES column with fixed attributes", out)
 	}
 }
 

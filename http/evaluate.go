@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -84,6 +85,9 @@ func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 			return
 		}
 		ec := realm.EvaluationContext{Key: req.Key, Attributes: req.Attributes}
+		if fixed := p.FixedAttributes(); len(fixed) > 0 {
+			ec = mergeFixedAttributes(ec, fixed)
+		}
 
 		if isWatchRequest(r) {
 			streamed := streamedRules{}
@@ -114,6 +118,19 @@ func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 		setRevision(w, ev.revision)
 		handleOkJSON(ctx, w, evaluateResponse{Flags: ev.flags})
 	})
+}
+
+// mergeFixedAttributes returns ec with fixed replacing any attribute of the
+// same name from the request body, including "key".
+func mergeFixedAttributes(ec realm.EvaluationContext, fixed map[string]string) realm.EvaluationContext {
+	merged := make(map[string]string, len(ec.Attributes)+len(fixed))
+	maps.Copy(merged, ec.Attributes)
+	maps.Copy(merged, fixed)
+	ec.Attributes = merged
+	if v, ok := fixed[realm.KeyAttribute]; ok {
+		ec.Key = v
+	}
+	return ec
 }
 
 // countEvaluations counts each of flags in realm.flag.evaluations under the

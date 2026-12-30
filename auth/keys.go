@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -43,16 +44,29 @@ type Key struct {
 	// Delegate lets a write key name, in each change it makes, the user it
 	// makes it for (see Principal.CanNameUser). It is fixed for the key's
 	// life; keys stored before it existed are not delegate keys.
-	Delegate  bool      `json:"delegate,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
-	CreatedBy string    `json:"createdBy"`
+	Delegate bool `json:"delegate,omitempty"`
+	// Attributes are fixed evaluation context attributes merged over any
+	// attribute of the same name in an evaluation request. Only evaluate keys
+	// may have them; keys stored before they existed have none.
+	Attributes map[string]string `json:"attributes,omitempty"`
+	CreatedAt  time.Time         `json:"createdAt"`
+	CreatedBy  string            `json:"createdBy"`
 	// Hash is the SHA-256 of the key's secret. It is never returned by the API.
 	Hash string `json:"hash,omitempty"`
 }
 
 // Principal returns the principal a request authenticated by k acts as.
 func (k *Key) Principal() *Principal {
-	return &Principal{Kind: KindKey, ID: k.ID, Name: k.Name, Access: k.Access, Path: k.Path, Catalog: k.Catalog, Delegate: k.Delegate}
+	return &Principal{
+		Kind:       KindKey,
+		ID:         k.ID,
+		Name:       k.Name,
+		Access:     k.Access,
+		Path:       k.Path,
+		Catalog:    k.Catalog,
+		Delegate:   k.Delegate,
+		Attributes: maps.Clone(k.Attributes),
+	}
 }
 
 // KeyStore creates, lists, revokes, and verifies API keys, which the access
@@ -71,6 +85,9 @@ type NewKeyRequest struct {
 	// Delegate asks for a delegate key (see Key.Delegate), which must be a
 	// write key: only writes record who they were made for.
 	Delegate bool `json:"delegate,omitempty"`
+	// Attributes fixes evaluation context attributes on evaluate requests (see
+	// Key.Attributes). Only evaluate keys may have them.
+	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
 // validate checks the request and normalizes its path.
@@ -87,6 +104,32 @@ func (r *NewKeyRequest) validate() error {
 	}
 	if r.Delegate && !r.Access.delegates() {
 		return errors.New("only write keys may be delegate keys")
+	}
+	if len(r.Attributes) == 0 {
+		r.Attributes = nil
+	} else {
+		if !r.Access.fixesAttributes() {
+			return errors.New("only evaluate keys may fix attributes")
+		}
+		const maxFixedAttributes = 64
+		if len(r.Attributes) > maxFixedAttributes {
+			return fmt.Errorf("attributes may have at most %d entries", maxFixedAttributes)
+		}
+		cleaned := make(map[string]string, len(r.Attributes))
+		for k, v := range r.Attributes {
+			name := strings.TrimSpace(k)
+			if name == "" || len(name) > 128 {
+				return errors.New("attribute names must be between 1 and 128 characters")
+			}
+			if name != k {
+				return fmt.Errorf("attribute name %q must not have surrounding whitespace", k)
+			}
+			if len(v) > 256 {
+				return fmt.Errorf("attribute %q value must be at most 256 characters", k)
+			}
+			cleaned[name] = v
+		}
+		r.Attributes = cleaned
 	}
 	if err := storage.ValidateChamberPath(r.Path); err != nil {
 		return fmt.Errorf("path %q: %w", r.Path, err)
@@ -114,15 +157,16 @@ func (s *KeyStore) Create(ctx context.Context, req NewKeyRequest, createdBy stri
 		return Key{}, "", err
 	}
 	key := Key{
-		ID:        id,
-		Name:      req.Name,
-		Access:    req.Access,
-		Path:      req.Path,
-		Catalog:   req.Catalog,
-		CreatedAt: time.Now().UTC(),
-		CreatedBy: createdBy,
-		Delegate:  req.Delegate,
-		Hash:      hashSecret(secret),
+		ID:         id,
+		Name:       req.Name,
+		Access:     req.Access,
+		Path:       req.Path,
+		Catalog:    req.Catalog,
+		CreatedAt:  time.Now().UTC(),
+		CreatedBy:  createdBy,
+		Delegate:   req.Delegate,
+		Attributes: maps.Clone(req.Attributes),
+		Hash:       hashSecret(secret),
 	}
 	_, err = s.log.change(ctx, createdBy, func(*AccessState) ([]*Entry, error) {
 		return []*Entry{{Kind: EntryKeyCreated, Key: &key}}, nil
@@ -131,6 +175,7 @@ func (s *KeyStore) Create(ctx context.Context, req NewKeyRequest, createdBy stri
 		return Key{}, "", err
 	}
 	key.Hash = ""
+	key.Attributes = maps.Clone(key.Attributes)
 	return key, KeyPrefix + id + "_" + secret, nil
 }
 
@@ -143,6 +188,7 @@ func (s *KeyStore) List(ctx context.Context) ([]Key, error) {
 	list := make([]Key, 0, len(keys))
 	for _, k := range keys {
 		k.Hash = ""
+		k.Attributes = maps.Clone(k.Attributes)
 		list = append(list, k)
 	}
 	slices.SortFunc(list, func(a, b Key) int {
@@ -192,6 +238,7 @@ func (s *KeyStore) Verify(ctx context.Context, token string) (*Key, error) {
 	if !found || subtle.ConstantTimeCompare([]byte(key.Hash), []byte(hashSecret(secret))) != 1 {
 		return nil, ErrInvalidKey
 	}
+	key.Attributes = maps.Clone(key.Attributes)
 	return &key, nil
 }
 
