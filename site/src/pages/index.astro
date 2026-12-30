@@ -1,0 +1,170 @@
+---
+import '@fontsource-variable/atkinson-hyperlegible-mono/wght.css';
+import '@fontsource-variable/atkinson-hyperlegible-next/wght.css';
+import '../styles/landing.css';
+import ThemeProvider from '@astrojs/starlight/components/ThemeProvider.astro';
+import { Image } from 'astro:assets';
+import screenshotDark from '../../../docs/assets/ui-chamber-dark.webp';
+import screenshotLight from '../../../docs/assets/ui-chamber-light.webp';
+import Hero from '../landing/Hero.astro';
+import Inheritance from '../landing/Inheritance.astro';
+import Samples from '../landing/Samples.astro';
+
+const title = 'realm: open-source feature flags that you run yourself';
+const description =
+  'Roll a feature out to one customer or a few percent at a time, from a feature-flag server you host. Go and TypeScript SDKs, inheritance, and a web UI. Apache 2.0.';
+const url = Astro.site;
+const picture = new URL('/og.png', url);
+const screenshots = [
+  { theme: 'light', src: screenshotLight },
+  { theme: 'dark', src: screenshotDark },
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={url} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={url} />
+    <meta property="og:image" content={picture} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <ThemeProvider />
+    <noscript>
+      <style>
+        .code pre[hidden] {
+          display: block;
+        }
+        .tabs {
+          display: none !important;
+        }
+      </style>
+    </noscript>
+  </head>
+  <body>
+    <Hero />
+    <main>
+      <section class="band" id="sdks">
+        <div class="in two">
+          <div>
+            <h2>Your app asks its own memory, not the network</h2>
+            <dl>
+              <dt>Reads are local</dt>
+              <dd>The Go and Node SDKs keep a copy of your flags and evaluate them in your process.</dd>
+              <dt>Changes are live</dt>
+              <dd>The server streams each change to connected SDKs. If a stream can't stay open, they poll.</dd>
+              <dt>An outage doesn't take your flags</dt>
+              <dd>When an SDK can't reach realm, your app keeps the values it has.</dd>
+              <dt>Browsers never see the rules</dt>
+              <dd>They say who is asking, and get back values.</dd>
+            </dl>
+          </div>
+          <Samples />
+        </div>
+      </section>
+
+      <section class="band gold" id="inheritance">
+        <Inheritance />
+      </section>
+
+      <section class="band fog">
+        <div class="in">
+          <h2>Anyone on the team can read a flag</h2>
+          <p class="lead">
+            Each flag is drawn as a flag, with a stripe for each rule, beside a sentence that says who gets what. Before a
+            change is saved you see exactly what it does, and every chamber keeps a history to restore from.
+          </p>
+          <div class="shot">
+            {
+              screenshots.map(({ theme, src }) => (
+                <Image
+                  class={theme}
+                  src={src}
+                  widths={[780, 1100, 1240, src.width]}
+                  sizes="(min-width: 1320px) 1240px, 92vw"
+                  alt="The realm web UI showing five flags in the /prod chamber, each drawn with a stripe for each rule beside a sentence that says who gets which value"
+                />
+              ))
+            }
+          </div>
+        </div>
+      </section>
+
+      <section class="band" id="run">
+        <div class="in">
+          <h2>One binary, on storage you already have</h2>
+          <p class="lead">
+            The server, the web UI, and the CLI are the same program. With Postgres or etcd, run as many replicas as you
+            like. With S3, Google Cloud Storage, BoltDB, or files, run one.
+          </p>
+          <div class="facts">
+            <div>
+              <b>10,000</b>
+              <p>
+                open streams in about a GiB of memory, from <a
+                  href="https://github.com/steviebps/realm/blob/master/docs/capacity.md">our load test</a
+                >
+              </p>
+            </div>
+            <div>
+              <b>$0</b>
+              <p>for sign-in with OIDC or GitHub, roles, API keys, and a signed access log</p>
+            </div>
+            <div>
+              <b>None</b>
+              <p>of your usage data is collected</p>
+            </div>
+            <div>
+              <b>Apache 2.0</b>
+              <p>for all of it, with no paid edition</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="band fog">
+        <div class="in">
+          <h2>Is realm right for you?</h2>
+          <div class="fit">
+            <div>
+              <h3>Choose realm if</h3>
+              <ul>
+                <li>You want your flags on your own servers</li>
+                <li>Your services run on Go or Node, with browsers or React in front</li>
+                <li>Many tenants, regions, or locations share most of their settings</li>
+                <li>People who don't write code need to change flags safely</li>
+              </ul>
+            </div>
+            <div>
+              <h3>Choose something else if</h3>
+              <ul>
+                <li>You want a vendor to run it for you today</li>
+                <li>
+                  You need a native SDK for another language. Until there is one, those apps ask the server over HTTP
+                </li>
+                <li>You need built-in statistics for A/B tests</li>
+                <li>You need a 1.0 release. realm isn't there yet</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="in">
+        <a href="/docs/">Docs</a>
+        <a href="https://github.com/steviebps/realm/releases">Releases</a>
+        <a href="https://github.com/steviebps/realm/issues">Issues</a>
+        <a href="https://github.com/steviebps/realm/blob/master/CONTRIBUTING.md">Contribute</a>
+        <a href="https://github.com/steviebps/realm/blob/master/LICENSE.txt">License</a>
+      </div>
+    </footer>
+  </body>
+</html>

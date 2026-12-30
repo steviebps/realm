@@ -9,6 +9,7 @@ realm
 realm.exe
 .realm
 docs
+site
 *.md
 Dockerfile
 .dockerignore

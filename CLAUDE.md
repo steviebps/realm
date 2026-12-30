@@ -13,6 +13,7 @@ beside the code it is about:
 | `auth/` | `auth/CLAUDE.md`: principals, keys, grants, and the access log |
 | `sdk/` | `sdk/CLAUDE.md`: the API's contract and the conformance cases |
 | `sdk/typescript/` | `sdk/typescript/CLAUDE.md`: the TypeScript SDK and its tests |
+| `site/` | `site/CLAUDE.md`: the website and its tests |
 
 Read a directory's file before you change anything there. Claude Code loads
 it only when its Read tool opens a file there, not when a shell command
@@ -73,6 +74,7 @@ examples, and tests; use generic terms (tenant, location, service).
 | `sdk/conformance/` | Cases the Go and TypeScript tests both run. More: `sdk/CLAUDE.md` |
 | `http/` | The server: its handler, the chamber read and write modules, errors and responses, streams, evaluation, the auth middleware, and UI serving. More: `http/CLAUDE.md` |
 | `http/realm-ui/` | The React UI. More: `http/realm-ui/CLAUDE.md` |
+| `site/` | The website, realmflags.com: a landing page, and the guides of `docs/guide/` as pages. More: `site/CLAUDE.md` |
 | `api/response.go` | Shared HTTP response envelope |
 | `trace/otel.go` | OpenTelemetry setup |
 | `helper/logging/` | zerolog `TracedLogger` (context-aware, trace-correlated) |
@@ -97,6 +99,7 @@ make run          # go run . server --dev   (bigcache, port 8080)
 make tidy         # go mod tidy
 make sdk-test     # lint, typecheck, test, and build the TypeScript SDK
 make ui-test      # lint and test the React UI
+make site-test    # lint, typecheck, build, and test the website
 make e2e          # build, then scripts/e2e.sh against a real server
 ```
 
@@ -258,11 +261,12 @@ user.
 | No bare `log`, `log/slog`, `fmt.Print*`, `print`, or `os.Stdout` / `os.Stderr` outside the loggers and `scripts/` | golangci-lint: depguard `logging`, forbidigo | `make lint` |
 | No assertion or mock library | golangci-lint: depguard `test-libraries` (a list: a library it does not name passes) | `make lint` |
 | Every exported Go name, interface method, and package has a doc comment that starts with the name (what it says is review's) | golangci-lint: revive `exported`, `package-comments` | `make lint` |
-| An exception to a check names the check and gives its reason, and one that excuses nothing is reported | nolintlint; sleepcheck; ESLint's `--report-unused-disable-directives` | `make lint`, `make sdk-test`, `make ui-test` |
+| An exception to a check names the check and gives its reason, and one that excuses nothing is reported | nolintlint; sleepcheck; ESLint's `--report-unused-disable-directives` | `make lint`, `make sdk-test`, `make ui-test`, `make site-test` |
 | In `http/`, a failed request is answered by `respondErr`, and any other through `respond.go`, whose `handle…` functions take no status | golangci-lint: forbidigo, with the files that own a status in `.golangci.yml` and each other place under a `//nolint:forbidigo` with its reason | `make lint` |
 | In `http/`, storage changes only in `write.go` (chambers) and `meta.go` (`UpdateJSON` of metadata) | golangci-lint: forbidigo | `make lint` |
 | The UI calls the API only through `request` | ESLint, `http/realm-ui/eslint.config.js` | `make ui-test` |
-| No non-null assertions in TypeScript | ESLint, both configs | `make sdk-test`, `make ui-test` |
+| No non-null assertions in TypeScript | ESLint, all three configs | `make sdk-test`, `make ui-test`, `make site-test` |
+| Every guide in `docs/guide/` is a page of the website, and every link there leads somewhere | `site/test/` | `make site-test` |
 | Go types, `types.ts`, the wire schema, and `openapi.json` agree with each other and with the server | the suites `sdk/CLAUDE.md` names | `make test`, `make sdk-test`, `make ui-test`, `make e2e` |
 | The SDKs evaluate, resolve, and refresh alike | the cases of `sdk/conformance/`, run by both | `make test`, `make sdk-test` |
 | Flag reads do not allocate | `testing.AllocsPerRun` tests in `pkg` and `internal/evaluations`; the `alloc-guard` agent for benchmarks | `make test` |
@@ -311,6 +315,9 @@ reason.
    `make stress PKG=… RUN=…` for each package whose tests it adds or edits;
    `make sdk-test` or `make ui-test` when the change reaches the TypeScript
    SDK or the UI;
+   `make site-test` when it reaches `site/`, or what the website shows
+   (`docs/guide/`, `docs/assets/`, a README, or the TypeScript SDK's
+   evaluation);
    `make test-backends` for a change in `pkg/storage/`, `http/`, or
    `webhooks/`;
    `make e2e` for a change to evaluation, the HTTP API, the CLI, or an
@@ -320,7 +327,7 @@ reason.
    - `make test-race` and `make lint`, to completion: they walk every
      directory, and fail if an `npm ci` is replacing a `node_modules`
      meanwhile;
-   - then `make ui-test`; `make test-backends` and the `make stress` runs,
+   - then `make ui-test`; `make site-test`; `make test-backends` and the `make stress` runs,
      one after another; and `make sdk-test`, then `make e2e` (in that order,
      because both reinstall `sdk/typescript`'s modules).
 

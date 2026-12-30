@@ -7,7 +7,7 @@ day-to-day workflow, and the conventions the codebase follows.
 
 - **Go** 1.27.3+, the version `go.mod` requires (CI uses the same).
 - **Node** and npm, for the web UI (`http/realm-ui`), the TypeScript SDK
-  (`sdk/typescript`), and `make e2e`: a current release of a line CI runs
+  (`sdk/typescript`), the website (`site`), and `make e2e`: a current release of a line CI runs
   (each job's `node-version` in `.github/workflows/ci.yml`).
 - Nothing to install for `make lint`: the first time, it builds the
   golangci-lint version in `.golangci-lint-version`, the one CI runs, into
@@ -66,6 +66,7 @@ Common tasks are in the `Makefile` (`make help` lists them):
 | `make lint` | `golangci-lint run` (config in `.golangci.yml`), then `scripts/sleepcheck` (no test sleeps on the real clock) |
 | `make sdk-test` | lint, typecheck, test, and build the TypeScript SDK |
 | `make ui-test` | lint and test the web UI |
+| `make site-test` | lint, typecheck, build, and test the website |
 | `make e2e` | build realm, then run `scripts/e2e.sh` against a real server |
 | `make vuln` | `govulncheck ./...` |
 | `make fmt` | `gofmt -w -s .` |
@@ -81,8 +82,8 @@ make test-race
 make lint
 ```
 
-and whichever of `make sdk-test`, `make ui-test`, `make test-backends`, and
-`make e2e` the Verify step of "How a change is made" in `CLAUDE.md` names
+and whichever of `make sdk-test`, `make ui-test`, `make site-test`,
+`make test-backends`, and `make e2e` the Verify step of "How a change is made" in `CLAUDE.md` names
 for what the change touches.
 
 ## Code conventions

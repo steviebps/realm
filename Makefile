@@ -57,6 +57,10 @@ test-backends: ## Run what CI's postgres and etcd jobs run, against servers scri
 sdk-test: ## Lint, typecheck, and test the TypeScript SDK
 	cd sdk/typescript && npm ci && npm run lint && npm run typecheck && npm test && npm run build
 
+.PHONY: site-test
+site-test: ## Lint, typecheck, build, and test the website
+	cd site && npm ci && npm run lint && npm run typecheck && npm test
+
 .PHONY: e2e
 e2e: ## Run scripts/e2e.sh against a freshly built server
 	go build -o $(BINARY) .

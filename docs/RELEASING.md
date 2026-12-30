@@ -18,6 +18,8 @@ Pushing a tag such as `v0.3.0` runs `.github/workflows/release.yml`. It runs
 every CI check again on the tagged commit (`ci.yml`), and only if they pass
 does it publish the artifacts above, in parallel.
 
+The website is not part of a release: see [The website](#the-website).
+
 ## Versions
 
 realm follows [semantic versioning](https://semver.org). The Go module, the
@@ -196,3 +198,20 @@ is set up on npm. To turn it on:
 Releases then need no npm token. Versions released while the job was
 skipped are not on npm; the next tag publishes the SDK at that tag's
 version.
+
+## The website
+
+Cloudflare builds `site/` and publishes it at <https://realmflags.com> on every
+push to `master`, so the guides there can be ahead of the last release. It
+builds a preview of every other branch.
+
+To set it up, once:
+
+1. Add `realmflags.com` to a Cloudflare account, and use Cloudflare's name
+   servers for it.
+2. Under Workers & Pages, create a Worker from this repository, named
+   `realmflags`, as `site/wrangler.jsonc` names it.
+3. In its build settings, set the root directory to `site`, the build command
+   to `npm run build`, and the deploy command to `npx wrangler deploy`. Leave
+   the build watch paths at their default, every file: the site is also made
+   of files outside `site/`.

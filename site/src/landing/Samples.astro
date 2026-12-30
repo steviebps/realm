@@ -1,0 +1,39 @@
+---
+import { samples } from './samples';
+
+const id = (label: string) => label.toLowerCase();
+---
+
+<div class="code">
+  <div class="tabs" id="tabs" role="tablist" aria-label="Language">
+    {
+      samples.map(({ label }, i) => (
+        <button
+          type="button"
+          role="tab"
+          id={`tab-${id(label)}`}
+          aria-controls={`sample-${id(label)}`}
+          aria-selected={i === 0 ? 'true' : 'false'}
+          tabindex={i === 0 ? 0 : -1}
+        >
+          {label}
+        </button>
+      ))
+    }
+  </div>
+  {
+    samples.map(({ label, before, read, after }, i) => (
+      <pre
+        id={`sample-${id(label)}`}
+        role="tabpanel"
+        aria-labelledby={`tab-${id(label)}`}
+        tabindex="0"
+        hidden={i > 0}
+      ><code>{before}<mark>{read}</mark>{after}</code></pre>
+    ))
+  }
+</div>
+
+<script>
+  import './tabs';
+</script>
