@@ -98,7 +98,9 @@ than Postgres and etcd, run one replica, and streams do not resume.
 Each feature's design is in `design/`: [targeting](design/targeting.md),
 [auth](design/auth.md), [evaluation](design/evaluation.md),
 [subtree](design/subtree.md), [constraints](design/constraints.md),
-[monitoring](design/monitoring.md), and [webhooks](design/webhooks.md).
+[monitoring](design/monitoring.md), and [webhooks](design/webhooks.md). What
+they have in common, and which side realm takes when two goals conflict, is in
+[principles](design/principles.md).
 
 ## Data model
 

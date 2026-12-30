@@ -44,8 +44,9 @@ by streaming (SSE) or polling; browsers ask the server
 OIDC / GitHub sign-in with roles, every change to which is an entry of a
 signed access log. Storage is pluggable; Postgres and etcd are safe for
 many replicas. `docs/ARCHITECTURE.md` says what is built ("What is built")
-and how each part works, `docs/design/` holds each feature's design, and
-`docs/guide/` says how to use them.
+and how each part works, `docs/design/` holds each feature's design and the
+principles they share (`principles.md`), and `docs/guide/` says how to use
+them.
 
 **Not yet built:** subtrees in the evaluation endpoint; with backends other
 than Postgres and etcd, run one replica, and streams do not resume.
@@ -282,8 +283,10 @@ reason.
 1. **Size it.** *Small* is a bug fix, a dependency bump, or a change a recipe
    covers: go on. *Large* is a new concept, or a change to what a design doc
    says: write or amend the doc in `docs/design/`. *Medium* is everything
-   else: plan in chat (the files, the order, how you will verify it). Go on
-   with a medium or large change once the user approves its plan or doc.
+   else: plan in chat (the files, the order, how you will verify it). When
+   neither the user nor a design doc has decided what a medium or large change
+   does, first run the `test-an-idea` skill. Go on with a medium or large
+   change once the user approves its plan or doc.
 2. **Red first.** A bug fix starts from a test that goes red on the bug. New
    behavior the contract covers starts from its new cases (conformance
    cases, schema, `openapi.json` operations), red in every suite that runs
