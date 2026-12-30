@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/steviebps/realm/auth"
+	"github.com/steviebps/realm/auth/authtest"
 	"github.com/steviebps/realm/pkg/storage"
 )
 
@@ -38,15 +40,15 @@ func isolateConfig(t *testing.T) (userPath, systemPath string) {
 	return userPath, systemPath
 }
 
-// testCmd returns a command with the global flags realm's commands read,
-// parsed from args. rootCmd is not used because cobra keeps flag values
-// between executions.
+// testCmd stands in for rootCmd, which keeps flag values between executions.
 func testCmd(t *testing.T, args ...string) *cobra.Command {
 	t.Helper()
 	cmd := &cobra.Command{Use: "test"}
 	cmd.Flags().String("config", "", "")
 	cmd.Flags().String("address", "", "")
 	cmd.Flags().String("token", "", "")
+	cmd.Flags().String("port", "", "")
+	cmd.Flags().Bool("dev", false, "")
 	if err := cmd.Flags().Parse(args); err != nil {
 		t.Fatal(err)
 	}
@@ -131,19 +133,20 @@ func TestLoadConfigNamedFileMustExist(t *testing.T) {
 	}
 }
 
-// TestSampleConfigOpensStorage checks that the server can open the storage of
-// configs/realm.json, the sample config that docs/guide/server.md starts from
-// and that release archives ship, read as `realm server --config` reads it.
-// Its storage path is resolved below an empty directory, where ./.realm does
-// not exist yet, as in a fresh checkout.
-func TestSampleConfigOpensStorage(t *testing.T) {
+func TestSampleConfigs(t *testing.T) {
+	t.Run("realm.json", func(t *testing.T) { testSampleConfig(t, "realm.json", true) })
+	t.Run("realm.dev.json", func(t *testing.T) { testSampleConfig(t, "realm.dev.json", false) })
+}
+
+func testSampleConfig(t *testing.T, name string, requiresAuth bool) {
 	ctx := context.Background()
-	sample := filepath.Join("..", "configs", "realm.json")
+	sample := filepath.Join("..", "configs", name)
 	config, _, err := loadConfig(testCmd(t, "--config", sample))
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := config.Server
+	// a path whose parent does not exist yet, as in a fresh checkout
 	server.StorageOptions["path"] = filepath.Join(t.TempDir(), server.StorageOptions["path"])
 
 	chambers, err := storage.Open(ctx, server.StorageType, server.StorageOptions, server.Inheritable)
@@ -158,6 +161,21 @@ func TestSampleConfigOpensStorage(t *testing.T) {
 	root, err := chambers.Store().Get(ctx, "/")
 	if err != nil || string(root.Value) != `{"rules":{}}` {
 		t.Errorf("root = %v, %v; want the empty chamber Open creates", root, err)
+	}
+
+	if (server.Auth != nil) != requiresAuth {
+		t.Fatalf("auth = %v, want it set: %v", server.Auth, requiresAuth)
+	}
+	if server.Auth == nil {
+		return
+	}
+	if _, err := auth.New(ctx, *server.Auth, chambers.Store()); err == nil {
+		t.Error("the server started without the secrets its config refers to")
+	}
+	t.Setenv("REALM_SECRET", authtest.Secret)
+	t.Setenv("REALM_ADMIN_KEY_HASH", authtest.AdminKeyHash)
+	if _, err := auth.New(ctx, *server.Auth, chambers.Store()); err != nil {
+		t.Errorf("auth with the secrets set: %v", err)
 	}
 }
 

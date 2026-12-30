@@ -1,0 +1,15 @@
+{
+    "client": {
+        "address": "http://localhost:8080"
+    },
+    "server": {
+        "storage": "cacheable",
+        "port": "8080",
+        "inheritable": true,
+        "options": {
+            "cache": "bigcache",
+            "source": "file",
+            "path": "./.realm"
+        }
+    }
+}

@@ -82,6 +82,9 @@ type ServerConfig struct {
 	// every view again (a duration such as "6h", the default; "0" sends it
 	// every view each time).
 	ResumeStreamsFor string `json:"resumeStreamsFor,omitempty"`
+	// HostnameHeader names this server's host in the X-Realm-Hostname header
+	// of every response, to anyone who can reach the server (default false).
+	HostnameHeader bool `json:"hostnameHeader,omitempty"`
 }
 
 // ClientConfig is the "client" section of the config file: the server the

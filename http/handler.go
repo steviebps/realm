@@ -83,6 +83,9 @@ type HandlerConfig struct {
 	// Only storage that keeps a history of its changes (see
 	// [storage.Resumable]) can resume them.
 	ResumeStreamsFor time.Duration
+	// HostnameHeader names this server's host in the X-Realm-Hostname header
+	// of every response, those to unauthenticated requests included.
+	HostnameHeader bool
 	// Version is the realm version of this server. A client that reconnects
 	// from a server of another version, which may build views differently, is
 	// sent every view.
@@ -151,7 +154,7 @@ func handle(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator, mu
 	timeoutHandler := wrapWithTimeout(withCORS(evaluatePrefix, withPrincipal(authn, mux)), hc.RequestTimeout)
 	// One span per request, around authentication too, so refused requests
 	// are traced and measured like the rest.
-	instrumented := otelhttp.NewHandler(wrapCommonHandler(timeoutHandler), "realm",
+	instrumented := otelhttp.NewHandler(wrapCommonHandler(timeoutHandler, hc.HostnameHeader), "realm",
 		otelhttp.WithFilter(traced),
 		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
 			return r.Method + " " + routeOf(r.URL.Path)
@@ -283,7 +286,7 @@ func announcer(brk *broker, hooks *webhooks.Webhooks) func(storage.Revision) {
 
 // routes are the registered route prefixes, used to name spans with low
 // cardinality.
-var routes = []string{"/v1/chambers/", "/v1/evaluate/", "/v1/history/", "/v1/catalog", "/v1/auth/", "/v1/keys", "/v1/access", openAPIPath, wireSchemaPath, docsPath, "/ui/"}
+var routes = []string{"/v1/chambers/", "/v1/evaluate/", "/v1/history/", "/v1/catalog", "/v1/auth/", "/v1/keys", "/v1/grants", "/v1/access", openAPIPath, wireSchemaPath, docsPath, "/ui/"}
 
 // routeOf returns the route prefix serving path, or "other".
 func routeOf(path string) string {
@@ -340,7 +343,7 @@ func isWatchRequest(r *http.Request) bool {
 	return false
 }
 
-func wrapCommonHandler(next http.Handler) http.Handler {
+func wrapCommonHandler(next http.Handler, hostnameHeader bool) http.Handler {
 	meter := otel.Meter("github.com/steviebps/realm")
 	apiCounter, _ := meter.Int64Counter(
 		"handler.counter",
@@ -348,7 +351,10 @@ func wrapCommonHandler(next http.Handler) http.Handler {
 		metric.WithUnit("{call}"),
 	)
 
-	hostname, _ := os.Hostname()
+	var hostname string
+	if hostnameHeader {
+		hostname, _ = os.Hostname() // without one, there is no header
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if info := requestInfoFrom(r.Context()); info != nil {
 			info.span = trace.SpanContextFromContext(r.Context())

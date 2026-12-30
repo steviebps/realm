@@ -10,6 +10,10 @@
             "cache": "bigcache",
             "source": "file",
             "path": "./.realm"
+        },
+        "auth": {
+            "secret": "${REALM_SECRET}",
+            "adminKeyHashes": ["${REALM_ADMIN_KEY_HASH}"]
         }
     }
 }

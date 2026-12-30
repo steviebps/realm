@@ -79,6 +79,19 @@ var SourcableStorageOptions = map[string]StorageCreator{
 	"boltdb":   NewBoltStorage,
 }
 
+// optionNames are the options each storage type reads; Open refuses any other.
+// cacheable also reads those of its cache and its source (see knownOptions).
+var optionNames = map[string][]string{
+	"file":      {"path"},
+	"bigcache":  {"shards", "life_window", "clean_window"},
+	"gcs":       {"bucket", "prefix", "endpoint"},
+	"s3":        {"bucket", "region", "prefix", "endpoint", "force_path_style"},
+	"boltdb":    {"path"},
+	"postgres":  {"url", "max_conns"},
+	"etcd":      {"endpoints", "prefix", "username", "password", "ca_file", "cert_file", "key_file"},
+	"cacheable": {"cache", "source"},
+}
+
 // ValidatePath ensures the provided path is valid: no parent references are
 // allowed. Its error wraps ErrInvalidPath.
 func ValidatePath(path string) error {
