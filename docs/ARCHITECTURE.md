@@ -786,9 +786,9 @@ draining). `realm health` (`cmd/health.go`), the container image's
 `HEALTHCHECK`, asks the server on its own machine for `/healthz`.
 
 The outermost handler, `withLifecycle` (`http/lifecycle.go`), runs around
-everything else, tracing included. It sets per-request deadlines: the request
-must arrive within the request timeout and the response be taken within 20
-seconds more. `http.Server.ReadTimeout` and `WriteTimeout` stay unset, because
+everything else, tracing included. It sets per-request deadlines: a request's
+body must arrive within the request timeout, and the response be taken within
+`responseWriteGrace` more. `http.Server.ReadTimeout` and `WriteTimeout` stay unset, because
 they would also cut off watch streams; streams lift the read deadline once
 their request is read and bound each write instead. It also gives each request
 an ID (`X-Request-Id`, reused from a proxy when safe) and a logger carrying it,
