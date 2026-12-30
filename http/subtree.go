@@ -104,7 +104,11 @@ func (s *subtrees) list(ctx context.Context, root string) (listing, error) {
 // change announced (see sharedViews) and must not change it.
 func (s *subtrees) sharedList(ctx context.Context, root string) (listing, error) {
 	return shared(ctx, s.views, func(g *viewGeneration) map[string]*sharedCall[listing] { return g.listings }, root, func(ctx context.Context, _ *viewGeneration) (listing, error) {
-		return s.list(ctx, root)
+		listed, err := s.list(ctx, root)
+		if err != nil && !errors.Is(err, storage.ErrSubtreeTooLarge) {
+			logging.Ctx(ctx).WarnCtx(ctx).Str("root", root).Str("error", err.Error()).Msg("subtree streams could not list the subtree; they will retry")
+		}
+		return listed, err
 	})
 }
 

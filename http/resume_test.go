@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/internal/evaluations/evaluationstest"
 	"github.com/steviebps/realm/pkg/storage"
 )
@@ -975,6 +976,34 @@ func TestPositionWaitsForChanges(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestFailedListingIsLogged verifies that a failure to list the subtree again,
+// which leaves the streams of it stale, is logged as a warning.
+func TestFailedListingIsLogged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs lockedBuffer
+		s := newHistoryStore(t)
+		h, err := NewHandler(logging.New(&logs).WithContext(t.Context()), HandlerConfig{Chambers: storage.NewChambers(s, true)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, _ := openStreamOf(t, httptest.NewTestServer(t, h).Client(), tenants)
+		eventsUntil(t, events, "synced")
+
+		s.failLists.Store(true)
+		s.release(true)
+		synctest.Wait()
+		var warnings []string
+		for _, line := range logs.lines(t) {
+			if line["level"] == "warn" {
+				warnings = append(warnings, fmt.Sprint(line["root"], " ", line["error"]))
+			}
+		}
+		if want := []string{"/prod/tenants/ storage unavailable"}; !slices.Equal(warnings, want) {
+			t.Errorf("warned of %q, want %q", warnings, want)
+		}
+	})
 }
 
 // TestResumedStreamGoesOn verifies that a stream that resumed goes on as any
