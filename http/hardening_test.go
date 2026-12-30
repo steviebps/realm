@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -309,6 +310,25 @@ func TestParentReferencesAreBadRequests(t *testing.T) {
 		res, out := do(t, req.method, srv.URL+req.path, req.body, nil)
 		if res.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s %s = %d %v, want 400", req.method, req.path, res.StatusCode, out.Errors)
+		}
+	}
+}
+
+// TestHostnameHeader checks that responses, which anyone may ask for, name
+// the server's host only when it is told to.
+func TestHostnameHeader(t *testing.T) {
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Skipf("this machine has no host name: %v", err)
+	}
+	for on, want := range map[bool]string{false: "", true: hostname} {
+		h, err := NewHandler(t.Context(), HandlerConfig{Chambers: storage.NewChambers(newBigCache(t), false), HostnameHeader: on})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, _ := serve(t, h, http.MethodGet, "/healthz", nil)
+		if got := res.Header.Get("X-Realm-Hostname"); got != want {
+			t.Errorf("HostnameHeader %v: X-Realm-Hostname = %q, want %q", on, got, want)
 		}
 	}
 }

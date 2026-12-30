@@ -90,12 +90,9 @@ func runServer(cmd *cobra.Command) error {
 	if portStr == "" {
 		portStr = serverConfig.Port
 	}
-	if portStr == "" {
-		portStr = defaultPort
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
-		return fmt.Errorf("invalid port %q: want a number from 1 to 65535", portStr)
+	port, err := listenPort(portStr)
+	if err != nil {
+		return err
 	}
 
 	if (serverConfig.CertFile == "") != (serverConfig.KeyFile == "") {
@@ -109,7 +106,7 @@ func runServer(cmd *cobra.Command) error {
 		}
 	}
 
-	logger.InfoCtx(ctx).Str("port", portStr).Str("certFile", serverConfig.CertFile).Str("keyFile", serverConfig.KeyFile).Str("storage", serverConfig.StorageType).Bool("inheritable", serverConfig.Inheritable).Bool("debug", debug).Msg("server options")
+	logger.InfoCtx(ctx).Str("port", strconv.Itoa(port)).Str("certFile", serverConfig.CertFile).Str("keyFile", serverConfig.KeyFile).Str("storage", serverConfig.StorageType).Bool("inheritable", serverConfig.Inheritable).Bool("debug", debug).Msg("server options")
 
 	if len(serverConfig.StorageOptions) > 0 {
 		logger.DebugCtx(ctx).Any("options", redactOptions(serverConfig.StorageOptions)).Msg("storage options")
@@ -151,7 +148,7 @@ func runServer(cmd *cobra.Command) error {
 		return err
 	}
 	executable, _ := os.Executable() // buildVersion reports that it cannot read it
-	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: requestTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: realmhttp.StreamDrain{Start: drainStreams, Period: drainPeriod}, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression, ResumeStreamsFor: resumeFor, Version: buildVersion(ctx, Version, executable), Webhooks: hooks})
+	handler, err := realmhttp.NewHandler(ctx, realmhttp.HandlerConfig{Chambers: chambers, RequestTimeout: requestTimeout, Auth: serverConfig.Auth, Draining: draining, StreamDrain: realmhttp.StreamDrain{Start: drainStreams, Period: drainPeriod}, MaxStreams: serverConfig.MaxStreams, MaxSubtreeChambers: serverConfig.MaxSubtreeChambers, DisableSubtreeCompression: serverConfig.DisableSubtreeCompression, ResumeStreamsFor: resumeFor, HostnameHeader: serverConfig.HostnameHeader, Version: buildVersion(ctx, Version, executable), Webhooks: hooks})
 	if err != nil {
 		return err
 	}
@@ -182,14 +179,18 @@ func runServer(cmd *cobra.Command) error {
 	}
 	drainOnShutdown(server, drainStreams)
 
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	logger.InfoCtx(ctx).Msgf("Listening on port %d", port)
 	served := make(chan error, 1)
 	go func() {
-		logger.InfoCtx(ctx).Msgf("Listening on port %d", port)
 		if certs == nil {
-			served <- server.ListenAndServe()
+			served <- server.Serve(listener)
 		} else {
 			// the certificate comes from TLSConfig.GetCertificate
-			served <- server.ListenAndServeTLS("", "")
+			served <- server.ServeTLS(listener, "", "")
 		}
 	}()
 
@@ -248,7 +249,20 @@ func shutdown(ctx context.Context, server *http.Server, wait time.Duration) erro
 	return server.Close()
 }
 
-const defaultPort = "8080"
+const defaultPort = 8080
+
+// listenPort returns the port that setting, --port's or the config file's,
+// asks for, or defaultPort when it is "".
+func listenPort(setting string) (int, error) {
+	if setting == "" {
+		return defaultPort, nil
+	}
+	port, err := strconv.Atoi(setting)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("invalid port %q: want a number from 1 to 65535", setting)
+	}
+	return port, nil
+}
 
 // serverErrorLog routes what net/http logs itself (failed TLS handshakes,
 // accept errors, misuse of a ResponseWriter) into the structured log.

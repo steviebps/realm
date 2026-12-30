@@ -30,6 +30,15 @@ replicas. With any other, run one server.
   writes, and reconnects when it stops answering for 10 seconds. That connection
   cannot go through a pooler in transaction mode, such as PgBouncer's
   `pool_mode = transaction`. Use session mode or connect directly.
+- An attempt to connect to the database is given up after 5 seconds. To wait
+  longer, set `connect_timeout` in `url`, or `PGCONNECT_TIMEOUT`, in seconds.
+- Each replica opens up to `max_conns` connections, and the one for `LISTEN`
+  beside them. By default `max_conns` is the larger of 4 and the number of the
+  host's CPUs, which a container's CPU limit does not lower: a replica limited
+  to 1 CPU on a 64-CPU host may open 64. Set it so that all your replicas
+  together, `replicas × (max_conns + 1)`, stay below the database's
+  `max_connections` (100 by default), with room for the extra replicas of a
+  rolling update and for the database's other clients.
 - The first start creates the tables, which needs `CREATE` on the schema.
   After that, `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on them are enough.
 - Unless your server, database, role, or URL sets them, sessions use
@@ -116,6 +125,12 @@ server has not caught up with the changes in `postgres` or `etcd` for 30
 seconds, and while the server drains for shutdown. It checks storage at most
 once a second, however often it is probed.
 
+Where a probe has to be a command, use `realm health`. It asks `/readyz` of the
+server on the same machine, at the port in the config file, and exits with
+status 1 when the server is not ready. The
+[container image](server.md#docker) runs it as its health check, which Docker
+uses and Kubernetes does not.
+
 ## Shutdown
 
 On `SIGTERM` the server:
@@ -128,7 +143,8 @@ On `SIGTERM` the server:
 3. lets in-flight requests finish, then closes the connections still open,
    whose clients stopped reading.
 
-Keep `terminationGracePeriodSeconds` above `shutdownDelay` + 25s.
+Keep `terminationGracePeriodSeconds`, or Docker's `--stop-timeout`, above
+`shutdownDelay` + 25s.
 
 ## Logs
 

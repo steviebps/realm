@@ -25,7 +25,7 @@ binary is three things at once:
 
 - **Server** — stores flag definitions and serves them over HTTP at
   `/v1/chambers/…`, with an embedded React UI at `/ui/`.
-- **CLI** — `realm server` and `realm client {get,put,list,delete}`.
+- **CLI** — `realm server`, `realm health`, and `realm client {get,put,list,delete}`.
 - **Go SDK** — an importable library (`github.com/steviebps/realm/pkg`) that an
   application embeds to read flags, with a local snapshot kept current by
   streaming or polling.
@@ -60,7 +60,7 @@ examples, and tests; use generic terms (tenant, location, service).
 | Path | Role |
 |---|---|
 | `main.go` | Entry point → `cmd.Execute()` |
-| `cmd/` | Cobra CLI: `root.go`, `server.go`, `config.go`, `client*.go`, `generate.go` (`realm generate secret` / `admin-key` / `webhook-secret`) |
+| `cmd/` | Cobra CLI: `root.go`, `server.go`, `config.go`, `client*.go`, `health.go` (the image's health check), `generate.go` (`realm generate secret` / `admin-key` / `webhook-secret`) |
 | `pkg/` | Core domain + SDK (package `realm`): flags, targeting, constraints, chambers, and the `Realm` client with its snapshots and refresh. More: `pkg/CLAUDE.md` |
 | `pkg/storage/` | `Storage` interface + backends (`file`, `boltdb`, `bigcache`, `gcs`, `s3`, `postgres`, `etcd`) and the `cacheable` wrapper; `Chambers`, the one place chambers are read; `Update`, the one way to read-modify-write. More: `pkg/storage/CLAUDE.md` |
 | `internal/evaluations/` | The process-wide counters of `realm.flag.evaluations` (by flag and rule) that `pkg` and `http/evaluate.go` add to, observed when the meter provider collects; internal so SDK users cannot add to them. `evaluationstest/` collects them in tests |
@@ -100,7 +100,7 @@ make ui-test      # lint and test the React UI
 make e2e          # build, then scripts/e2e.sh against a real server
 ```
 
-The server needs a config unless in dev mode: `realm server --config ./configs/realm.json`,
+The server needs a config unless in dev mode: `realm server --config ./configs/realm.dev.json`,
 `$REALM_CONFIG`, or a default location (`cmd/config.go` `findConfig`). The CLI
 reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 

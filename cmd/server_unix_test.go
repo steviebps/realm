@@ -6,14 +6,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/steviebps/realm/auth/authtest"
+	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/webhooks"
 )
@@ -56,6 +62,61 @@ func (s *sharedStorage) Close(ctx context.Context) error {
 	return s.Transactional.Close(ctx)
 }
 
+// freePort returns a port that nothing listened on a moment ago.
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// serverTimeout ends a test whose server never starts, or never stops.
+const serverTimeout = 30 * time.Second
+
+// startServer runs the server cmd configures, and returns what it returns,
+// once ready receives. It fails the test when the server stops
+// first.
+func startServer(t *testing.T, cmd *cobra.Command, ready <-chan struct{}) (returned <-chan error) {
+	t.Helper()
+	t.Cleanup(func() { signal.Reset(syscall.SIGINT, syscall.SIGTERM) })
+	result := make(chan error, 1)
+	go func() { result <- runServer(cmd) }()
+	select {
+	case <-ready:
+	case err := <-result:
+		t.Fatalf("the server stopped early: %v", err)
+	case <-time.After(serverTimeout):
+		t.Fatal("the server did not get ready")
+	}
+	return result
+}
+
+// sendStop tells the server startServer started to stop, as an orchestrator
+// does.
+func sendStop(t *testing.T) {
+	t.Helper()
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// awaitStop waits until the server has returned, and checks that it returned
+// no error.
+func awaitStop(t *testing.T, returned <-chan error) {
+	t.Helper()
+	select {
+	case err := <-returned:
+		if err != nil {
+			t.Errorf("the server stopped with %v", err)
+		}
+	case <-time.After(serverTimeout):
+		t.Fatal("the server did not stop")
+	}
+}
+
 // TestShutdownStopsWebhooks checks that a server told to stop waits for its
 // webhooks to, before it closes the storage: they release their lease there,
 // and until they do, another server waits for it to lapse.
@@ -71,40 +132,75 @@ func TestShutdownStopsWebhooks(t *testing.T) {
 	}
 	t.Cleanup(func() { delete(storage.StorageOptions, "shared") })
 
-	ln, err := net.Listen("tcp", ":0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
+	port := freePort(t)
 	cmd := testCmd(t, "--config", writeConfig(t, filepath.Join(t.TempDir(), "realm.json"), fmt.Sprintf(
 		`{"server":{"port":"%d","storage":"shared","options":{"path":%q},"webhooks":[{"name":"site","url":"https://www.example.com/","paths":["/prod/"],"secret":%q}]}}`,
 		port, t.TempDir(), authtest.Ref(t, webhooks.NewSecret()))))
 
-	t.Cleanup(func() { signal.Reset(syscall.SIGINT, syscall.SIGTERM) })
-	returned := make(chan error, 1)
-	go func() { returned <- runServer(cmd) }()
-
-	timeout := time.After(30 * time.Second)
-	select {
-	case <-store.leased:
-	case err := <-returned:
-		t.Fatalf("the server stopped early: %v", err)
-	case <-timeout:
-		t.Fatal("the webhooks took no lease")
-	}
-	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-returned:
-		if err != nil {
-			t.Errorf("the server stopped with %v", err)
-		}
-	case <-timeout:
-		t.Fatal("the server did not stop")
-	}
+	returned := startServer(t, cmd, store.leased)
+	sendStop(t)
+	awaitStop(t, returned)
 	if err := <-store.closed; err != nil {
 		t.Errorf("as the storage closed: %v", err)
 	}
+}
+
+// awaitedLog is a log's output; written receives once a line holds text.
+type awaitedLog struct {
+	text    string
+	written chan struct{}
+}
+
+func (l *awaitedLog) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), l.text) {
+		select {
+		case l.written <- struct{}{}:
+		default: // an earlier line held it
+		}
+	}
+	return len(p), nil
+}
+
+// TestShutdownDrainsStreams checks that a server told to stop ends the streams
+// it holds open itself, so that their clients see them end and reconnect
+// elsewhere, rather than cutting them off once its wait for them is over.
+func TestShutdownDrainsStreams(t *testing.T) {
+	const streams = 3
+	port := freePort(t)
+	cmd := testCmd(t, "--dev", "--port", strconv.Itoa(port)) // drains at once
+	log := &awaitedLog{text: "Listening on port", written: make(chan struct{}, 1)}
+	cmd.SetContext(logging.New(log).WithContext(cmd.Context()))
+	returned := startServer(t, cmd, log.written)
+
+	// only ends a test whose streams would otherwise never
+	ctx, cancel := context.WithTimeout(t.Context(), serverTimeout)
+	defer cancel()
+	ended := make(chan error, streams)
+	for range streams {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/v1/chambers/?watch=true", port), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.Header.Get("Content-Type"); got != "text/event-stream" {
+			t.Fatalf("the server answered %s with %q, want a stream", res.Status, got)
+		}
+		go func() {
+			defer res.Body.Close()
+			// io.ErrUnexpectedEOF when the connection is cut off
+			_, err := io.Copy(io.Discard, res.Body)
+			ended <- err
+		}()
+	}
+
+	sendStop(t)
+	for range streams {
+		if err := <-ended; err != nil {
+			t.Errorf("a stream was cut off: %v", err)
+		}
+	}
+	awaitStop(t, returned)
 }

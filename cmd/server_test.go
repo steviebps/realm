@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -112,6 +113,28 @@ func TestCertReloader(t *testing.T) {
 	// a broken certificate stops startup
 	if _, err := newCertReloader(context.Background(), certFile, keyFile); err == nil {
 		t.Fatal("newCertReloader accepted a missing key")
+	}
+}
+
+// TestServerRefusesMisspelledConfig checks that a server does not start with a
+// setting it does not know, which it would otherwise ignore.
+func TestServerRefusesMisspelledConfig(t *testing.T) {
+	// maxStreams stops a server that takes the setting before it listens,
+	// which would otherwise run on
+	tests := []struct {
+		name, server, err string
+	}{
+		{"a field", `{"storage":"bigcache","maxStreams":-1,"inheritble":true}`, `unknown field "inheritble"`},
+		{"a field of auth", `{"storage":"bigcache","maxStreams":-1,"auth":{"secrte":"${REALM_SECRET}"}}`, `unknown field "secrte"`},
+		{"a storage option", `{"storage":"bigcache","maxStreams":-1,"options":{"life_windw":"1h"}}`, `no option "life_windw"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeConfig(t, filepath.Join(t.TempDir(), "realm.json"), `{"server":`+tt.server+`}`)
+			if err := runServer(testCmd(t, "--config", path)); err == nil || !strings.Contains(err.Error(), tt.err) {
+				t.Fatalf("runServer = %v, want an error saying %q", err, tt.err)
+			}
+		})
 	}
 }
 

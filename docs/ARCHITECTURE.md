@@ -368,7 +368,7 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   (`Chambers.Store`); chamber APIs reject and hide that prefix. Cross-cutting: gzip, per-request timeout, OTel spans/metrics,
   `no-store` cache header (but `no-cache` with an ETag for the contract and
   `/v1/docs`, and a year for the UI's content-hashed assets),
-  `X-Realm-Hostname`.
+  `X-Realm-Hostname` (only with `hostnameHeader`).
 - **Persistence note:** PUT/PATCH unmarshal the body into a `realm.Chamber` and
   re-marshal it before storing. Any json-tagged field on the domain types
   (including `Rollout`) therefore round-trips through the server automatically —
@@ -746,7 +746,8 @@ Recommended production setups: `postgres` (or `etcd`) for several replicas, or
 memory, so storage latency only affects writes and cold start.
 
 Server config (`configs/realm.json`, parsed in `cmd/config.go`) selects the
-storage type and options, TLS cert/key, port, and `inheritable`. Every command
+storage type and options (`storage.Open` refuses an option the type does not
+have), TLS cert/key, port, and `inheritable`. Every command
 finds the file the same way (`findConfig`): `--config`, then `$REALM_CONFIG`,
 then `realm/realm.json` in the user config directory, then
 `/etc/realm/realm.json` — never the working directory.
@@ -780,7 +781,8 @@ a span records, so later reads hand the span attributes it holds
 and repeats at most every 5 minutes.
 
 `GET /healthz` is liveness; `GET /readyz` is readiness (storage answers, not
-draining).
+draining). `realm health` (`cmd/health.go`) asks the server on its own machine
+for the second, which is the container image's `HEALTHCHECK`.
 
 The outermost handler, `withLifecycle` (`http/lifecycle.go`), runs around
 everything else, tracing included. It sets per-request deadlines: the request

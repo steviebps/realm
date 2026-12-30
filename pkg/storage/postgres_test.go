@@ -6,6 +6,7 @@ import (
 	"errors"
 	"iter"
 	"maps"
+	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -28,6 +29,42 @@ func newPostgres(t *testing.T, url string, more ...map[string]string) *PostgresS
 	}
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
 	return s.(*PostgresStorage)
+}
+
+// TestPostgresConfig checks how the pool is bounded, by the options, the url,
+// the environment, or by default. It needs no database.
+func TestPostgresConfig(t *testing.T) {
+	const url = "postgres://realm@db/realm"
+	defaultConns := int32(max(4, runtime.NumCPU()))
+	tests := []struct {
+		name    string
+		conf    map[string]string
+		env     string // PGCONNECT_TIMEOUT
+		timeout time.Duration
+		conns   int32
+	}{
+		{"by default", map[string]string{"url": url}, "", 5 * time.Second, defaultConns},
+		{"connect_timeout", map[string]string{"url": url + "?connect_timeout=20"}, "", 20 * time.Second, defaultConns},
+		{"PGCONNECT_TIMEOUT", map[string]string{"url": url}, "3", 3 * time.Second, defaultConns},
+		{"connect_timeout of 0", map[string]string{"url": url + "?connect_timeout=0"}, "", 5 * time.Second, defaultConns},
+		{"pool_max_conns", map[string]string{"url": url + "?pool_max_conns=7"}, "", 5 * time.Second, 7},
+		{"max_conns over pool_max_conns", map[string]string{"url": url + "?pool_max_conns=7", "max_conns": "2"}, "", 5 * time.Second, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PGCONNECT_TIMEOUT", tt.env)
+			cfg, err := postgresConfig(tt.conf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.ConnConfig.ConnectTimeout; got != tt.timeout {
+				t.Errorf("ConnectTimeout = %v, want %v", got, tt.timeout)
+			}
+			if cfg.MaxConns != tt.conns {
+				t.Errorf("MaxConns = %d, want %d", cfg.MaxConns, tt.conns)
+			}
+		})
+	}
 }
 
 // TestPostgresStorage covers what the shared backend tests (which include

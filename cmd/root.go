@@ -115,20 +115,22 @@ func Execute() {
 	}
 }
 
-// sets up the config for all sub-commands
-func persistentPreRunE(cmd *cobra.Command, args []string) error {
-	var err error
-	ctx := cmd.Context()
-	logger := logging.Ctx(ctx)
-	flags := cmd.Flags()
-	debug, _ := flags.GetBool("debug")
-
+// setLogLevel logs at info and above, or at debug with --debug.
+func setLogLevel(cmd *cobra.Command) {
 	zerolog.SetGlobalLevel(zerolog.InfoLevel)
-	if debug {
+	if debug, _ := cmd.Flags().GetBool("debug"); debug {
 		zerolog.SetGlobalLevel(zerolog.DebugLevel)
 	}
+}
 
-	traces, err := tracesMode(flags)
+// sets up logging and telemetry for the sub-commands, except those with a
+// PersistentPreRunE of their own
+func persistentPreRunE(cmd *cobra.Command, args []string) error {
+	ctx := cmd.Context()
+	logger := logging.Ctx(ctx)
+	setLogLevel(cmd)
+
+	traces, err := tracesMode(cmd.Flags())
 	if err != nil {
 		return err
 	}
