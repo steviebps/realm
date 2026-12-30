@@ -781,8 +781,8 @@ a span records, so later reads hand the span attributes it holds
 and repeats at most every 5 minutes.
 
 `GET /healthz` is liveness; `GET /readyz` is readiness (storage answers, not
-draining). `realm health` (`cmd/health.go`) asks the server on its own machine
-for the second, which is the container image's `HEALTHCHECK`.
+draining). `realm health` (`cmd/health.go`), the container image's
+`HEALTHCHECK`, asks the server on its own machine for `/healthz`.
 
 The outermost handler, `withLifecycle` (`http/lifecycle.go`), runs around
 everything else, tracing included. It sets per-request deadlines: the request

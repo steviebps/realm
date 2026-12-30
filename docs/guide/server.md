@@ -136,14 +136,11 @@ docker run -p 8080:8080 --stop-timeout 30 \
 - `--stop-timeout` is how many seconds `docker stop` waits before it kills the
   server. Docker's default, 10, is less than the server takes to
   [shut down](production.md#shutdown). Keep it above `shutdownDelay` + 25s.
-- Docker reports the container as healthy while the server is ready: the image's
+- Docker reports the container as healthy while the server answers: the image's
   health check runs [`realm health`](production.md#health-checks). The check
   does not see the flags you give the server: name another config file with
   `-e REALM_CONFIG`, not `--config`, and set the port in that file, not with
   `--port`.
-- Docker Swarm replaces unhealthy containers, and a server is not ready while
-  its storage is down. To keep your replicas running through an outage, turn the
-  check off there (`--no-healthcheck`).
 - To keep data from the `file` or `boltdb` backends, set `path` to a
   directory in `/var/lib/realm`. That directory is a volume.
 - The `s3` and `gcs` backends work with Kubernetes workload identity. They need

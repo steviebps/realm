@@ -222,7 +222,7 @@ wait_ready "$auth_addr"
 
 # As the image's health check does: the server is found by its config's port,
 # not by REALM_ADDRESS.
-REALM_ADDRESS=http://127.0.0.1:1 "$bin" health --config "$work/auth.json" >/dev/null || fail "health of a ready server"
+REALM_ADDRESS=http://127.0.0.1:1 "$bin" health --config "$work/auth.json" >/dev/null || fail "health of a running server"
 if "$bin" health --address http://127.0.0.1:1 >/dev/null 2>&1; then fail "health passed with no server"; fi
 
 cli() { # token client-args...

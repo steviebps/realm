@@ -17,9 +17,8 @@ import (
 	"github.com/steviebps/realm/client"
 )
 
-// healthTimeout is how long health waits for an answer: longer than the
-// server gives its storage to answer a probe, and less than the Dockerfile's
-// HEALTHCHECK --timeout, so that health says itself what is wrong.
+// healthTimeout is how long health waits for an answer: less than the
+// Dockerfile's HEALTHCHECK --timeout, so that health says itself what is wrong.
 const healthTimeout = 5 * time.Second
 
 // maxHealthBody bounds how much of an answer health reads, which holds one
@@ -28,9 +27,10 @@ const maxHealthBody = 1 << 10
 
 var healthCmd = &cobra.Command{
 	Use:   "health",
-	Short: "Check that a realm server is ready",
-	Long: `Check that a realm server is ready to receive traffic (GET /readyz), and fail
-when it is not, as a container's health check does.
+	Short: "Check that a realm server is up",
+	Long: `Check that a realm server is up (GET /healthz), and fail when it is not, as a
+container's health check does. A server whose storage is down is still up: ask
+GET /readyz whether it should receive traffic.
 
 It checks the server on this machine, at the port that the config file's
 "server" section gives, or 8080. Pass --config when the server was given it.
@@ -50,7 +50,7 @@ func init() {
 }
 
 // runHealth asks the server that cmd's flags or config file name whether it
-// is ready, and returns why not.
+// is up, and returns why not.
 func runHealth(cmd *cobra.Command) error {
 	var config client.HttpClientConfig
 	config.Address, _ = cmd.Flags().GetString("address")
@@ -65,7 +65,8 @@ func runHealth(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	req, err := c.NewAPIRequest(cmd.Context(), http.MethodGet, "/readyz", nil)
+	// not /readyz: replacing a container does not bring its storage back
+	req, err := c.NewAPIRequest(cmd.Context(), http.MethodGet, "/healthz", nil)
 	if err != nil {
 		return err
 	}
@@ -80,7 +81,7 @@ func runHealth(cmd *cobra.Command) error {
 	}
 	answer := strings.TrimSpace(string(body))
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("the server at %s is not ready: %s: %s", config.Address, res.Status, answer)
+		return fmt.Errorf("the server at %s answered %s: %s", config.Address, res.Status, answer)
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), answer)
 	return err

@@ -29,20 +29,16 @@ func TestHealth(t *testing.T) {
 		handler http.HandlerFunc
 		err     string
 	}{
-		{name: "ready", handler: func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet || r.URL.Path != "/readyz" {
-				t.Errorf("%s %s, want GET /readyz", r.Method, r.URL.Path)
+		{name: "up", handler: func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/healthz" {
+				t.Errorf("%s %s, want GET /healthz", r.Method, r.URL.Path)
 			}
 			if got := r.Header.Get("Authorization"); got != "" {
 				t.Errorf("Authorization = %q, want no key sent to a public route", got)
 			}
 			_, _ = io.WriteString(w, "ok\n")
 		}},
-		{name: "not ready", handler: func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = io.WriteString(w, "storage unavailable\n")
-		}, err: "503 Service Unavailable: storage unavailable"},
-		{name: "not realm", handler: http.NotFound, err: "404 Not Found"},
+		{name: "not realm", handler: http.NotFound, err: "404 Not Found: 404 page not found"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

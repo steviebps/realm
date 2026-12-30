@@ -125,15 +125,16 @@ server has not caught up with the changes in `postgres` or `etcd` for 30
 seconds, and while the server drains for shutdown. It checks storage at most
 once a second, however often it is probed.
 
-Where a probe has to be a command, use `realm health`. It asks `/readyz` of the
-server on the same machine, at the port in the config file, and exits with
-status 1 when the server is not ready. With a `certFile`, it checks the
-server's certificate against that file: it must not have expired, and must name
-a host as a subject alternative name, as browsers and SDKs need too. When a
-renewal changes the issuer, or the certificate is self-signed, the check fails
-for up to a minute, until the server loads the new one. The
-[container image](server.md#docker) runs it as its health check, which Docker
-uses and Kubernetes does not.
+Where a liveness probe has to be a command, use `realm health`. It asks
+`/healthz` of the server on the same machine, at the port in the config file,
+and exits with status 1 when the server does not answer. It passes while storage
+is down, so Docker Swarm does not replace your servers in an outage. With a
+`certFile`, it checks the server's certificate against that file: it must not
+have expired, and must name a host as a subject alternative name, as browsers
+and SDKs need too. When a renewal changes the issuer, or the certificate is
+self-signed, the check fails for up to a minute, until the server loads the new
+one. The [container image](server.md#docker) runs it as its health check, which
+Docker uses and Kubernetes does not.
 
 ## Shutdown
 
