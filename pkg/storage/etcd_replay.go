@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/steviebps/realm/helper/logging"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -117,9 +116,6 @@ func (rs *etcdReplays) run(ctx context.Context, r *etcdReplay) {
 			break
 		}
 		r.asked = slices.DeleteFunc(r.asked, r.compacted.covers)
-	}
-	if r.err != nil {
-		logging.Ctx(ctx).WarnCtx(ctx).Str("error", r.err.Error()).Msg("could not replay etcd's history")
 	}
 }
 

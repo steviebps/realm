@@ -82,9 +82,8 @@ type Changes struct {
 	// particular order.
 	Keys []string
 	// TooMany is set when more keys changed than the limit asked for, and
-	// Unknown when the storage cannot tell what changed, because it no longer
-	// keeps the history or could not read it in time. Either leaves Keys
-	// empty.
+	// Unknown when the storage no longer keeps the history of what changed.
+	// Either leaves Keys empty.
 	TooMany, Unknown bool
 }
 

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"net"
 	"slices"
 	"sync/atomic"
@@ -206,15 +207,11 @@ func TestEtcdChangedSinceLongAgo(t *testing.T) {
 			time.Sleep(etcdSyncInterval)
 			return map[string]int64{"/a/": 99_999}, nil
 		})
-		type answer struct {
-			got Changes
-			err error
-		}
-		longAgo := make(chan answer)
+		longAgo := make(chan error)
 		for range 2 {
 			go func() {
-				got, err := s.ChangedSince(t.Context(), 1, "/", 10)
-				longAgo <- answer{got, err}
+				_, err := s.ChangedSince(t.Context(), 1, "/", 10)
+				longAgo <- err
 			}()
 			synctest.Wait() // until its replay runs, or waits for its turn
 		}
@@ -228,8 +225,8 @@ func TestEtcdChangedSinceLongAgo(t *testing.T) {
 			t.Errorf("3 replays took %v, want %v", took, 3*etcdSyncInterval)
 		}
 		for range 2 {
-			if a := <-longAgo; a.err != nil || !a.got.Unknown {
-				t.Errorf("ChangedSince long ago = %+v, %v; want unknown", a.got, a.err)
+			if err := <-longAgo; !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("ChangedSince long ago failed with %v, want that it took too long", err)
 			}
 		}
 	})

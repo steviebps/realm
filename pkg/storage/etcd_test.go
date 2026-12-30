@@ -285,31 +285,21 @@ func TestEtcdHeadHastensFeed(t *testing.T) {
 }
 
 // TestEtcdChangedSinceWithoutHistory checks that ChangedSince says it cannot
-// tell what changed once etcd has compacted the history it needs, or takes
-// too long to replay it.
+// tell what changed once etcd has compacted the history it needs.
 func TestEtcdChangedSinceWithoutHistory(t *testing.T) {
 	s := newEtcd(t, etcdtest.Options(t))
 	mustPut(t, s, "/a/", `1`)
 	since := versionOf(t, s, "/a/")
 	mustPut(t, s, "/b/", `1`)
 	head := versionOf(t, s, "/b/")
-	unknown := func(since uint64) {
-		t.Helper()
-		if got := mustChangedSince(t, s, since, "/", 10); !got.Unknown || got.Head < head || len(got.Keys) != 0 {
-			t.Errorf("ChangedSince %d = %+v, want unknown up to %d", since, got, head)
-		}
-	}
 
 	compactOldest(t, s)
-	unknown(0)
+	if got := mustChangedSince(t, s, 0, "/", 10); !got.Unknown || got.Head < head || len(got.Keys) != 0 {
+		t.Errorf("ChangedSince a revision before the history = %+v, want unknown up to %d", got, head)
+	}
 	if got := mustChangedSince(t, s, since, "/", 10); got.Unknown || !slices.Equal(got.Keys, []string{"/b/"}) {
 		t.Errorf("ChangedSince a revision within the history = %+v, want /b/", got)
 	}
-
-	old := etcdReplayTimeout
-	etcdReplayTimeout = time.Nanosecond
-	t.Cleanup(func() { etcdReplayTimeout = old })
-	unknown(since)
 }
 
 // TestEtcdWatchAfterRewind checks that a watch that finds the cluster's

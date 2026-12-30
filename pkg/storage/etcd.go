@@ -656,13 +656,12 @@ func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string,
 	}
 	since := signedRevision(rev)
 	replay, err := replays.get(ctx, since, int64(head))
-	switch {
-	case ctx.Err() != nil:
-		recordError(span, ctx.Err())
-		return Changes{}, ctx.Err()
-	case err != nil:
-		recordError(span, err)
+	if errors.As(err, new(*etcdCompactedError)) {
 		return Changes{Head: head, Unknown: true}, nil
+	}
+	if err != nil {
+		recordError(span, err)
+		return Changes{}, err
 	}
 	head = uint64(replay.head)
 
