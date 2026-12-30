@@ -669,6 +669,30 @@ func TestResumeWaitsForTheFeed(t *testing.T) {
 	}
 }
 
+// TestLeavingWhileResumeWaits verifies that a client that leaves while the server
+// catches up with the storage is not counted as refused.
+func TestLeavingWhileResumeWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newHistoryStore(t)
+		c := serveHistory(t, s, nil)
+		_, synced := visit(t, c, tenants)
+		s.hold()
+		mustPutRaw(t, s, "/prod-eu/", `{"rules":{}}`)
+
+		before := resumes(t)
+		ctx, cancel := context.WithTimeout(t.Context(), resumeWait/2)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, since(tenants, synced.data.Position), nil)
+		if _, err := c.Do(req); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the client had an answer before it left: %v", err)
+		}
+		synctest.Wait()
+		if after := resumes(t); !maps.Equal(after, before) {
+			t.Errorf("counted %v, want %v as before", after, before)
+		}
+	})
+}
+
 // TestResumingStreamsShareTheListing verifies that the clients of a server
 // that went away, which all reconnect to another at once, do not each have it
 // list the subtree, whether they resume or are sent every view.

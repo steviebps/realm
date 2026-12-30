@@ -214,6 +214,9 @@ func (s *subtreeStream) resumeFrom(ctx context.Context, since string, stored []s
 	wait, cancel := context.WithTimeout(ctx, resumeWait)
 	defer cancel()
 	if s.heard > changes.Head || !s.brk.Await(wait, changes.Head) {
+		if ctx.Err() != nil {
+			return "", ctx.Err() // the client left
+		}
 		return outcomeBehind, nil
 	}
 	s.take()
