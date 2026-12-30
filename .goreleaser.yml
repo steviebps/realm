@@ -32,6 +32,7 @@ archives:
       - LICENSE.txt
       - THIRD_PARTY_NOTICES.md
       - README.md
+      - docs/guide/*
       - configs/*
 checksum:
   name_template: 'checksums.txt'

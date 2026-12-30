@@ -90,7 +90,7 @@ beside the services':
 
 Scope the browser app's key to `/prod/web/`: one for `/prod/` may evaluate
 `/prod/services/` too. Seal a server-only
-[kill switch](../../README.md#release-flags-and-kill-switches) in
+[kill switch](../guide/flags.md#release-flags-and-kill-switches) in
 `/prod/services/`; one in `/prod/` reaches browsers.
 
 `read` and `write` keys may call `/v1/evaluate/` too, so backends in other

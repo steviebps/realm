@@ -44,7 +44,8 @@ by streaming (SSE) or polling; browsers ask the server
 OIDC / GitHub sign-in with roles, every change to which is an entry of a
 signed access log. Storage is pluggable; Postgres and etcd are safe for
 many replicas. `docs/ARCHITECTURE.md` says what is built ("What is built")
-and how each part works, and `docs/design/` holds each feature's design.
+and how each part works, `docs/design/` holds each feature's design, and
+`docs/guide/` says how to use them.
 
 **Not yet built:** subtrees in the evaluation endpoint; with backends other
 than Postgres and etcd, run one replica, and streams do not resume.
@@ -135,6 +136,10 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 - **Read-modify-write goes through `storage.Update` / `UpdateJSON`** (never a
   `Get` then `Put`, or a mutex): it version-checks on `Transactional` backends,
   so it stays correct across replicas.
+- **Document a change where its reader looks.** How to use it goes in the
+  guide for that job (`docs/guide/`), and why it works that way in its design
+  doc. The README is for someone new to realm, and changes only when they need
+  it to. It stays within 250 lines, so what they need less makes room.
 - **Comment only what the code cannot say:** a caller's contract, or the
   reason a competent reader would otherwise misread or "fix" the code.
   Anything else repeats the code, and it is the first thing to go stale.
@@ -255,6 +260,7 @@ the user runs at a session's end, proposes them.
 | The SDKs evaluate, resolve, and refresh alike | the cases of `sdk/conformance/`, run by both | `make test`, `make sdk-test` |
 | Flag reads do not allocate | `testing.AllocsPerRun` tests in `pkg` and `internal/evaluations`; the `alloc-guard` agent for benchmarks | `make test` |
 | Go code is gofmt'd, and `go.mod` is tidy | golangci-lint's formatter; `go mod tidy -diff` | `make lint`; CI's `lint` job |
+| The README stays within 250 lines (whether a newcomer needs each is review's) | `TestReadmeLength`, `readme_test.go` | `make test` |
 
 What the Go checks cannot see: a log line written another way (a writer
 handed in from elsewhere), a response whose body says it failed under an

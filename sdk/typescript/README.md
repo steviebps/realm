@@ -222,7 +222,7 @@ const cacheFor = Math.max(1, Math.min(maxAge, seconds));
 
 It counts every flag of the chamber, so nothing you read may have changed when
 that time comes. A flag that someone changes sooner is not included: a
-[webhook](https://github.com/steviebps/realm#refresh-cached-pages) tells your
+[webhook](https://github.com/steviebps/realm/blob/master/docs/guide/cached-pages.md) tells your
 website of that.
 
 A flag of a type this version of the SDK doesn't know, or a rule with an
@@ -854,14 +854,15 @@ Both clients take these options:
 
 ## Learn more
 
-- [realm README](https://github.com/steviebps/realm#readme): run a server,
-  manage flags, and set up authentication and API keys.
+- [realm README](https://github.com/steviebps/realm#readme): start a server,
+  and find the guides to writing flags, running realm in production, and
+  authentication.
 - [Targeting and rollouts](https://github.com/steviebps/realm/blob/master/docs/design/targeting.md):
   operators, rollouts, and schedules.
 - [Server-side evaluation](https://github.com/steviebps/realm/blob/master/docs/design/evaluation.md):
   the endpoint `BrowserClient` uses, which you can also call from other
   languages.
-- [Refresh cached pages](https://github.com/steviebps/realm#refresh-cached-pages):
+- [Refresh cached pages](https://github.com/steviebps/realm/blob/master/docs/guide/cached-pages.md):
   have realm tell a website that caches pages when a flag changes.
 - [Subtrees and path templates](https://github.com/steviebps/realm/blob/master/docs/design/subtree.md).
 - [Issues](https://github.com/steviebps/realm/issues): report a bug or ask a

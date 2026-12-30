@@ -27,6 +27,6 @@ run.
 7. If several servers can share it: `sharedBackends` in
    `http/replicas_test.go` and `sharedOptions` in
    `webhooks/backends_test.go`.
-8. The tables of backends in `README.md` ("Storage backends") and
+8. The tables of backends in `docs/guide/server.md` ("Storage backends") and
    `docs/ARCHITECTURE.md`, and wherever else a search for an existing
    backend's name finds the backends listed.

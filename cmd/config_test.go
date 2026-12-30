@@ -132,10 +132,10 @@ func TestLoadConfigNamedFileMustExist(t *testing.T) {
 }
 
 // TestSampleConfigOpensStorage checks that the server can open the storage of
-// configs/realm.json, the sample config that the README starts from and that
-// release archives ship, read as `realm server --config` reads it. Its storage
-// path is resolved below an empty directory, where ./.realm does not exist
-// yet, as in a fresh checkout.
+// configs/realm.json, the sample config that docs/guide/server.md starts from
+// and that release archives ship, read as `realm server --config` reads it.
+// Its storage path is resolved below an empty directory, where ./.realm does
+// not exist yet, as in a fresh checkout.
 func TestSampleConfigOpensStorage(t *testing.T) {
 	ctx := context.Background()
 	sample := filepath.Join("..", "configs", "realm.json")
