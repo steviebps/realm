@@ -40,7 +40,8 @@ replicas. With any other, run one server.
 
 ### On etcd
 
-realm needs an etcd v3 cluster, and is tested with etcd 3.7.
+realm needs etcd 3.5.18 or later, and is tested with etcd 3.7. Older versions can
+lose a change that a client missed while it was disconnected.
 
 ```json
 {
@@ -64,9 +65,6 @@ realm needs an etcd v3 cluster, and is tested with etcd 3.7.
 - `password` may name an environment variable as `${NAME}`. With `https://`
   endpoints or `ca_file`, realm uses TLS; `cert_file` and `key_file` add a
   client certificate for `--client-cert-auth`.
-- While any member runs an etcd older than 3.5.18, list each member's own
-  address in `endpoints`, not a load balancer's: realm checks their versions
-  before it [resumes streams](../design/subtree.md#resuming-a-stream).
 - etcd caps each transaction at `--max-txn-ops` operations (128 by default)
   and each request at `--max-request-bytes` (1.5 MiB). Deleting a chamber
   together with the chambers below it takes two or three operations per
