@@ -46,6 +46,10 @@ replicas. With any other, run one server.
   `idle_in_transaction_session_timeout` 30s, so a replica that dies mid-write
   cannot block the others' writes for long.
 - After a failover that rewinds the database, every stream re-reads its chamber.
+- A recursive delete takes about three locks per chamber. With PostgreSQL's
+  default settings, one of more than about 4,000 chambers is refused with 413,
+  and nothing is deleted. Delete the tree in parts, or raise the database's
+  `max_locks_per_transaction`.
 
 ### On etcd
 

@@ -532,7 +532,8 @@ func (p *PostgresStorage) commit(ctx context.Context, checks []Check, ops []Op, 
 		// deadlock. Advisory locks also cover keys that do not exist yet,
 		// which row locks cannot. A batch runs its statements in order.
 		batch := &pgx.Batch{}
-		for _, id := range lockOrder(normalize(append(checkKeys(checks), opKeys(ops)...))) {
+		locks := lockOrder(normalize(append(checkKeys(checks), opKeys(ops)...)))
+		for _, id := range locks {
 			batch.Queue("SELECT pg_advisory_xact_lock($1, $2)", lockClass, int32(id))
 		}
 		current := map[string]uint64{}
@@ -548,7 +549,7 @@ func (p *PostgresStorage) commit(ctx context.Context, checks []Check, ops []Op, 
 			})
 		}
 		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-			return err
+			return lockError(err, len(locks))
 		}
 		for _, c := range checks {
 			if current[key(c.Key)] != c.Version {
@@ -593,6 +594,22 @@ func conflictError(err error) error {
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && (pe.Code == "40001" || pe.Code == "40P01") {
 		return fmt.Errorf("%w: %w", ErrConflict, err)
+	}
+	return err
+}
+
+// lockShare is how many locks Postgres's lock table, which all its sessions
+// share, has room for per transaction by default (max_locks_per_transaction).
+const lockShare = 64
+
+// lockError explains the error with which Postgres refuses a transaction whose
+// locks its lock table has no room for, wrapping ErrTooLarge. It returns the
+// error as it is for a transaction within its lockShare, which is not the one
+// that filled the table.
+func lockError(err error, locks int) error {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "53200" && locks > lockShare {
+		return fmt.Errorf("%w: it needs %d locks, more than the database has room for (see its max_locks_per_transaction): %w", ErrTooLarge, locks, err)
 	}
 	return err
 }

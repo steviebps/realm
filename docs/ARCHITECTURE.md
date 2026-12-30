@@ -690,7 +690,8 @@ the cluster. `Txn` compares each checked key's `mod_revision` (a missing key
 compares as 0) and applies the ops, at most one per key (a later op wins), in
 key order; a change over etcd's `--max-txn-ops` or `--max-request-bytes`
 comes back as an error naming the limit and wrapping `storage.ErrTooLarge`,
-which the server answers with 413. `List` reads keys only, a page at a time, skipping the
+which the server answers with 413. So does a change on `postgres` that needs
+more locks, one per key, than the database has room for (`lockError`). `List` reads keys only, a page at a time, skipping the
 rest of a child's keys once it has seen the child. A watcher holds an etcd
 watch on the prefix from the revision after the last it reported, with
 `WithRequireLeader` (a member that loses its leader ends the watch rather

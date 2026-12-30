@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -404,4 +405,38 @@ func TestUpdateGivesUpWaiting(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUpdateReadsSeveralKeysAtOnce checks that an Update of many keys, such as
+// a recursive delete's, does not wait for each read in turn.
+func TestUpdateReadsSeveralKeysAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		keys := make([]string, 2*scanFetchWindow)
+		for i := range keys {
+			keys[i] = fmt.Sprintf("/k%d/", i)
+		}
+		s := newMemBucket("")
+		if err := s.Put(t.Context(), StorageEntry{Key: keys[1], Value: json.RawMessage(`1`)}); err != nil {
+			t.Fatal(err)
+		}
+		s.delay = time.Second
+		start := time.Now()
+		err := Update(t.Context(), s, keys, func(cur map[string]*StorageEntry) ([]Op, error) {
+			if len(cur) != len(keys) {
+				t.Errorf("read %d keys, want %d", len(cur), len(keys))
+			}
+			for k, e := range cur {
+				if (e != nil) != (k == keys[1]) {
+					t.Errorf("read %v at %s", e, k)
+				}
+			}
+			return nil, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took != 2*s.delay {
+			t.Errorf("reading %d keys took %v, want %v", len(keys), took, 2*s.delay)
+		}
+	})
 }

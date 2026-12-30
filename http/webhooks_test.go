@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,21 +32,28 @@ func newWebhooks(t *testing.T, chambers *storage.Chambers, url, path string) *we
 // journal is storage that records its reads and changes, in order.
 type journal struct {
 	storage.Storage
+	mu  sync.Mutex
 	ops []string
 }
 
+func (j *journal) record(op string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.ops = append(j.ops, op)
+}
+
 func (j *journal) Get(ctx context.Context, key string) (*storage.StorageEntry, error) {
-	j.ops = append(j.ops, "get "+key)
+	j.record("get " + key)
 	return j.Storage.Get(ctx, key)
 }
 
 func (j *journal) Put(ctx context.Context, e storage.StorageEntry) error {
-	j.ops = append(j.ops, "put "+e.Key)
+	j.record("put " + e.Key)
 	return j.Storage.Put(ctx, e)
 }
 
 func (j *journal) Delete(ctx context.Context, key string) error {
-	j.ops = append(j.ops, "delete "+key)
+	j.record("delete " + key)
 	return j.Storage.Delete(ctx, key)
 }
 
