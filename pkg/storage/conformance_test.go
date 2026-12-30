@@ -548,6 +548,9 @@ var resumableContract = []struct {
 			{"/prod/", append([]string{"/prod/ab/", "/prod/b/"}, below...)},
 			{"/", append([]string{"/prod/ab/", "/prod/b/", "/staging/"}, below...)},
 			{"/none/", nil},
+			// one path holds the other, but not at its start
+			{"/x/", nil},
+			{"/none/prod/a/", nil},
 		} {
 			got := mustChangedSince(t, s, since, tc.root, 100)
 			slices.Sort(got.Keys)

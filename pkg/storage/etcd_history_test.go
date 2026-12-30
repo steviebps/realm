@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -22,13 +23,14 @@ func headerAt(rev int64) *etcdserverpb.ResponseHeader {
 }
 
 // fakeEtcd is a cluster of one etcd member, which holds nothing, is at the
-// revision head, and answers on a stream of watches as watch does.
+// revision head, and sends what answer returns for each request on a stream of
+// watches.
 type fakeEtcd struct {
 	etcdserverpb.UnimplementedKVServer
 	etcdserverpb.UnimplementedWatchServer
 	etcdserverpb.UnimplementedMaintenanceServer
-	head  int64
-	watch func(etcdserverpb.Watch_WatchServer) error
+	head   int64
+	answer func(*etcdserverpb.WatchRequest) []*etcdserverpb.WatchResponse
 }
 
 func (f *fakeEtcd) Range(context.Context, *etcdserverpb.RangeRequest) (*etcdserverpb.RangeResponse, error) {
@@ -39,7 +41,19 @@ func (f *fakeEtcd) Status(context.Context, *etcdserverpb.StatusRequest) (*etcdse
 	return &etcdserverpb.StatusResponse{Version: "3.7.3", StorageVersion: "3.7.0"}, nil
 }
 
-func (f *fakeEtcd) Watch(stream etcdserverpb.Watch_WatchServer) error { return f.watch(stream) }
+func (f *fakeEtcd) Watch(stream etcdserverpb.Watch_WatchServer) error {
+	for {
+		req, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		for _, a := range f.answer(req) {
+			if err := stream.Send(a); err != nil {
+				return err
+			}
+		}
+	}
+}
 
 // open serves f until the test ends, and returns storage on it, whose keys
 // begin with /realm.
@@ -59,42 +73,58 @@ func (f *fakeEtcd) open(t *testing.T) *EtcdStorage {
 }
 
 // TestEtcdReplayOutlastsEarlyProgress checks that a replay reports every
-// change when the member is so busy that its answer on progress overtakes all
-// it had to say before.
+// change when the member's first answer on progress comes before it.
 func TestEtcdReplayOutlastsEarlyProgress(t *testing.T) {
-	f := &fakeEtcd{head: 9}
-	f.watch = func(stream etcdserverpb.Watch_WatchServer) error {
-		var watches []*etcdserverpb.WatchCreateRequest
-		created := false
-		for {
-			req, err := stream.Recv()
-			if err != nil {
-				return err
-			}
-			if w := req.GetCreateRequest(); w != nil {
-				watches = append(watches, w)
-				continue
-			}
-			answers := []*etcdserverpb.WatchResponse{{Header: headerAt(f.head), WatchId: -1}}
-			if !created {
-				created = true
-				for id := range watches {
-					answers = append(answers, &etcdserverpb.WatchResponse{Header: headerAt(f.head), WatchId: int64(id), Created: true})
-				}
-				answers = append(answers, &etcdserverpb.WatchResponse{Header: headerAt(f.head), Events: []*mvccpb.Event{
-					{Type: mvccpb.Event_DELETE, Kv: &mvccpb.KeyValue{Key: []byte("/realm/prod/"), ModRevision: 7}},
-				}})
-			}
-			for _, a := range answers {
-				if err := stream.Send(a); err != nil {
-					return err
-				}
-			}
-		}
+	progress := func(rev int64) *etcdserverpb.WatchResponse {
+		return &etcdserverpb.WatchResponse{Header: headerAt(rev), WatchId: -1}
 	}
-	got := mustChangedSince(t, f.open(t), 5, "/prod/tenants/", 10)
-	if got.Unknown || got.TooMany || !slices.Equal(got.Keys, []string{"/prod/"}) {
-		t.Errorf("ChangedSince = %+v, want the deletion of /prod/", got)
+	created := &etcdserverpb.WatchResponse{Header: headerAt(9), Created: true}
+	deletion := &etcdserverpb.WatchResponse{Header: headerAt(9), Events: []*mvccpb.Event{
+		{Type: mvccpb.Event_DELETE, Kv: &mvccpb.KeyValue{Key: []byte("/realm/prod/"), ModRevision: 7}},
+	}}
+	type answers []*etcdserverpb.WatchResponse
+	for _, tc := range []struct {
+		name string
+		// create answers each request to create a watch, and asked those for
+		// progress, in turn.
+		create answers
+		asked  []answers
+	}{
+		{"it overtakes all that the member, which is busy, had to say before", nil, []answers{{progress(9), created, created, deletion, progress(9)}}},
+		{"the member is behind the others", answers{created}, []answers{{progress(6)}, {deletion, progress(9)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeEtcd{head: 9, answer: func(req *etcdserverpb.WatchRequest) (answer []*etcdserverpb.WatchResponse) {
+				if req.GetCreateRequest() != nil {
+					return tc.create
+				}
+				if len(tc.asked) > 0 {
+					answer, tc.asked = tc.asked[0], tc.asked[1:]
+				}
+				return answer
+			}}
+			got := mustChangedSince(t, f.open(t), 5, "/prod/tenants/", 10)
+			if got.Unknown || got.TooMany || !slices.Equal(got.Keys, []string{"/prod/"}) {
+				t.Errorf("ChangedSince = %+v, want the deletion of /prod/", got)
+			}
+		})
+	}
+}
+
+// TestEtcdReplayRefused checks that a replay fails when the member refuses its
+// watches, as it does when realm's user may not read the keys, although it then
+// says that it has sent every change.
+func TestEtcdReplayRefused(t *testing.T) {
+	f := &fakeEtcd{head: 9}
+	f.answer = func(req *etcdserverpb.WatchRequest) []*etcdserverpb.WatchResponse {
+		a := &etcdserverpb.WatchResponse{Header: headerAt(f.head), WatchId: -1}
+		if req.GetCreateRequest() != nil {
+			a.Created, a.Canceled, a.CancelReason = true, true, "permission denied"
+		}
+		return []*etcdserverpb.WatchResponse{a}
+	}
+	if got, err := f.open(t).ChangedSince(t.Context(), 5, "/", 10); err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("ChangedSince = %+v, %v; want that the member refused", got, err)
 	}
 }
 

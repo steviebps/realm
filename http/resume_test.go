@@ -34,6 +34,8 @@ type historyStore struct {
 	failReads, failLists atomic.Bool
 	// failHistory has the next ChangedSince fail.
 	failHistory atomic.Bool
+	// afterList runs once, when the next listing has ended.
+	afterList atomic.Pointer[func()]
 
 	mu  sync.Mutex
 	rev uint64
@@ -87,6 +89,9 @@ func (s *historyStore) ScanKeys(ctx context.Context, prefix string) iter.Seq2[st
 			return
 		}
 		s.Scanner.ScanKeys(ctx, prefix)(yield)
+		if then := s.afterList.Swap(nil); then != nil {
+			(*then)()
+		}
 	}
 }
 
@@ -571,6 +576,37 @@ func TestResumeAfterMissedChanges(t *testing.T) {
 		mustPutRaw(t, s, "/prod-eu/", `{"rules":{}}`)
 		time.Sleep(heartbeatInterval)
 		expectSoFar(t, events, "position")
+	})
+}
+
+// TestResumeAfterTooManyChanges verifies that a server that hears of more
+// changes than it keeps track of, as a stream resumes, sends the client every
+// view.
+func TestResumeAfterTooManyChanges(t *testing.T) {
+	limitDirtyPaths(t, 2)
+	synctest.Test(t, func(t *testing.T) {
+		s := newHistoryStore(t)
+		c := serveHistory(t, s, nil)
+		_, synced := visit(t, c, tenants)
+
+		// Another application's revision, which the feed reports with realm's
+		// next. The stream learns of it as it opens, and waits.
+		s.mu.Lock()
+		s.rev++
+		s.mu.Unlock()
+		time.AfterFunc(time.Second, func() {
+			created := []string{"/prod/tenants/new-1/", "/prod/tenants/new-2/", "/prod/tenants/new-3/"}
+			for _, path := range created {
+				// one that fails is missing from what is sent
+				_ = s.Scanner.Put(context.Background(), storage.StorageEntry{Key: path, Value: []byte(`{"rules":{}}`)})
+			}
+			s.commit(created...)
+		})
+		before := resumes(t)
+		if got, _ := visit(t, c, since(tenants, synced.data.Position)); len(got) != 9 || got[8] != "synced 8" {
+			t.Errorf("sent %q, want every view", got)
+		}
+		expectResume(t, before, outcomeTooManyChanges)
 	})
 }
 
@@ -1256,6 +1292,18 @@ func TestSubtreeReadPosition(t *testing.T) {
 		events, _ := openStreamOf(t, c, since(tenants, position))
 		if got, _ := eventsUntil(t, events, "synced"); !slices.Equal(got, []string{"chamber /prod/tenants/t-2/={beta:false limit:500 theme:classic}", "resumed 5"}) {
 			t.Errorf("after a read at %q, sent %q", position, got)
+		}
+
+		// one created after the read listed the subtree, so the read lacks it
+		create := func() {
+			// if it fails, the stream does not send it
+			_ = s.Put(context.Background(), storage.StorageEntry{Key: "/prod/tenants/late/", Value: []byte(`{"rules":{}}`)})
+			time.Sleep(time.Millisecond) // until the server has heard of it
+		}
+		s.afterList.Store(&create)
+		position = header(c, "?subtree=true")
+		if got, _ := visit(t, c, since(tenants, position)); !slices.Equal(got, []string{"chamber /prod/tenants/late/={beta:false limit:500 theme:classic}", "resumed 6"}) {
+			t.Errorf("after a read during which a chamber was created, sent %q", got)
 		}
 
 		small := serveHistory(t, s, func(c *HandlerConfig) { c.MaxSubtreeChambers = 1 })
