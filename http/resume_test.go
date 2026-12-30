@@ -548,6 +548,27 @@ func TestResumeAfterMissedChanges(t *testing.T) {
 	})
 }
 
+// TestResumeOnEmptiedStorage verifies that a client is sent every view, without
+// a position, once the storage went back to no revision at all: an operator
+// emptied it, say.
+func TestResumeOnEmptiedStorage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newHistoryStore(t)
+		c := serveHistory(t, s, nil)
+		_, synced := visit(t, c, tenants)
+		s.goBack(0)
+		s.release(true)
+		synctest.Wait()
+
+		before := resumes(t)
+		got, synced := visit(t, c, since(tenants, synced.data.Position))
+		if len(got) != 6 || got[5] != "synced 5" || synced.data.Position != "" {
+			t.Errorf("sent %q, then %s, want every view and no position", got, synced.raw)
+		}
+		expectResume(t, before, outcomeAhead)
+	})
+}
+
 // TestResumeWaitsForTheFeed verifies that a server that has yet to hear of
 // changes the storage holds never sends views older than those the client may
 // have: it waits for its feed, and refuses the stream when that takes long.

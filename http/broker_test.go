@@ -165,6 +165,7 @@ func TestBrokerHeard(t *testing.T) {
 		{storage.Revision{Rev: 8}, treeChanges{heard: 8}},
 		{storage.Revision{Keys: []string{"/a/x/"}}, treeChanges{paths: []string{"/a/x/"}, heard: 8}},
 		{storage.Revision{Rev: 3, Missed: true}, treeChanges{missed: true, heard: 3}},
+		{storage.Revision{Missed: true}, treeChanges{missed: true}},
 	} {
 		b.Announce(step.announced)
 		if got := sub.Take(); !sameChanges(got, step.want) {
@@ -175,8 +176,8 @@ func TestBrokerHeard(t *testing.T) {
 		}
 	}
 	// only what changes something makes shared reads stale
-	if got := b.Generation() - gen; got != 4 {
-		t.Errorf("counted %d changes, want 4", got)
+	if got := b.Generation() - gen; got != 5 {
+		t.Errorf("counted %d changes, want 5", got)
 	}
 }
 

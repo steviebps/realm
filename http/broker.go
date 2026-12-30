@@ -108,7 +108,7 @@ func (s *subscription) hear(r storage.Revision) bool {
 		}
 	}
 	s.changes.missed = s.changes.missed || r.Missed
-	if r.Rev != 0 {
+	if r.Rev != 0 || r.Missed {
 		s.changes.heard = r.Rev
 	}
 	return affected
@@ -264,7 +264,8 @@ func (b *broker) add(sub *subscription, public bool) (_ func(), ok bool) {
 //
 // Revisions are announced in order, each once every change up to it has been.
 // One may be lower than the last, with changes missed, when the storage went
-// back to an earlier revision; it is 0 when it is not known.
+// back to an earlier revision, or to none, which is 0. Without changes missed,
+// 0 is a revision that is not known.
 func (b *broker) Announce(r storage.Revision) {
 	changed := make([]string, 0, len(r.Keys))
 	for _, p := range r.Keys {
@@ -290,7 +291,7 @@ func (b *broker) Announce(r storage.Revision) {
 		default:
 		}
 	}
-	if r.Rev == 0 {
+	if r.Rev == 0 && !r.Missed {
 		return
 	}
 	b.heard = r.Rev
