@@ -98,7 +98,9 @@ than Postgres and etcd, run one replica, and streams do not resume.
 Each feature's design is in `design/`: [targeting](design/targeting.md),
 [auth](design/auth.md), [evaluation](design/evaluation.md),
 [subtree](design/subtree.md), [constraints](design/constraints.md),
-[monitoring](design/monitoring.md), and [webhooks](design/webhooks.md).
+[monitoring](design/monitoring.md), and [webhooks](design/webhooks.md). What
+they have in common, and which side realm takes when two goals conflict, is in
+[principles](design/principles.md).
 
 ## Data model
 
@@ -828,5 +830,5 @@ server errors (5xx) get a log line of their own.
 | One injected secret per install, admin key hashes, credential formats, `realm generate` | ✅ Done | `auth/secrets.go`, `utils.ResolveRef`, `cmd/generate.go` ([design](design/auth.md#secrets)) |
 | TypeScript SDK + server-side evaluation endpoint | ✅ Done | `sdk/typescript`, `http/evaluate.go`, shared cases in `sdk/conformance` |
 | Audit log of flag changes | ✅ Done | per-chamber history with the authenticated actor (`http/meta.go`) |
-| Multi-language SDKs | ⬜ Next | new clients against `/v1/chambers` |
+| Multi-language SDKs | ⬜ Next | one language at a time ([goals](GOALS.md#what-comes-first)) |
 | UI editing of targeting, rollouts, diff confirmation, history/restore | ✅ Done | `http/realm-ui` |

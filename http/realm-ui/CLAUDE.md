@@ -19,6 +19,27 @@ server, and a change to the UI alone does not need it.
   chambers without null flags (`withoutNullFlags`), which writes refuse. A
   stored one still hides its parents' definitions, so saving lists each one it
   removes and what the chamber serves instead (`nullFlagsIn`, `diffChambers`).
+- **One wording for each thing.** The words for rules, values, and changes come
+  from `src/utils/describe.ts`, and the names of things from the `GLOSSARY.md`
+  at the repository's root, so that a row, the editor, and the history say the
+  same.
+
+## Design principles
+
+For a change to what a page shows or how it looks.
+
+- **Show what a flag serves, and to whom, without opening it.** The drawing in
+  a flag's row (`FlagDrawing`) does this. Something new that changes what a
+  flag serves changes its drawing and its words too.
+- **Color says something, or is not there.** `src/index.css` says what each
+  color of the palette means. Words or a sign always say it as well: a stripe
+  has its sentence, and a line of the diff its `+` or `−`.
+- **Review before saving.** The diff (`ConfirmChange`) shows everything saving
+  a flag does, including what the user did not ask for, such as removing null
+  flags.
+- **Refuse where the mistake is made.** A value the server would refuse is
+  explained under its input. What a user may not do is not offered, or says
+  why.
 
 ## Testing
 
@@ -40,3 +61,7 @@ server, and a change to the UI alone does not need it.
 - A test waits for what it asserts with `findBy…` or `waitFor`, and awaits
   each event of the `user` the render helpers return. No UI test uses a
   timer.
+- Every page works in light and dark, on a phone, and from the keyboard. jsdom
+  lays nothing out, so no test shows the first two: after a change to how a
+  page looks, open it with the `verify-realm` skill in both color schemes and
+  at a phone's width, and use what changed from the keyboard.
