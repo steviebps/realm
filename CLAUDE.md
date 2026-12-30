@@ -258,6 +258,7 @@ user.
 | No bare `log`, `log/slog`, `fmt.Print*`, `print`, or `os.Stdout` / `os.Stderr` outside the loggers and `scripts/` | golangci-lint: depguard `logging`, forbidigo | `make lint` |
 | No assertion or mock library | golangci-lint: depguard `test-libraries` (a list: a library it does not name passes) | `make lint` |
 | Every exported Go name, interface method, and package has a doc comment that starts with the name (what it says is review's) | golangci-lint: revive `exported`, `package-comments` | `make lint` |
+| No Go `tls.Config` literal sets `InsecureSkipVerify`, or a `MinVersion` below TLS 1.2 (a field assigned later passes) | golangci-lint: gosec `G402` | `make lint` |
 | An exception to a check names the check and gives its reason, and one that excuses nothing is reported | nolintlint; sleepcheck; ESLint's `--report-unused-disable-directives` | `make lint`, `make sdk-test`, `make ui-test` |
 | In `http/`, a failed request is answered by `respondErr`, and any other through `respond.go`, whose `handle…` functions take no status | golangci-lint: forbidigo, with the files that own a status in `.golangci.yml` and each other place under a `//nolint:forbidigo` with its reason | `make lint` |
 | In `http/`, storage changes only in `write.go` (chambers) and `meta.go` (`UpdateJSON` of metadata) | golangci-lint: forbidigo | `make lint` |
@@ -305,7 +306,8 @@ reason.
    why not. The review holds the change's tests to the Testing norms on
    time, waiting, and order.
 5. **Simplify** every change, of any size, with `/simplify`, after the
-   review's fixes.
+   review's fixes. Hold each comment the change adds to "Comment only what
+   the code cannot say", and delete those that fail it.
 6. **Verify**, after the review's fixes and the simplify pass:
    `make test-race` and `make lint` for a Go change, and
    `make stress PKG=… RUN=…` for each package whose tests it adds or edits;
