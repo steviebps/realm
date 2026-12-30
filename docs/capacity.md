@@ -172,6 +172,9 @@ A server needs memory for its base and for each stream:
 
 - **Base:** about 50 MiB.
 - **Each stream:** about 46 KiB with 20 flags, 70 KiB with 200.
+- **Each evaluation stream's context:** a few KiB for a handful of
+  attributes, and up to about 40 KiB for one of the 8 KiB allowed that holds
+  hundreds of tiny ones.
 
 To leave room for garbage collection, budget about 100 KiB per stream.
 That comes to **about 10,000 streams per GiB of memory**. Set `maxStreams`

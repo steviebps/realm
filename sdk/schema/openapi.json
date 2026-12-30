@@ -548,7 +548,7 @@
             "$ref": "#/components/responses/Timeout"
           },
           "413": {
-            "description": "The body is over 64 KiB.",
+            "description": "The body is over 64 KiB, or over 8 KiB with `watch=true`.",
             "content": {
               "application/json": {
                 "schema": {
