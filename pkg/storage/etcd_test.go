@@ -68,7 +68,7 @@ func (m etcdMembers) Status(ctx context.Context, endpoint string) (*clientv3.Sta
 	return nil, ctx.Err()
 }
 
-func TestEtcdHistoryNeedsOrderedProgress(t *testing.T) {
+func TestEtcdHistoryNeedsVersion(t *testing.T) {
 	const silent = ""
 	for _, tc := range []struct {
 		name string
@@ -78,8 +78,8 @@ func TestEtcdHistoryNeedsOrderedProgress(t *testing.T) {
 		// why says why the history cannot be relied on, "" when it can
 		why string
 	}{
-		{"every member orders progress", "3.5.8", "", "3.5.21", ""},
-		{"a member does not", "3.5.21", "", "3.5.7", "etcd at b runs version 3.5.7"},
+		{"every member replays its history", "3.5.18", "", "3.5.21", ""},
+		{"a member does not", "3.5.21", "", "3.5.17", "etcd at b runs version 3.5.17"},
 		{"a member of a lower minor version does not", "3.4.30", "", "3.5.21", "etcd at a runs version 3.4.30"},
 		{"a member's version is none", "3.5.21", "", "dev", "etcd at b runs version dev"},
 		{"a silent member may be older", "3.5.21", "", silent, "etcd at b did not say"},
@@ -106,10 +106,12 @@ func TestEtcdHistoryNeedsOrderedProgress(t *testing.T) {
 						t.Errorf("the storage is %#v, want the reason %q", s, tc.why)
 					}
 				}
-				if tc.b != silent || tc.why == "" {
-					if waited != 0 {
-						t.Errorf("it waited %v for an answer that changes nothing", waited)
-					}
+				wait := time.Duration(0) // for an answer that changes nothing
+				if tc.b == silent && tc.why != "" {
+					wait = 2 * time.Second // the server is not up meanwhile
+				}
+				if waited != wait {
+					t.Errorf("it waited %v for its members' answers, want %v", waited, wait)
 				}
 			})
 		})

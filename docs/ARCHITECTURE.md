@@ -699,9 +699,10 @@ requests when the revision has moved, and at once when a stream that resumes
 waits for it). Health fails after 30 seconds without being current.
 `ChangedSince` lists the keys written after the revision, and replays the
 deletions from etcd's history, on a watch of its own: a listing cannot show a
-key that was created and then deleted. Before 3.5.8, etcd confirmed changes
-that it had yet to send (its issue 15220), so unless every member is known to
-run that version or later, the storage is not `Resumable` (`onEtcdMembers`).
+key that was created and then deleted. Before 3.5.18, such a watch can lose a
+deletion, or never say that it has sent them all, so unless every member that
+`endpoints` names is known to run that version or later, the storage is not
+`Resumable` (`onEtcdMembers`).
 
 Two wrappers compose backends:
 

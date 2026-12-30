@@ -479,6 +479,9 @@ Use the `etcd` backend with an etcd v3 cluster (tested with etcd 3.7).
 - `password` may name an environment variable as `${NAME}`. With `https://`
   endpoints or `ca_file`, realm uses TLS; `cert_file` and `key_file` add a
   client certificate for `--client-cert-auth`.
+- While any member runs an etcd older than 3.5.18, list each member's own
+  address in `endpoints`, not a load balancer's: realm checks their versions
+  before it [resumes streams](docs/design/subtree.md#resuming-a-stream).
 - Every replica sees every change within milliseconds: etcd checks each
   write's versions (so `If-Match` works across replicas), and each replica
   watches realm's prefix and pushes changes to its streams.

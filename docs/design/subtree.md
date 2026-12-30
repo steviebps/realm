@@ -176,10 +176,17 @@ data: {"chambers":512,"resumed":true,"position":"1.48231.1798416000.5c1d9e02"}
 
 When nothing changed, `synced` comes alone.
 
-Only Postgres and etcd (from version 3.5.8) keep the history this needs. With
-other storage, or when a member of the etcd cluster is older (the server logs a
-warning as it starts), every stream starts with a full snapshot. Streams of one
-chamber and of evaluations hold one view each, and always send it.
+Only Postgres and etcd (from version 3.5.18) keep the history this needs. With
+other storage, every stream starts with a full snapshot. Streams of one chamber
+and of evaluations hold one view each, and always send it.
+
+As it starts, the server asks each address in etcd's `endpoints` for its
+version. When one is older, or does not answer within 2 seconds, the server logs
+a warning and sends full snapshots until it starts again. (Once the whole
+cluster runs 3.6 or later, one answer is enough.) An address that several
+members share, such as a load balancer's, answers for only one of them. So while
+any member is older than 3.5.18, `endpoints` must name each member by its own
+address.
 
 ### Positions
 

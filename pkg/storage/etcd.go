@@ -104,9 +104,10 @@ var (
 // TLS is used when an endpoint is an https:// URL or any of the files are
 // set. It checks that the cluster answers before returning.
 //
-// The storage is an [EtcdStorage]. Unless every member of the cluster is
-// known to run etcd 3.5.8 or later, it is one that is not [Resumable], whose
-// Watch logs why.
+// The storage is an [EtcdStorage] when every member that endpoints names is
+// known to run etcd 3.5.18 or later. Otherwise it is one that is not
+// [Resumable], whose Watch logs why. An endpoint that several members share,
+// such as a load balancer's, says the version of only one of them.
 //
 // A transaction is limited by the cluster's --max-txn-ops (128 by default):
 // deleting a chamber tree takes two or three operations per chamber. Writes
@@ -183,22 +184,28 @@ func NewEtcdStorage(conf map[string]string) (Storage, error) {
 }
 
 const (
-	// etcdOrdersProgress is the version from which etcd confirms a watch's
-	// changes only once it has sent them. Earlier ones answer a request for
-	// progress at once (etcd's issue 15220): WatchRevisions would claim
-	// changes it has yet to report, and a replay of the history (see
-	// deletions) would end before it began.
-	etcdOrdersProgress = "v3.5.8"
+	// etcdReplaysHistory is the version from which a watch started at an
+	// earlier revision reports every change after it, and says when it has.
+	// Older ones have confirmed changes that they had yet to send (before
+	// 3.5.8, etcd's issue 15220), or never confirmed them (before 3.5.13, its
+	// pull request 17566). They have also lost a deletion made at the very
+	// revision they compacted at (before 3.5.16, its pull request 18474, and
+	// before 3.5.18 when the member crashed meanwhile, 19249).
+	etcdReplaysHistory = "v3.5.18"
 	// etcdStoresVersion is the version from which a cluster's storage says
 	// what version every member runs at least.
 	etcdStoresVersion = "v3.6.0"
+	// etcdVersionTimeout bounds asking the members for their versions: etcd's
+	// client keeps trying one that is down, and the server starts only after.
+	etcdVersionTimeout = 2 * time.Second
 )
 
 // onEtcdMembers returns s, a cluster's storage, as one that is Resumable only
-// when every member is known to run etcdOrdersProgress or later. It asks each
-// endpoint for its version until the answers settle that, or ctx is done.
+// when every member that endpoints names is known to run etcdReplaysHistory or
+// later. It asks each endpoint for its version, for at most etcdVersionTimeout
+// and only until the answers settle that.
 func onEtcdMembers(ctx context.Context, s *EtcdStorage, members clientv3.Maintenance, endpoints []string) Storage {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithTimeout(ctx, etcdVersionTimeout)
 	defer cancel() // which ends the requests whose answers are not needed
 	type answer struct {
 		endpoint string
@@ -218,7 +225,7 @@ func onEtcdMembers(ctx context.Context, s *EtcdStorage, members clientv3.Mainten
 		switch {
 		case a.err != nil:
 			reason = fmt.Errorf("etcd at %s did not say which version it runs: %w", a.endpoint, a.err)
-		case semver.Compare("v"+a.status.Version, etcdOrdersProgress) < 0:
+		case semver.Compare("v"+a.status.Version, etcdReplaysHistory) < 0:
 			return etcdWithoutHistory{s, fmt.Errorf("etcd at %s runs version %s", a.endpoint, a.status.Version)}
 		case semver.Compare("v"+a.status.StorageVersion, etcdStoresVersion) >= 0:
 			return s
@@ -245,10 +252,10 @@ type etcdWithoutHistory struct {
 	reason error
 }
 
-// Watch implements [Watchable]. It logs the reason: a server watches its
-// storage once, as it starts, and has no logger before that.
+// Watch implements [Watchable]. It logs the reason, which NewEtcdStorage has
+// no logger for: a server watches its storage once, as it starts.
 func (s etcdWithoutHistory) Watch(ctx context.Context) <-chan Change {
-	logging.Ctx(ctx).WarnCtx(ctx).Str("reason", s.reason.Error()).Msg("clients that reconnect to a subtree are sent every chamber again, rather than what changed, until realm starts with every etcd member at version " + etcdOrdersProgress[1:] + " or later")
+	logging.Ctx(ctx).WarnCtx(ctx).Str("reason", s.reason.Error()).Msg("clients that reconnect to a subtree are sent every chamber again, rather than what changed, until realm starts with every etcd member at version " + etcdReplaysHistory[1:] + " or later")
 	return s.sharedStorage.Watch(ctx)
 }
 
