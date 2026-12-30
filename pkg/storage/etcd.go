@@ -728,6 +728,7 @@ func (s *EtcdStorage) deletions(ctx context.Context, since, head int64) iter.Seq
 				}
 			}
 		})
+		created := false
 		for {
 			resp, err := stream.Recv()
 			switch {
@@ -742,6 +743,10 @@ func (s *EtcdStorage) deletions(ctx context.Context, since, head int64) iter.Seq
 				yield(nil, err)
 				return
 			}
+			if resp.Created {
+				created = true
+				continue
+			}
 			for _, ev := range resp.Events {
 				if ev.Kv.ModRevision > head {
 					return
@@ -750,9 +755,10 @@ func (s *EtcdStorage) deletions(ctx context.Context, since, head int64) iter.Seq
 					return
 				}
 			}
-			// a response that holds no events, and does not say that the watch
-			// was created, says up to where it has sent them all
-			if len(resp.Events) == 0 && !resp.Created && resp.Header.GetRevision() >= head {
+			// A response without events says up to where etcd has sent them
+			// all. An early one does not: until etcd says that it created the
+			// watch, it holds the watch's events back, but not these.
+			if created && len(resp.Events) == 0 && resp.Header.GetRevision() >= head {
 				return
 			}
 		}
