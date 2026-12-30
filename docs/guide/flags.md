@@ -259,6 +259,10 @@ realm.bool('new-checkout', { key: userId, attributes: { tenantId, locationId } }
   [Server settings](server.md#server-settings)) with `413`. The SDK then keeps
   the chambers it has and retries. Raise the cap, or use a template with a
   deeper root.
+- **On `s3` and `gcs`,** the server reads each chamber on its own, 50 at a time,
+  and must finish within its 10-second request timeout. That allows about 10,000
+  chambers when the bucket answers in 30 ms, and about 4,000 when it takes
+  100 ms.
 - The SDK's API key needs read access to the template's root.
 
 For the HTTP API and the rules for templates, refer to

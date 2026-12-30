@@ -67,7 +67,7 @@ flows through the system, and where the project sits relative to its
   for each request from a **path template** such as
   `/prod/tenants/{tenantId}/{locationId}/` (the deepest path with a chamber
   wins); subtrees are gzipped, and read with one range read on Postgres, etcd,
-  and boltdb, one listing and reads ten at a time on S3 and GCS, and one pass
+  and boltdb, one listing and reads several at a time on S3 and GCS, and one pass
   on bigcache. On Postgres and etcd, a client that reconnects to a subtree's
   stream, on any replica, **resumes** it: it sends back its **position**, and
   is sent only what changed.
@@ -627,7 +627,7 @@ Backends can implement optional interfaces (`pkg/storage/txn.go`,
   pages by key, each bounded in entries and bytes, skipping `/_realm/` at
   `/`; `etcd`: pages at one revision; `boltdb`: one read transaction, copied out so a slow reader
   cannot stall writers; `gcs`, `s3`: one listing of the prefix, then a `Get`
-  of each entry, ten at a time (`getInOrder`); `bigcache`: one pass over the
+  of each entry, several at a time (`getInOrder`); `bigcache`: one pass over the
   cache). `file` lists a level at a time: a directory walk would read as
   many directories. Subtree reads use it (see Request flow). `cacheable` over
   a `Scanner` is one, but never passes the source's `Scan` on: it lists with
