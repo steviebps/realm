@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+
+	"github.com/steviebps/realm/utils"
 )
 
 // StorageEntry is the value a [Storage] holds at a key.
@@ -102,15 +104,34 @@ func ValidatePath(path string) error {
 	return nil
 }
 
+const (
+	// MaxChamberLevels is the most levels a chamber path may have: the root
+	// has none, and "/prod/web/" two. Reading a chamber reads one entry for
+	// each, and reading a subtree lists every level, stored or not.
+	MaxChamberLevels = 10
+	// MaxChamberPathBytes is the longest a chamber path may be in its
+	// canonical form (see utils.CanonicalPath), slashes included. It is well
+	// within what an index of the postgres backend holds.
+	MaxChamberPathBytes = 512
+)
+
 // ValidateChamberPath ensures path, a chamber's as a caller names it, is one
-// ValidatePath allows and holds no whitespace, as Unicode defines it: names
-// that differ only in spaces read alike. Its error wraps ErrInvalidPath.
+// ValidatePath allows, holds no whitespace, as Unicode defines it (names that
+// differ only in spaces read alike), and is within MaxChamberLevels and
+// MaxChamberPathBytes. Its error wraps ErrInvalidPath.
 func ValidateChamberPath(path string) error {
 	if err := ValidatePath(path); err != nil {
 		return err
 	}
 	if strings.ContainsFunc(path, unicode.IsSpace) {
 		return fmt.Errorf("%w: it cannot contain whitespace", ErrInvalidPath)
+	}
+	canonical := utils.CanonicalPath(path)
+	if n := strings.Count(canonical, "/") - 1; n > MaxChamberLevels {
+		return fmt.Errorf("%w: it has %d levels, more than the %d allowed", ErrInvalidPath, n, MaxChamberLevels)
+	}
+	if n := len(canonical); n > MaxChamberPathBytes {
+		return fmt.Errorf("%w: it is %d bytes long, more than the %d allowed", ErrInvalidPath, n, MaxChamberPathBytes)
 	}
 	return nil
 }

@@ -109,6 +109,35 @@ func TestValidateChamberPath(t *testing.T) {
 	}
 }
 
+// TestChamberPathLimits checks that a path is measured in its canonical form,
+// however the caller wrote it.
+func TestChamberPathLimits(t *testing.T) {
+	// "/", the name, and "/" make 512 bytes
+	longest := strings.Repeat("a", 510)
+	for _, tt := range []struct {
+		name, path, want string
+	}{
+		{"10 levels, with empty and dot segments", "//1/./2//3/4/5/6/7/8/9/10//", ""},
+		{"11 levels, without outer slashes", "1/2/3/4/5/6/7/8/9/10/11", "invalid path: it has 11 levels, more than the 10 allowed"},
+		{"512 bytes with the slashes it lacks", longest, ""},
+		{"513 bytes with the slashes it lacks", "a" + longest, "invalid path: it is 513 bytes long, more than the 512 allowed"},
+		{"fewer characters than bytes", strings.Repeat("é", 256), "invalid path: it is 514 bytes long, more than the 512 allowed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateChamberPath(tt.path)
+			if tt.want == "" {
+				if err != nil {
+					t.Errorf("= %v, want nil", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalidPath) || err.Error() != tt.want {
+				t.Errorf("= %v, want %q wrapping ErrInvalidPath", err, tt.want)
+			}
+		})
+	}
+}
+
 // TestUpdateWithinOneProcess checks that Update serializes concurrent
 // read-modify-writes within one process on every backend: none is lost, and,
 // since writers in one process take turns, none gives up after conflicts on a

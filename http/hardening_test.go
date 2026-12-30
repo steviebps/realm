@@ -249,13 +249,20 @@ func TestStorageFailuresAreNotMissingChambers(t *testing.T) {
 	}
 }
 
-// TestWhitespaceInPathsIsABadRequest checks that every route that takes a
-// chamber path refuses one with whitespace, saying why, even where a chamber
-// is stored.
-func TestWhitespaceInPathsIsABadRequest(t *testing.T) {
+// TestRefusedPathsAreBadRequests checks that every route that takes a chamber
+// path refuses one with whitespace, too many levels, or too many bytes, saying
+// why, even where a chamber is stored.
+func TestRefusedPathsAreBadRequests(t *testing.T) {
 	const chamber = `{"rules":{}}`
 	stg := newBigCache(t)
-	storeChambers(t, stg, map[string]string{"/a b/": chamber, "/ /": chamber})
+	deep, long := strings.Repeat("/a", 11)+"/", "/"+strings.Repeat("a", 511)+"/"
+	storeChambers(t, stg, map[string]string{"/a b/": chamber, "/ /": chamber, deep: chamber, long: chamber})
+	paths := []struct{ name, path, want string }{
+		{"whitespace", "/a%20b/", "invalid path: it cannot contain whitespace"},
+		{"only whitespace", "/%20", "invalid path: it cannot contain whitespace"},
+		{"too deep", deep, "invalid path: it has 11 levels, more than the 10 allowed"},
+		{"too long", long, "invalid path: it is 513 bytes long, more than the 512 allowed"},
+	}
 	srv := newInheritableTestServerOn(t, stg)
 	routes := []struct{ method, prefix, query, body string }{
 		{http.MethodGet, "/v1/chambers", "", ""},
@@ -270,10 +277,10 @@ func TestWhitespaceInPathsIsABadRequest(t *testing.T) {
 		{http.MethodPost, "/v1/evaluate", "", `{}`},
 	}
 	for _, r := range routes {
-		for _, p := range []string{"/a%20b/", "/%20"} {
-			t.Run(r.method+" "+r.prefix+p+r.query, func(t *testing.T) {
-				status, out := call(t, nil, r.method, srv.URL+r.prefix+p+r.query, r.body, "")
-				if want := []string{"invalid path: it cannot contain whitespace"}; status != http.StatusBadRequest || !slices.Equal(out.Errors, want) {
+		for _, p := range paths {
+			t.Run(r.method+" "+r.prefix+r.query+" "+p.name, func(t *testing.T) {
+				status, out := call(t, nil, r.method, srv.URL+r.prefix+p.path+r.query, r.body, "")
+				if want := []string{p.want}; status != http.StatusBadRequest || !slices.Equal(out.Errors, want) {
 					t.Errorf("= %d %q, want 400 %q", status, out.Errors, want)
 				}
 			})
@@ -281,15 +288,39 @@ func TestWhitespaceInPathsIsABadRequest(t *testing.T) {
 	}
 
 	// only the status is read: a stream that did open would never end
-	for _, u := range []string{"/v1/chambers/a%20b/?watch=true", "/v1/chambers/a%20b/?watch=true&subtree=true"} {
-		res, err := http.Get(srv.URL + u)
-		if err != nil {
-			t.Fatal(err)
+	for _, p := range paths {
+		for _, query := range []string{"?watch=true", "?watch=true&subtree=true"} {
+			res, err := http.Get(srv.URL + "/v1/chambers" + p.path + query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusBadRequest {
+				t.Errorf("GET %s with a path %s = %d, want 400", query, p.name, res.StatusCode)
+			}
 		}
-		res.Body.Close()
-		if res.StatusCode != http.StatusBadRequest {
-			t.Errorf("GET %s = %d, want 400", u, res.StatusCode)
-		}
+	}
+}
+
+// TestChamberBelowTheDeepestPath checks that a chamber stored deeper than a
+// path may now name is still served with the subtree above it, and that a
+// recursive delete above it removes it.
+func TestChamberBelowTheDeepestPath(t *testing.T) {
+	stg := newBigCache(t)
+	deep := strings.Repeat("/a", 11) + "/"
+	storeChambers(t, stg, map[string]string{"/a/": `{"rules":{}}`, deep: `{"rules":{"on":{"type":"boolean","value":true}}}`})
+	srv := newInheritableTestServerOn(t, stg)
+
+	_, views, body := getSubtree(t, srv.URL+"/v1/chambers/a/?subtree=true", "")
+	if !slices.Contains(describeAll(views), deep+"={on:true}") {
+		t.Errorf("the subtree of /a/ = %s, want it to serve %s", body, deep)
+	}
+
+	if status, out := call(t, nil, http.MethodDelete, srv.URL+"/v1/chambers/a/?recursive=true", "", ""); status >= 300 {
+		t.Fatalf("recursive delete of /a/ = %d %q", status, out.Errors)
+	}
+	if entry, err := storage.GetOptional(context.Background(), stg, deep); entry != nil || err != nil {
+		t.Errorf("%s after the delete = %v, %v, want it gone", deep, entry, err)
 	}
 }
 
