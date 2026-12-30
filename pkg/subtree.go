@@ -500,8 +500,9 @@ type subtreeSync struct {
 	continues bool
 	// live reports that the first synced event has arrived.
 	live bool
-	// staged holds the changes sent before it, in order.
-	staged []viewChange
+	// staged holds, by path, the changes sent before it that still count (see
+	// stage).
+	staged map[string][]viewChange
 	// sentPaths holds the paths sent since the last synced event, built or
 	// not.
 	sentPaths map[string]struct{}
@@ -514,7 +515,7 @@ type subtreeSync struct {
 }
 
 func newSubtreeSync() *subtreeSync {
-	return &subtreeSync{sentPaths: make(map[string]struct{})}
+	return &subtreeSync{staged: make(map[string][]viewChange), sentPaths: make(map[string]struct{})}
 }
 
 // sent records the change c, and reports whether it applies to the views held
@@ -526,9 +527,24 @@ func (s *subtreeSync) sent(c viewChange) bool {
 		s.sentPaths[c.path] = struct{}{}
 	}
 	if !s.live {
-		s.staged = append(s.staged, c)
+		s.stage(c)
 	}
 	return s.live
+}
+
+// stage stages the change c in place of the changes of its path it makes
+// irrelevant, so that a snapshot the server starts over, which it does as
+// often as reading the chambers fails, does not grow what is staged.
+func (s *subtreeSync) stage(c viewChange) {
+	was := s.staged[c.path]
+	switch {
+	case c.deleted || c.view != nil:
+		s.staged[c.path] = append(was[:0], c)
+	case len(was) == 0 || was[len(was)-1].deleted:
+		// The view could not be built, so the one before it stays, unless
+		// that was deleted: then the path is known again, without a view.
+		s.staged[c.path] = append(was, c)
+	}
 }
 
 // missed records an event whose path could not be read, and reports whether
@@ -570,8 +586,10 @@ func (s *subtreeSync) synced(ev *syncedData, held *viewState) (changed bool, err
 		if held.views == nil {
 			held.views = make(map[string]*ChamberEntry, len(s.staged))
 		}
-		for _, c := range s.staged {
-			held.apply(c)
+		for _, changes := range s.staged {
+			for _, c := range changes {
+				held.apply(c)
+			}
 		}
 		s.staged = nil
 	}

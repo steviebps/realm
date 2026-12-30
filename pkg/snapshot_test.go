@@ -198,6 +198,26 @@ func TestSubtreeSync(t *testing.T) {
 		}
 	})
 
+	t.Run("a snapshot that starts over replaces what is staged", func(t *testing.T) {
+		s := newSubtreeSync()
+		for range 10 {
+			s.sent(sent("/r/"))
+			s.sent(sent("/r/x/"))
+			s.sent(viewChange{path: "/r/x/"})
+			s.sent(deleted("/r/y/"))
+			s.sent(viewChange{path: "/r/y/"})
+		}
+		// the views of /r/ and /r/x/ and, of /r/y/, that it was deleted and
+		// is back
+		n := 0
+		for _, changes := range s.staged {
+			n += len(changes)
+		}
+		if n != 4 {
+			t.Errorf("%d changes are staged, want 4", n)
+		}
+	})
+
 	t.Run("a missed event keeps what was not sent, once", func(t *testing.T) {
 		s := newSubtreeSync()
 		held := hold()

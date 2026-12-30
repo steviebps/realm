@@ -78,6 +78,17 @@
       "views": {"/r/": "r2"}
     },
     {
+      "name": "a view that cannot be built keeps the one the snapshot sent before it",
+      "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}, {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x"}}}],
+      "events": [
+        {"event": "chamber", "data": {"path": "/r/", "rules": {"msg": {"type": "string", "value": "r2"}}}},
+        {"event": "chamber", "data": {"path": "/r/x/", "rules": {"msg": {"type": "string", "value": "x2"}}}},
+        {"event": "chamber", "data": {"path": "/r/x/", "error": "a chamber it inherits from cannot be parsed"}},
+        {"event": "synced", "data": {"chambers": 2}}
+      ],
+      "views": {"/r/": "r2", "/r/x/": "x2"}
+    },
+    {
       "name": "a path deleted during the snapshot is not held",
       "held": [{"path": "/r/", "rules": {"msg": {"type": "string", "value": "r"}}}],
       "events": [

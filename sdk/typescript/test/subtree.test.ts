@@ -758,6 +758,17 @@ describe('Subtree', () => {
     expect(changed).toHaveBeenCalledTimes(2);
     expect(onView).toHaveBeenCalledTimes(2);
   });
+
+  it('lets go of what a snapshot that starts over replaces', () => {
+    const onView = vi.fn<(v: View) => void>();
+    const subtree = new Subtree('/r/', onView);
+    subtree.open();
+    for (const beta of [false, true, false, true]) {
+      subtree.event('chamber', JSON.stringify(view('/r/', undefined, beta)), undefined);
+    }
+    subtree.event('synced', '{"chambers":1}', undefined);
+    expect(onView.mock.calls).toEqual([[subtree.get('/r/')]]);
+  });
 });
 
 describe('subtree stream conformance', () => {

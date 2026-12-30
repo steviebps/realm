@@ -60,8 +60,9 @@ export class Subtree implements Feed {
 
   // Whether it was asked to continue from the position of the views held.
   #continues = false;
-  // The changes it sent before its first synced, in order; undefined after it.
-  #staged: Change[] | undefined;
+  // The changes it sent before its first synced that still count, by path (see
+  // stage); undefined after it.
+  #staged: Map<string, Change[]> | undefined;
   // The paths it sent since its last synced, built or not.
   #sent = new Set<string>();
   // Whether an event since its last synced could not be read far enough to
@@ -143,7 +144,7 @@ export class Subtree implements Feed {
    */
   open(since?: string): void {
     this.#continues = since !== undefined;
-    this.#staged = [];
+    this.#staged = new Map();
     this.#sent = new Set();
     this.#unread = false;
     this.#lacking = false;
@@ -220,7 +221,7 @@ export class Subtree implements Feed {
     if (change.deleted) this.#sent.delete(change.path);
     else this.#sent.add(change.path);
     if (this.#staged) {
-      this.#staged.push(change);
+      stage(this.#staged, change);
       return false;
     }
     this.#apply([change]);
@@ -241,7 +242,7 @@ export class Subtree implements Feed {
     const { chambers, resumed, position } = readSynced(raw) ?? { resumed: this.#continues && !!this.#staged };
     const sent = this.#sent;
     if (!resumed) this.#lacking = this.#unread || (chambers !== undefined && sent.size < chambers);
-    const changes = this.#staged ?? [];
+    const changes = [...(this.#staged?.values() ?? [])].flat();
     this.#staged = undefined;
     this.#sent = new Set();
     this.#unread = false;
@@ -287,6 +288,20 @@ export class Subtree implements Feed {
     this.#loaded = true;
     for (const view of added) this.#onView?.(view);
     if (changed) this.#listeners.notify();
+  }
+}
+
+// stage stages change in place of the changes of its path it makes irrelevant,
+// so that a snapshot the server starts over, which it does as often as reading
+// the chambers fails, does not grow what is staged.
+function stage(staged: Map<string, Change[]>, change: Change): void {
+  const was = staged.get(change.path) ?? [];
+  if (change.deleted || change.view) {
+    staged.set(change.path, [change]);
+  } else if (was.length === 0 || was.at(-1)?.deleted) {
+    // The view could not be built, so the one before it stays, unless that was
+    // deleted: then the path is known again, without a view.
+    staged.set(change.path, [...was, change]);
   }
 }
 
