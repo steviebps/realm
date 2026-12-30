@@ -166,7 +166,7 @@ metrics:
 | Metric | What it says |
 |---|---|
 | `realm.server.streams.active` | Streams open now. |
-| `realm.server.streams.resumes` | Subtree streams that a client reconnected to, by `outcome`: `resumed`, `behind` (told to try again), or why it was sent everything. |
+| `realm.server.streams.resumes` | Subtree streams that a client asked to continue from where it was, by `outcome`: `resumed`, `behind` (told to try again), or why it was sent everything. |
 | `realm.postgres.feed.age`, `realm.etcd.feed.age` | Seconds since the server last had every change. Past 30, `/readyz` fails. |
 | `realm.postgres.feed.reconnects`, `realm.etcd.feed.restarts` | Times the change feed was lost, and started again. |
 | `realm.webhook.calls` | Webhook calls, by webhook and outcome. |
