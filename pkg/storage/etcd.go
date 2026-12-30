@@ -11,13 +11,11 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/utils"
-	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.opentelemetry.io/otel"
@@ -47,6 +45,8 @@ type EtcdStorage struct {
 
 	// feed runs the Watches (see changeFeed).
 	feed *changeFeed
+	// replays tells ChangedSince what was deleted.
+	replays *etcdReplays
 }
 
 var (
@@ -180,6 +180,7 @@ func NewEtcdStorage(conf map[string]string) (Storage, error) {
 			age:        etcdFeedAgeGauge,
 		}),
 	}
+	s.replays = newEtcdReplays(s.replay)
 	return onEtcdMembers(ctx, s, client, endpoints), nil
 }
 
@@ -645,131 +646,49 @@ func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string,
 		return Changes{Head: head}, nil
 	}
 	since := signedRevision(rev)
+	replay, err := s.replays.get(ctx, since, int64(head))
+	switch {
+	case ctx.Err() != nil:
+		recordError(span, ctx.Err())
+		return Changes{}, ctx.Err()
+	case err != nil:
+		recordError(span, err)
+		return Changes{Head: head, Unknown: true}, nil
+	}
+	head = uint64(replay.head)
 
 	changed := map[string]struct{}{}
-	// note adds key when it is a path ChangedSince reports
-	note := func(key []byte) {
-		path := string(key[len(s.prefix):])
+	// note adds path when it is one ChangedSince reports
+	note := func(path string) {
 		if !IsReservedPath(path) && (strings.HasPrefix(path, root) || strings.HasPrefix(root, path)) {
 			changed[path] = struct{}{}
 		}
 	}
-
+	for path, at := range replay.changed {
+		if at > since {
+			note(path)
+		}
+	}
 	// the root and what is below it, then each key above it
 	ranges := scanRanges(root)
 	for _, a := range consultedAncestors(root) {
 		ranges = append(ranges, [2]string{a, a + "\x00"})
 	}
 	for _, r := range ranges {
-		resp, err := s.client.Get(ctx, s.prefix+r[0], clientv3.WithRange(s.prefix+r[1]), clientv3.WithRev(int64(head)),
+		resp, err := s.client.Get(ctx, s.prefix+r[0], clientv3.WithRange(s.prefix+r[1]), clientv3.WithRev(replay.head),
 			clientv3.WithMinModRev(since+1), clientv3.WithKeysOnly(), clientv3.WithLimit(int64(limit)+1))
 		if err != nil {
 			recordError(span, err)
 			return Changes{}, err
 		}
 		for _, kv := range resp.Kvs {
-			note(kv.Key)
+			note(string(kv.Key[len(s.prefix):]))
 		}
 		if resp.More || len(changed) > limit {
 			return Changes{Head: head, TooMany: true}, nil
 		}
 	}
-	for key, err := range s.deletions(ctx, since, int64(head)) {
-		if ctx.Err() != nil {
-			recordError(span, ctx.Err())
-			return Changes{}, ctx.Err()
-		}
-		if err != nil {
-			recordError(span, err)
-			if !errors.Is(err, rpctypes.ErrCompacted) {
-				logging.Ctx(ctx).WarnCtx(ctx).Str("error", err.Error()).Msg("could not replay etcd's history")
-			}
-			return Changes{Head: head, Unknown: true}, nil
-		}
-		note(key)
-		if len(changed) > limit {
-			return Changes{Head: head, TooMany: true}, nil
-		}
-	}
 	return Changes{Head: head, Keys: slices.Collect(maps.Keys(changed))}, nil
-}
-
-// deletions yields the etcd key of each of realm's entries deleted after the
-// revision since, up to the revision head, replaying etcd's history. It ends
-// after a failure, which it yields; the error wraps rpctypes.ErrCompacted
-// when etcd no longer has the history.
-//
-// It opens a watch stream of its own. Through the client's Watch, it would
-// share the feed's, on which etcd confirms no progress to either while the
-// other is behind; and that client leaves a stream open for good when
-// progress is requested of a watch that is just ending.
-func (s *EtcdStorage) deletions(ctx context.Context, since, head int64) iter.Seq2[[]byte, error] {
-	return func(yield func([]byte, error) bool) {
-		ctx, cancel := context.WithTimeout(clientv3.WithRequireLeader(ctx), etcdReplayTimeout)
-		var asking sync.WaitGroup
-		defer asking.Wait()
-		defer cancel() // which ends the stream
-
-		stream, err := etcdserverpb.NewWatchClient(s.client.ActiveConnection()).Watch(ctx)
-		if err != nil {
-			yield(nil, rpctypes.Error(err))
-			return
-		}
-		all := s.prefix + "/"
-		// when a Send fails, Recv returns why
-		_ = stream.Send(&etcdserverpb.WatchRequest{RequestUnion: &etcdserverpb.WatchRequest_CreateRequest{CreateRequest: &etcdserverpb.WatchCreateRequest{
-			Key:           []byte(all),
-			RangeEnd:      []byte(clientv3.GetPrefixRangeEnd(all)),
-			StartRevision: since + 1,
-			Filters:       []etcdserverpb.WatchCreateRequest_FilterType{etcdserverpb.WatchCreateRequest_NOPUT},
-		}}})
-		asking.Go(func() {
-			tick := time.NewTicker(etcdReplayAsk)
-			defer tick.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-tick.C:
-					_ = stream.Send(&etcdserverpb.WatchRequest{RequestUnion: &etcdserverpb.WatchRequest_ProgressRequest{ProgressRequest: &etcdserverpb.WatchProgressRequest{}}})
-				}
-			}
-		})
-		created := false
-		for {
-			resp, err := stream.Recv()
-			switch {
-			case err != nil:
-				err = rpctypes.Error(err)
-			case resp.CompactRevision != 0:
-				err = rpctypes.ErrCompacted
-			case resp.Canceled:
-				err = fmt.Errorf("etcd refused the watch: %s", resp.CancelReason)
-			}
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if resp.Created {
-				created = true
-				continue
-			}
-			for _, ev := range resp.Events {
-				if ev.Kv.ModRevision > head {
-					return
-				}
-				if !yield(ev.Kv.Key, nil) {
-					return
-				}
-			}
-			// A response without events says up to where etcd has sent them
-			// all. An early one does not: until etcd says that it created the
-			// watch, it holds the watch's events back, but not these.
-			if created && len(resp.Events) == 0 && resp.Header.GetRevision() >= head {
-				return
-			}
-		}
-	}
 }
 
 // etcdWatcher is a Watch's session: one etcd watch at a time.

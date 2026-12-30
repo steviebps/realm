@@ -31,6 +31,8 @@ skill.
   (running Watches, whole revisions or a change at a time, restart backoff,
   staleness, `Health`, the feed age metric, `Close`), each supplying one
   `feedSession` (LISTEN and catch-up; an etcd watch)
+- `etcd_replay.go`: the replays of etcd's history that its `ChangedSince`
+  calls share
 - `file_{unix,windows,other}.go` hold the file backend's per-platform locking
 - `subtree.go`: `ListTree` (the paths below a root, capped; one `ScanKeys` on
   a `Scanner`) and `ListStored` (also which of them hold a chamber), the tree

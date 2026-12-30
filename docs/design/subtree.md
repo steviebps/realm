@@ -393,7 +393,7 @@ With 100 chambers changed, a resumed stream took 50 ms on Postgres and 0.2 s on
 etcd. When 500 clients came back at once, as after a replica goes away, all had
 resumed after 0.3 s on Postgres and 0.9 s on etcd. Sending each of them a full
 snapshot took 25 s. All were measured on a 4-core cloud machine that also ran
-the database and the clients.
+the database and the clients, with no password on etcd.
 
 - With the 6-hour limit, about 1 reconnect in 16 still sends everything.
 - Each change sends each stream one more event, of about 70 bytes. A quiet
