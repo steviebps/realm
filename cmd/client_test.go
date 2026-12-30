@@ -202,18 +202,24 @@ func TestClientPutNeverEmptiesAChamber(t *testing.T) {
 	}
 }
 
-// TestClientRefusesWhitespaceInPaths checks that a path with whitespace is
+// TestClientRefusesInvalidPaths checks that a path the server would refuse is
 // refused before any request is sent.
-func TestClientRefusesWhitespaceInPaths(t *testing.T) {
+func TestClientRefusesInvalidPaths(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		t.Errorf("sent %s %s", r.Method, r.URL.Path)
 	}))
 	defer srv.Close()
 	for _, command := range []string{"get", "list", "put", "delete"} {
-		for _, p := range []string{" ", "/ /", "/prod ", "/my app/"} {
-			t.Run(command+" "+p, func(t *testing.T) {
-				if err := runClient(t, srv.URL, "", command, p); err == nil || !strings.Contains(err.Error(), "whitespace") {
-					t.Errorf("err = %v, want one naming whitespace", err)
+		for _, tt := range []struct{ path, want string }{
+			{" ", "whitespace"},
+			{"/ /", "whitespace"},
+			{"/prod ", "whitespace"},
+			{"/my app/", "whitespace"},
+			{"/1/2/3/4/5/6/7/8/9/10/11", "11 levels"},
+		} {
+			t.Run(command+" "+tt.path, func(t *testing.T) {
+				if err := runClient(t, srv.URL, "", command, tt.path); err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("err = %v, want one naming %q", err, tt.want)
 				}
 			})
 		}

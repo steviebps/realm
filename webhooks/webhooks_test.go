@@ -207,6 +207,7 @@ func TestConfig(t *testing.T) {
 		{"a URL that does not parse", site(func(c *Config) { c.URL = "https://hunter2 example.com/" }), "url must be"},
 		{"a URL whose variable is unset", site(func(c *Config) { c.URL = "${NO_SUCH_URL}" }), "NO_SUCH_URL"},
 		{"no paths", site(func(c *Config) { c.Paths = nil }), "at least one"},
+		{"a path with too many levels", site(func(c *Config) { c.Paths = []string{"/1/2/3/4/5/6/7/8/9/10/11/"} }), "11 levels"},
 		{"as many paths as a call holds", site(func(c *Config) { c.Paths = manyPaths(maxPaths) }), ""},
 		{"more paths than a call holds", site(func(c *Config) { c.Paths = manyPaths(maxPaths + 1) }), "at most 500"},
 		{"a path below another", site(func(c *Config) { c.Paths = []string{"/prod/a/", "/prod/"} }), "overlap"},

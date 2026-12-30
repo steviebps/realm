@@ -134,6 +134,10 @@ design is agreed.
   constraints refuse [is still
   served](constraints.md#writes-are-strict-reads-are-lenient). Guardrails are
   held when a chamber is written.
+- **A limit over lenient reads.** A chamber stored at a path [no longer
+  allowed](../guide/flags.md#concepts) cannot be read by that path, because
+  reading a deep path costs as much as writing one. Reads of a subtree that
+  holds it still serve it.
 - **A guardrail over serving a value.** But a [broken
   chamber](../../GLOSSARY.md#chambers) might seal or constrain anything, so
   nothing at or below it is served, and writes below it are
