@@ -136,6 +136,10 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 - **Read-modify-write goes through `storage.Update` / `UpdateJSON`** (never a
   `Get` then `Put`, or a mutex): it version-checks on `Transactional` backends,
   so it stays correct across replicas.
+- **State a limit rather than build past it.** When nobody is known to need a
+  case (an older database version, a larger size), name the limit in the guide,
+  refuse what is beyond it with a clear error, and spend no code or benchmarks
+  on it.
 - **Document a change where its reader looks.** How to use it goes in the
   guide for that job (`docs/guide/`), and why it works that way in its design
   doc. The README is for someone new to realm, and changes only when they need
