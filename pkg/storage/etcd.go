@@ -584,7 +584,7 @@ func (s *EtcdStorage) WatchRevisions(ctx context.Context) <-chan Revision {
 // startWatcher returns the session of a Watch that is starting (see
 // startSession).
 func (s *EtcdStorage) startWatcher(ctx context.Context, fw *feedWatch) feedSession {
-	w := &etcdWatcher{s: s, fw: fw, asked: make(chan struct{}, 1)}
+	w := &etcdWatcher{s: s, fw: fw, asked: make(chan uint64, 1)}
 	head, err := s.head(ctx)
 	if err != nil {
 		w.lost = true
@@ -705,11 +705,9 @@ type etcdWatcher struct {
 	// rewound is set by probe when the cluster's revision went below
 	// confirmed.
 	rewound atomic.Bool
-	// wanted is the highest revision hasten was given, and asked, which holds
-	// one signal, wakes probe to look at it. Only hasten sets wanted, with
-	// the feed's lock held.
-	wanted atomic.Uint64
-	asked  chan struct{}
+	// asked holds, until probe takes it, the highest revision hasten was
+	// given. Only hasten sends on it, with the feed's lock held.
+	asked chan uint64
 }
 
 var (
@@ -809,11 +807,12 @@ func (w *etcdWatcher) hasten(rev uint64) {
 	if rev <= w.confirmed.Load() {
 		return
 	}
-	w.wanted.Store(max(rev, w.wanted.Load()))
 	select {
-	case w.asked <- struct{}{}:
-	default: // probe has yet to take the last signal, and will see wanted
+	case last := <-w.asked:
+		rev = max(rev, last)
+	default: // probe took the last one
 	}
+	w.asked <- rev
 }
 
 // probe checks, every etcdProgressInterval until ctx is done, that the watch
@@ -830,17 +829,19 @@ func (w *etcdWatcher) hasten(rev uint64) {
 func (w *etcdWatcher) probe(ctx context.Context, stop context.CancelFunc) {
 	tick := time.NewTicker(etcdProgressInterval)
 	defer tick.Stop()
+	var wanted uint64
 	var giveUp time.Time
 	for {
 		var askAgain <-chan time.Time
-		if w.wanted.Load() > w.confirmed.Load() && time.Now().Before(giveUp) {
+		if wanted > w.confirmed.Load() && time.Now().Before(giveUp) {
 			w.requestProgress(ctx)
 			askAgain = time.After(etcdSyncInterval)
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-w.asked:
+		case rev := <-w.asked:
+			wanted = max(wanted, rev)
 			giveUp = time.Now().Add(etcdProgressInterval)
 			continue
 		case <-askAgain:
@@ -855,6 +856,8 @@ func (w *etcdWatcher) probe(ctx context.Context, stop context.CancelFunc) {
 		if err != nil {
 			continue
 		}
+		// a revision past head is of a cluster since restored from a backup
+		wanted = min(wanted, head)
 		if head < confirmed {
 			w.rewound.Store(true)
 			stop()
