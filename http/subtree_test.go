@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -14,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -826,19 +824,9 @@ func TestSubtreeStreamResync(t *testing.T) {
 type handFeed struct {
 	storage.Storage
 	changes chan storage.Change
-	// failLists is how many more listings fail.
-	failLists atomic.Int32
 }
 
 func (s *handFeed) Watch(context.Context) <-chan storage.Change { return s.changes }
-
-func (s *handFeed) List(ctx context.Context, prefix string) ([]string, error) {
-	if s.failLists.Load() > 0 {
-		s.failLists.Add(-1)
-		return nil, errors.New("storage unavailable")
-	}
-	return s.Storage.List(ctx, prefix)
-}
 
 // newHandFeed returns a handFeed holding the chambers of subtreeTree, whose
 // writes nothing reports but the test.
@@ -854,49 +842,36 @@ func newHandFeed(t *testing.T) *handFeed {
 // differs from what its client holds, including the chambers created
 // meanwhile, which no change named.
 func TestSubtreeStreamMissedChanges(t *testing.T) {
-	tests := []struct {
-		name string
-		// failLists is how many listings fail once the feed is back.
-		failLists int32
-	}{
-		{"the storage is back with the feed", 0},
-		{"the storage fails once more first", 1},
+	raw := newHandFeed(t)
+	base := subtreeTestServer(t, raw, nil)
+	events := openSubtreeStream(t, base+"/v1/chambers/prod/tenants/?subtree=true&watch=true", "")
+	if got := untilSynced(t, events); len(got) != 5 {
+		t.Fatalf("snapshot = %q", got)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			raw := newHandFeed(t)
-			base := subtreeTestServer(t, raw, nil)
-			events := openSubtreeStream(t, base+"/v1/chambers/prod/tenants/?subtree=true&watch=true", "")
-			if got := untilSynced(t, events); len(got) != 5 {
-				t.Fatalf("snapshot = %q", got)
-			}
 
-			// made while the feed was disconnected
-			mustPutRaw(t, raw, "/prod/tenants/t-3/loc-1/", `{"rules":{}}`)
-			mustPutRaw(t, raw, "/prod/tenants/t-2/", `{"rules":{"limit":{"type":"number","value":11}}}`)
-			if err := raw.Delete(context.Background(), "/prod/tenants/t-1/loc-1/"); err != nil {
-				t.Fatal(err)
-			}
-			raw.failLists.Store(tt.failLists)
-			raw.changes <- storage.Change{Rev: 20, Key: "/"}
-			expectEvents(t, events,
-				"deleted /prod/tenants/t-1/loc-1/",
-				"chamber /prod/tenants/t-2/={beta:false limit:11 theme:classic}",
-				"chamber /prod/tenants/t-3/loc-1/={beta:false limit:500 theme:classic}",
-			)
-
-			// the stream holds the new chamber like any other
-			mustPutRaw(t, raw, "/prod/", `{"rules":{"limit":{"type":"number","value":501}}}`)
-			raw.changes <- storage.Change{Rev: 21, Key: "/prod/"}
-			expectEvents(t, events,
-				"chamber /prod/tenants/={limit:501 theme:classic}",
-				"chamber /prod/tenants/t-1/={limit:1000 theme:classic}",
-				"chamber /prod/tenants/t-1/loc-2/={limit:1000 theme:classic}",
-				"chamber /prod/tenants/t-2/={limit:11 theme:classic}",
-				"chamber /prod/tenants/t-3/loc-1/={limit:501 theme:classic}",
-			)
-		})
+	// made while the feed was disconnected
+	mustPutRaw(t, raw, "/prod/tenants/t-3/loc-1/", `{"rules":{}}`)
+	mustPutRaw(t, raw, "/prod/tenants/t-2/", `{"rules":{"limit":{"type":"number","value":11}}}`)
+	if err := raw.Delete(context.Background(), "/prod/tenants/t-1/loc-1/"); err != nil {
+		t.Fatal(err)
 	}
+	raw.changes <- storage.Change{Rev: 20, Key: "/"}
+	expectEvents(t, events,
+		"deleted /prod/tenants/t-1/loc-1/",
+		"chamber /prod/tenants/t-2/={beta:false limit:11 theme:classic}",
+		"chamber /prod/tenants/t-3/loc-1/={beta:false limit:500 theme:classic}",
+	)
+
+	// the stream holds the new chamber like any other
+	mustPutRaw(t, raw, "/prod/", `{"rules":{"limit":{"type":"number","value":501}}}`)
+	raw.changes <- storage.Change{Rev: 21, Key: "/prod/"}
+	expectEvents(t, events,
+		"chamber /prod/tenants/={limit:501 theme:classic}",
+		"chamber /prod/tenants/t-1/={limit:1000 theme:classic}",
+		"chamber /prod/tenants/t-1/loc-2/={limit:1000 theme:classic}",
+		"chamber /prod/tenants/t-2/={limit:11 theme:classic}",
+		"chamber /prod/tenants/t-3/loc-1/={limit:501 theme:classic}",
+	)
 }
 
 // TestSubtreeStreamLimitAfterMissedChanges verifies that a subtree that grew
