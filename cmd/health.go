@@ -2,10 +2,13 @@ package cmd
 
 import (
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -49,19 +52,15 @@ func init() {
 // runHealth asks the server that cmd's flags or config file name whether it
 // is ready, and returns why not.
 func runHealth(cmd *cobra.Command) error {
-	config := client.HttpClientConfig{Timeout: healthTimeout}
+	var config client.HttpClientConfig
 	config.Address, _ = cmd.Flags().GetString("address")
 	if config.Address == "" {
 		var err error
-		if config.Address, err = localAddress(cmd); err != nil {
+		if config, err = localServer(cmd); err != nil {
 			return err
 		}
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		// The certificate names the server's public host, not the loopback
-		// address asked here, and the request holds nothing secret.
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-		config.Transport = transport
 	}
+	config.Timeout = healthTimeout
 	c, err := client.NewHttpClient(&config)
 	if err != nil {
 		return err
@@ -87,21 +86,62 @@ func runHealth(cmd *cobra.Command) error {
 	return err
 }
 
-// localAddress returns the address, on this machine, of the server that the
-// config file is for, or of a server with the default settings when there is
-// no config file.
-func localAddress(cmd *cobra.Command) (string, error) {
+// localServer returns how to reach, on this machine, the server that the
+// config file is for, or a server with the default settings when there is no
+// config file.
+func localServer(cmd *cobra.Command) (client.HttpClientConfig, error) {
 	config, _, err := loadConfig(cmd)
 	if err != nil {
-		return "", err
+		return client.HttpClientConfig{}, err
 	}
 	port, err := listenPort(config.Server.Port)
 	if err != nil {
-		return "", err
+		return client.HttpClientConfig{}, err
 	}
-	scheme := "http"
-	if config.Server.CertFile != "" {
-		scheme = "https"
+	host := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	if config.Server.CertFile == "" {
+		return client.HttpClientConfig{Address: "http://" + host}, nil
 	}
-	return scheme + "://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
+	tlsConfig, err := trustCertFile(config.Server.CertFile)
+	if err != nil {
+		return client.HttpClientConfig{}, fmt.Errorf("could not check the server by its TLS certificate: %w", err)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = tlsConfig
+	return client.HttpClientConfig{Address: "https://" + host, Transport: transport}, nil
+}
+
+// trustCertFile returns the TLS configuration of a client that accepts, at
+// whatever address, a server that presents the certificate in certFile, or
+// another for the same host by an issuer in that file: a server goes on
+// presenting its last certificate for a while after a renewal (see
+// certReloader). The certificate must name a host as a subject alternative
+// name.
+func trustCertFile(certFile string) (*tls.Config, error) {
+	data, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(data) {
+		return nil, fmt.Errorf("%s holds no PEM certificates", certFile)
+	}
+	block, rest := pem.Decode(data)
+	for block != nil && block.Type != "CERTIFICATE" {
+		block, rest = pem.Decode(rest)
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	var name string
+	switch {
+	case len(leaf.DNSNames) > 0:
+		name = leaf.DNSNames[0]
+	case len(leaf.IPAddresses) > 0:
+		name = leaf.IPAddresses[0].String()
+	default:
+		return nil, fmt.Errorf("%s names no host as a subject alternative name", certFile)
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: name}, nil
 }

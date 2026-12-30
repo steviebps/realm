@@ -20,9 +20,9 @@ import (
 	"time"
 )
 
-// writeCert writes a self-signed certificate with the given serial number and
-// its key to dir, setting both files' modification time to mod.
-func writeCert(t *testing.T, dir string, serial int64, mod time.Time) (certFile, keyFile string) {
+// writeCert writes a self-signed certificate with the given serial number, for
+// hosts, and its key to dir, setting both files' modification time to mod.
+func writeCert(t *testing.T, dir string, serial int64, mod time.Time, hosts ...string) (certFile, keyFile string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -33,6 +33,7 @@ func writeCert(t *testing.T, dir string, serial int64, mod time.Time) (certFile,
 		Subject:      pkix.Name{CommonName: "realm.test"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     hosts,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {

@@ -2,14 +2,17 @@ package cmd
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // runHealthWith runs the health command with args, as realm would.
@@ -58,32 +61,74 @@ func TestHealth(t *testing.T) {
 }
 
 // TestHealthFindsTheConfiguredServer checks that health asks the server that
-// the config file is for, though that server's certificate names another host,
-// and never the one that the CLI's own settings name.
+// the config file is for, and never the one that the CLI's own settings name.
+// Over HTTPS, it takes a certificate that the configured file vouches for,
+// though it names another host than the one asked, and no other.
 func TestHealthFindsTheConfiguredServer(t *testing.T) {
-	userPath, _ := isolateConfig(t)
-	asked := false
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
-	t.Cleanup(srv.Close)
-	writeConfig(t, userPath, fmt.Sprintf(
-		`{"client":{"address":"http://192.0.2.1"},"server":{"port":"%d","certFile":"cert.pem","keyFile":"key.pem"}}`,
-		srv.Listener.Addr().(*net.TCPAddr).Port))
-	t.Setenv(AddressEnv, "http://192.0.2.1")
-	if err := runHealthWith(t); err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name  string
+		hosts []string
+		// other has the server present another certificate than the config
+		// file's first, and bundled adds that one to the file
+		other, bundled bool
+		err            string
+	}{
+		{name: "a certificate", hosts: []string{"realm.example.com"}},
+		{name: "a wildcard certificate", hosts: []string{"*.example.com"}},
+		{name: "another certificate", hosts: []string{"realm.example.com"}, other: true, err: "certificate signed by unknown authority"},
+		{name: "another certificate that the file vouches for", hosts: []string{"realm.example.com"}, other: true, bundled: true},
+		{name: "a certificate that names no host", err: "names no host"},
 	}
-	if !asked {
-		t.Error("health did not ask the configured server")
-	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			userPath, _ := isolateConfig(t)
+			certFile, keyFile := writeCert(t, t.TempDir(), 1, time.Now(), tt.hosts...)
+			served, servedKey := certFile, keyFile
+			if tt.other {
+				served, servedKey = writeCert(t, t.TempDir(), 2, time.Now(), tt.hosts...)
+			}
+			if tt.bundled {
+				first, err := os.ReadFile(certFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				second, err := os.ReadFile(served)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(certFile, append(first, second...), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cert, err := tls.LoadX509KeyPair(served, servedKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked := false
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
+			srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+			// %q: a path on Windows holds backslashes
+			writeConfig(t, userPath, fmt.Sprintf(
+				`{"client":{"address":"http://192.0.2.1"},"server":{"port":"%d","certFile":%q,"keyFile":%q}}`,
+				srv.Listener.Addr().(*net.TCPAddr).Port, certFile, keyFile))
+			t.Setenv(AddressEnv, "http://192.0.2.1")
 
-// TestHealthVerifiesNamedServers checks that health skips verification only
-// for the server on this machine, which it finds through its config.
-func TestHealthVerifiesNamedServers(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	t.Cleanup(srv.Close)
-	if err := runHealthWith(t, "--address", srv.URL); err == nil || !strings.Contains(err.Error(), "certificate") {
-		t.Fatalf("health = %v, want the unknown certificate refused", err)
+			err = runHealthWith(t)
+			if tt.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.err) {
+					t.Fatalf("health = %v, want an error saying %q", err, tt.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !asked {
+				t.Error("health did not ask the configured server")
+			}
+		})
 	}
 }
 
@@ -111,7 +156,7 @@ func TestHealthSetsUpNoTelemetry(t *testing.T) {
 	}
 }
 
-func TestLocalAddress(t *testing.T) {
+func TestLocalServer(t *testing.T) {
 	tests := []struct {
 		name   string
 		config string
@@ -121,7 +166,7 @@ func TestLocalAddress(t *testing.T) {
 		{name: "no config file", want: "http://127.0.0.1:8080"},
 		{name: "no port", config: `{"server":{}}`, want: "http://127.0.0.1:8080"},
 		{name: "a port", config: `{"server":{"port":"9000"}}`, want: "http://127.0.0.1:9000"},
-		{name: "a certificate", config: `{"server":{"port":"8443","certFile":"c","keyFile":"k"}}`, want: "https://127.0.0.1:8443"},
+		{name: "a certificate that is missing", config: `{"server":{"certFile":"/nonexistent/c","keyFile":"/nonexistent/k"}}`, err: "/nonexistent/c"},
 		{name: "not a port", config: `{"server":{"port":"http"}}`, err: `invalid port "http"`},
 	}
 	for _, tt := range tests {
@@ -130,23 +175,23 @@ func TestLocalAddress(t *testing.T) {
 			if tt.config != "" {
 				writeConfig(t, userPath, tt.config)
 			}
-			got, err := localAddress(testCmd(t))
+			got, err := localServer(testCmd(t))
 			if tt.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.err) {
-					t.Fatalf("localAddress = %v, want an error saying %q", err, tt.err)
+					t.Fatalf("localServer = %v, want an error saying %q", err, tt.err)
 				}
 				return
 			}
-			if err != nil || got != tt.want {
-				t.Fatalf("localAddress = %q, %v, want %q", got, err, tt.want)
+			if err != nil || got.Address != tt.want {
+				t.Fatalf("localServer = %q, %v, want %q", got.Address, err, tt.want)
 			}
 		})
 	}
 
 	t.Run("a config file that is missing", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing.json")
-		if _, err := localAddress(testCmd(t, "--config", missing)); err == nil {
-			t.Error("localAddress took a missing --config for none")
+		if _, err := localServer(testCmd(t, "--config", missing)); err == nil {
+			t.Error("localServer took a missing --config for none")
 		}
 	})
 }
