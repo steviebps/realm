@@ -56,10 +56,9 @@ that path returns) of the root and of every chamber below it:
   as a failed load and retries.
 - **Limits.** `HandlerConfig.MaxSubtreeChambers` (`maxSubtreeChambers` in
   the server config; default 10,000) caps the number of paths below the
-  root, counting paths that only lead to chambers: which paths hold one is
-  known only after reading them, and a larger subtree is refused with `413`
-  before anything is written. A watched subtree that grows past the cap ends
-  its stream, and the reconnect is refused with `413`.
+  root, counting paths that only lead to chambers. A larger subtree is refused
+  with `413` before anything is written. A watched subtree that grows past the
+  cap ends its stream, and the reconnect is refused with `413`.
 - **Timeouts.** A subtree read is bounded by the server's request timeout,
   like any other request.
 - **Combinations.** `subtree=true` cannot be combined with `inherit=false` or
