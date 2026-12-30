@@ -392,6 +392,7 @@ Server settings:
 | `maxStreams` | The most watch streams the server holds open at once. Evaluation streams may take at most three quarters of them, so server SDKs always find room. Allow about 10,000 per GiB of memory ([Stream capacity](docs/capacity.md)). Default: `10000`. |
 | `maxSubtreeChambers` | The most chambers below the root of a subtree read or watch (`?subtree=true`), counting paths that only lead to chambers. The server refuses a larger subtree with 413. Default: `10000`. Refer to [Serve many tenants and locations](#serve-many-tenants-and-locations). |
 | `disableSubtreeCompression` | Turns off gzip for subtree reads and watches (`?subtree=true`), which the server otherwise sends to clients that accept it. Each stream compresses its own copy of every event, so this trades bandwidth for CPU. Default: `false`. |
+| `resumeStreamsFor` | On `postgres` and `etcd`, a client that reconnects to a subtree is sent only what changed, for this long after it was last sent everything. `"0"` always sends everything. Default: `"6h"`. Refer to [Resuming a stream](docs/design/subtree.md#resuming-a-stream). |
 | `auth` | Sign-in and API keys. Refer to [Authentication](#authentication). |
 | `webhooks` | URLs the server calls after the values at some chamber paths may have changed, so that a website can refresh the pages it built from them: a list of `name`, `url`, `paths` (up to 500), `secret` (a reference; `realm generate webhook-secret` makes one), and `fallbackSecrets`. Refer to [Refresh cached pages](#refresh-cached-pages). |
 
@@ -478,6 +479,9 @@ Use the `etcd` backend with an etcd v3 cluster (tested with etcd 3.7).
 - `password` may name an environment variable as `${NAME}`. With `https://`
   endpoints or `ca_file`, realm uses TLS; `cert_file` and `key_file` add a
   client certificate for `--client-cert-auth`.
+- While any member runs an etcd older than 3.5.18, list each member's own
+  address in `endpoints`, not a load balancer's: realm checks their versions
+  before it [resumes streams](docs/design/subtree.md#resuming-a-stream).
 - Every replica sees every change within milliseconds: etcd checks each
   write's versions (so `If-Match` works across replicas), and each replica
   watches realm's prefix and pushes changes to its streams.
@@ -550,17 +554,22 @@ docker run -p 8080:8080 \
   `OTEL_SERVICE_NAME` (default `realm`), `OTEL_RESOURCE_ATTRIBUTES`,
   `OTEL_TRACES_SAMPLER`; `OTEL_SDK_DISABLED=true` overrides `--traces`. Every
   request except probes and streams gets a span, and the server records
-  `realm.server.streams.active`, `realm.postgres.feed.reconnects`,
-  `realm.etcd.feed.restarts`, `realm.webhook.calls`,
-  `realm.webhook.pending.age`, and `realm.flag.evaluations`: each flag the
-  evaluation endpoint serves, by flag and the rule that served it (a
-  stream counts its first event, then a flag only when another rule serves it;
-  see [Measure who got what](#measure-who-got-what)).
+  `realm.server.streams.active`, `realm.server.streams.resumes`,
+  `realm.postgres.feed.reconnects`, `realm.etcd.feed.restarts`,
+  `realm.webhook.calls`, `realm.webhook.pending.age`, and
+  `realm.flag.evaluations`: each flag the evaluation endpoint serves, by flag
+  and the rule that served it (a stream counts its first event, then a flag
+  only when another rule serves it; see
+  [Measure who got what](#measure-who-got-what)).
 - **Streams.** Beyond `maxStreams`, new streams get 503 and clients retry with
   backoff. Streams close after about 20 to 25 minutes and clients reconnect, so
   a revoked key or expired session loses its stream within that time. A stream
   whose client takes over 30 seconds to accept an event is closed. When storage
   fails, streams stay open and retry with backoff; clients keep their values.
+- **Restores.** When you restore `postgres` or `etcd` from a backup, follow
+  [After a restore](docs/design/subtree.md#after-a-restore). Without it, clients
+  may keep flags from before the restore for up to 25 minutes more than
+  `resumeStreamsFor`.
 - **Capacity.** An idle stream takes about 50 KiB of memory (70 KiB when its
   chamber has 200 flags), and a change costs 40 to 260 µs of CPU per stream:
   allow about 10,000 streams per GiB of memory, and set `maxStreams` to

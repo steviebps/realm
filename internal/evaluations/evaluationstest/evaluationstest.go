@@ -1,5 +1,5 @@
-// Package evaluationstest reads realm.flag.evaluations in tests, as an
-// OpenTelemetry meter provider collects it.
+// Package evaluationstest reads realm's counters in tests, above all
+// realm.flag.evaluations, as an OpenTelemetry meter provider collects them.
 package evaluationstest
 
 import (
@@ -17,52 +17,61 @@ import (
 // Series names one series of realm.flag.evaluations.
 type Series struct{ Flag, Rule string }
 
-var (
-	once   sync.Once
-	reader *sdkmetric.ManualReader
-)
+// reader returns the reader of the global meter provider, which its first call
+// installs.
+var reader = sync.OnceValue(func() *sdkmetric.ManualReader {
+	r := sdkmetric.NewManualReader()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(r)))
+	return r
+})
 
-// Collect returns the series of realm.flag.evaluations of the flags whose
-// keys start with prefix, with their counts, as a meter provider collects
-// them. The first call installs that provider as the global one. The counts
-// are process-wide, so each test counts flags of its own, under a prefix no
-// other test's flags start with; see Since.
-func Collect(t testing.TB, prefix string) map[Series]int64 {
+// Points returns the series of the counter named name, as a meter provider
+// collects them. The first call installs that provider as the global one, which
+// a process can do only once: tests that read another counter than Collect's
+// read it here too. The counts are process-wide.
+func Points(t testing.TB, name string) []metricdata.DataPoint[int64] {
 	t.Helper()
-	once.Do(func() {
-		reader = sdkmetric.NewManualReader()
-		otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
-	})
 	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(context.Background(), &rm); err != nil {
+	if err := reader().Collect(context.Background(), &rm); err != nil {
 		t.Fatal(err)
 	}
-	got := map[Series]int64{}
+	var points []metricdata.DataPoint[int64]
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if m.Name != "realm.flag.evaluations" {
+			if m.Name != name {
 				continue
 			}
 			sum, ok := m.Data.(metricdata.Sum[int64])
 			if !ok || !sum.IsMonotonic {
-				t.Fatalf("realm.flag.evaluations is a %T, want a monotonic Sum[int64]", m.Data)
+				t.Fatalf("%s is a %T, want a monotonic Sum[int64]", name, m.Data)
 			}
-			for _, dp := range sum.DataPoints {
-				var s Series
-				for _, kv := range dp.Attributes.ToSlice() {
-					switch kv.Key {
-					case "flag":
-						s.Flag = kv.Value.AsString()
-					case "rule":
-						s.Rule = kv.Value.AsString()
-					default:
-						t.Errorf("realm.flag.evaluations has an unexpected attribute %s", kv.Key)
-					}
-				}
-				if strings.HasPrefix(s.Flag, prefix) {
-					got[s] = dp.Value
-				}
+			points = append(points, sum.DataPoints...)
+		}
+	}
+	return points
+}
+
+// Collect returns the series of realm.flag.evaluations of the flags whose
+// keys start with prefix, with their counts (see Points). Each test counts
+// flags of its own, under a prefix no other test's flags start with; see
+// Since.
+func Collect(t testing.TB, prefix string) map[Series]int64 {
+	t.Helper()
+	got := map[Series]int64{}
+	for _, dp := range Points(t, "realm.flag.evaluations") {
+		var s Series
+		for _, kv := range dp.Attributes.ToSlice() {
+			switch kv.Key {
+			case "flag":
+				s.Flag = kv.Value.AsString()
+			case "rule":
+				s.Rule = kv.Value.AsString()
+			default:
+				t.Errorf("realm.flag.evaluations has an unexpected attribute %s", kv.Key)
 			}
+		}
+		if strings.HasPrefix(s.Flag, prefix) {
+			got[s] = dp.Value
 		}
 	}
 	return got

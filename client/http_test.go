@@ -216,6 +216,8 @@ func TestSubtreeRequests(t *testing.T) {
 	}{
 		{"read", func() (*http.Response, error) { return c.GetSubtree(ctx, "/prod/tenants/") }, seen{"/v1/chambers/prod/tenants/?subtree=true", "", "Bearer key"}},
 		{"watch", func() (*http.Response, error) { return c.WatchSubtree(ctx, "/prod/tenants/") }, seen{"/v1/chambers/prod/tenants/?subtree=true&watch=true", "text/event-stream", "Bearer key"}},
+		{"watch since", func() (*http.Response, error) { return c.WatchSubtreeSince(ctx, "/prod/tenants/", "1.5&x=+y") }, seen{"/v1/chambers/prod/tenants/?subtree=true&watch=true&since=1.5%26x%3D%2By", "text/event-stream", "Bearer key"}},
+		{"watch since nothing", func() (*http.Response, error) { return c.WatchSubtreeSince(ctx, "/prod/tenants/", "") }, seen{"/v1/chambers/prod/tenants/?subtree=true&watch=true", "text/event-stream", "Bearer key"}},
 		{"single watch", func() (*http.Response, error) { return c.Watch(ctx, "prod") }, seen{"/v1/chambers/prod?watch=true", "text/event-stream", "Bearer key"}},
 	}
 	for i, tt := range tests {

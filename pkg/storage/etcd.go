@@ -23,12 +23,15 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
+	"golang.org/x/mod/semver"
 )
 
 // EtcdStorage stores entries in an etcd cluster. It is Transactional and
 // Watchable, so any number of servers can share one cluster: writes are
 // version-checked by etcd, and every server learns of every change through an
-// etcd watch.
+// etcd watch. It is Resumable for as long as the cluster keeps its history,
+// which ends where it was last compacted; NewEtcdStorage returns storage that
+// is not when that history cannot be relied on.
 //
 // An entry's Version is the etcd revision that last modified it. etcd issues
 // one revision per committed write, cluster-wide, so revisions increase but
@@ -42,11 +45,15 @@ type EtcdStorage struct {
 
 	// feed runs the Watches (see changeFeed).
 	feed *changeFeed
+	// replays tells ChangedSince what changed: longReplays when that may take
+	// etcd more than one round, so that a replay that takes until it is given
+	// up fails and delays only others like it.
+	replays, longReplays *etcdReplays
 }
 
 var (
 	_ Transactional  = (*EtcdStorage)(nil)
-	_ Watchable      = (*EtcdStorage)(nil)
+	_ Resumable      = (*EtcdStorage)(nil)
 	_ HealthReporter = (*EtcdStorage)(nil)
 	_ Scanner        = (*EtcdStorage)(nil)
 )
@@ -64,6 +71,15 @@ var (
 	// (see etcdWatcher.probe), which is how it notices a feed that stopped
 	// because the cluster is unreachable.
 	etcdProgressInterval = 5 * time.Second
+	// etcdSyncInterval is how often etcd serves the watches that are behind.
+	// It confirms progress only to those that are not, so a request for it
+	// that went unanswered is worth repeating once that has passed.
+	etcdSyncInterval = 100 * time.Millisecond
+	// etcdReplayTimeout bounds a replay of etcd's history, and
+	// etcdReplayAsk is how often a replay asks whether it is complete: often
+	// enough to learn it soon after the round of etcd's that completes it.
+	etcdReplayTimeout = 2 * time.Second
+	etcdReplayAsk     = etcdSyncInterval / 5
 	// etcdFeedStaleAfter is how long a Watch may go without being found
 	// current before Health reports it.
 	etcdFeedStaleAfter = 30 * time.Second
@@ -89,6 +105,11 @@ var (
 //
 // TLS is used when an endpoint is an https:// URL or any of the files are
 // set. It checks that the cluster answers before returning.
+//
+// The storage is an [EtcdStorage] when every member that endpoints names is
+// known to run etcd 3.5.18 or later. Otherwise it is one that is not
+// [Resumable], whose Watch logs why. An endpoint that several members share,
+// such as a load balancer's, says the version of only one of them.
 //
 // A transaction is limited by the cluster's --max-txn-ops (128 by default):
 // deleting a chamber tree takes two or three operations per chamber. Writes
@@ -161,7 +182,92 @@ func NewEtcdStorage(conf map[string]string) (Storage, error) {
 			age:        etcdFeedAgeGauge,
 		}),
 	}
-	return s, nil
+	s.replays, s.longReplays = newEtcdReplays(s.replay), newEtcdReplays(s.replay)
+	return onEtcdMembers(ctx, s, client, endpoints), nil
+}
+
+const (
+	// etcdRoundRevisions is the most revisions whose changes etcd sends a watch
+	// in one round (see etcdSyncInterval).
+	etcdRoundRevisions = 1000
+	// etcdReplayResponse bounds, in bytes, a response of a replay, which holds
+	// all that one round's revisions wrote: the server needs about three times
+	// as much memory to read it. etcd could send it in fragments, but takes
+	// seconds to split one of many small writes.
+	etcdReplayResponse = 32 << 20
+	// etcdReplaysHistory is the version from which a watch started at an
+	// earlier revision reports every change after it, and says when it has.
+	// Older ones have confirmed changes that they had yet to send (before
+	// 3.5.8, etcd's issue 15220), or never confirmed them (before 3.5.13, its
+	// pull request 17566). They have also lost a deletion made at the very
+	// revision they compacted at (before 3.5.16, its pull request 18474, and
+	// before 3.5.18 when the member crashed meanwhile, 19249).
+	etcdReplaysHistory = "v3.5.18"
+	// etcdStoresVersion is the version from which a cluster's storage says
+	// what version every member runs at least.
+	etcdStoresVersion = "v3.6.0"
+	// etcdVersionTimeout bounds asking the members for their versions: etcd's
+	// client keeps trying one that is down, and the server starts only after.
+	etcdVersionTimeout = 2 * time.Second
+)
+
+// onEtcdMembers returns s, a cluster's storage, as one that is Resumable only
+// when every member that endpoints names is known to run etcdReplaysHistory or
+// later. It asks each endpoint for its version, for at most etcdVersionTimeout
+// and only until the answers settle that.
+func onEtcdMembers(ctx context.Context, s *EtcdStorage, members clientv3.Maintenance, endpoints []string) Storage {
+	ctx, cancel := context.WithTimeout(ctx, etcdVersionTimeout)
+	defer cancel() // which ends the requests whose answers are not needed
+	type answer struct {
+		endpoint string
+		status   *clientv3.StatusResponse
+		err      error
+	}
+	answers := make(chan answer, len(endpoints))
+	for _, endpoint := range endpoints {
+		go func() {
+			status, err := members.Status(ctx, endpoint)
+			answers <- answer{endpoint, status, err}
+		}()
+	}
+	var reason error
+	for range endpoints {
+		a := <-answers
+		switch {
+		case a.err != nil:
+			reason = fmt.Errorf("etcd at %s did not say which version it runs: %w", a.endpoint, a.err)
+		case semver.Compare("v"+a.status.Version, etcdReplaysHistory) < 0:
+			return etcdWithoutHistory{s, fmt.Errorf("etcd at %s runs version %s", a.endpoint, a.status.Version)}
+		case semver.Compare("v"+a.status.StorageVersion, etcdStoresVersion) >= 0:
+			return s
+		}
+	}
+	if reason != nil {
+		return etcdWithoutHistory{s, reason}
+	}
+	return s
+}
+
+// sharedStorage is what an EtcdStorage is, but for Resumable.
+type sharedStorage interface {
+	Transactional
+	Watchable
+	HealthReporter
+	Scanner
+}
+
+// etcdWithoutHistory is an EtcdStorage that is not Resumable, for the reason
+// it holds (see onEtcdMembers).
+type etcdWithoutHistory struct {
+	sharedStorage
+	reason error
+}
+
+// Watch implements [Watchable]. It logs the reason, which NewEtcdStorage has
+// no logger for: a server watches its storage once, as it starts.
+func (s etcdWithoutHistory) Watch(ctx context.Context) <-chan Change {
+	logging.Ctx(ctx).WarnCtx(ctx).Str("reason", s.reason.Error()).Msg("clients that reconnect to a subtree are sent every chamber again, rather than what changed, until realm starts with every etcd member at version " + etcdReplaysHistory[1:] + " or later")
+	return s.sharedStorage.Watch(ctx)
 }
 
 // etcdTLS returns the TLS configuration for endpoints, or nil when they are
@@ -476,18 +582,104 @@ func etcdLimitError(err error, ops int) error {
 // compacted, or the cluster's revision went back (it was restored from an
 // older backup), so that its revisions no longer match the ones reported.
 func (s *EtcdStorage) Watch(ctx context.Context) <-chan Change {
-	return s.feed.watch(ctx, func(ctx context.Context, fw *feedWatch) feedSession {
-		w := &etcdWatcher{s: s, fw: fw}
-		// start from the current revision; on failure, the watch that starts
-		// first reports that anything may have changed
-		if head, err := w.head(ctx); err == nil {
-			w.last = head
-			w.confirmed.Store(head)
-		} else {
-			w.lost = true
-		}
+	return s.feed.watch(ctx, s.startWatcher)
+}
+
+// WatchRevisions implements [Resumable]. It reports missed changes where
+// Watch reports a change to "/" for them.
+func (s *EtcdStorage) WatchRevisions(ctx context.Context) <-chan Revision {
+	return s.feed.watchRevisions(ctx, s.startWatcher)
+}
+
+// startWatcher returns the session of a Watch that is starting (see
+// startSession).
+func (s *EtcdStorage) startWatcher(ctx context.Context, fw *feedWatch) feedSession {
+	w := &etcdWatcher{s: s, fw: fw, asked: make(chan uint64, 1)}
+	head, err := s.head(ctx)
+	if err != nil {
+		w.lost = true
 		return w
-	})
+	}
+	w.last = head
+	w.confirmed.Store(head)
+	// fails only once ctx is done, when the Watch reports nothing more
+	_ = fw.send(ctx, Revision{Rev: head})
+	return w
+}
+
+// head returns the cluster's current revision.
+func (s *EtcdStorage) head(ctx context.Context) (uint64, error) {
+	ctx, cancel := context.WithTimeout(ctx, etcdTimeout)
+	defer cancel()
+	resp, err := s.client.Get(ctx, s.prefix+"/", clientv3.WithCountOnly())
+	if err != nil {
+		return 0, err
+	}
+	return uint64(resp.Header.Revision), nil
+}
+
+// Head implements [Resumable].
+func (s *EtcdStorage) Head(ctx context.Context) (uint64, error) {
+	head, err := s.head(ctx)
+	if err != nil {
+		return 0, err
+	}
+	s.hasten(head)
+	return head, nil
+}
+
+// hasten has every running Watch learn soon whether it has every change up
+// to rev. Left to itself, a Watch learns of the revisions that changed none
+// of realm's keys every etcdProgressInterval.
+func (s *EtcdStorage) hasten(rev uint64) {
+	s.feed.eachSession(func(fs feedSession) { fs.(*etcdWatcher).hasten(rev) })
+}
+
+// ChangedSince implements [Resumable]. It replays etcd's history after rev:
+// the keys there are now do not show one that was created and then deleted.
+func (s *EtcdStorage) ChangedSince(ctx context.Context, rev uint64, root string, limit int) (Changes, error) {
+	ctx, span := s.tracer.Start(ctx, "EtcdStorage ChangedSince", trace.WithAttributes(attribute.String("realm.etcd.root", root)))
+	defer span.End()
+
+	if err := ValidatePath(root); err != nil {
+		recordError(span, err)
+		return Changes{}, err
+	}
+	root = etcdPath(root)
+	head, err := s.Head(ctx)
+	if err != nil {
+		recordError(span, err)
+		return Changes{}, err
+	}
+	if head <= rev {
+		return Changes{Head: head}, nil
+	}
+	replays := s.replays
+	if head-rev > etcdRoundRevisions {
+		replays = s.longReplays
+	}
+	since := signedRevision(rev)
+	replay, err := replays.get(ctx, since, int64(head))
+	if errors.As(err, new(*etcdCompactedError)) {
+		return Changes{Head: head, Unknown: true}, nil
+	}
+	if err != nil {
+		recordError(span, err)
+		return Changes{}, err
+	}
+	head = uint64(replay.head)
+	var keys []string
+	for path, at := range replay.changed {
+		within := strings.HasPrefix(path, root) || strings.HasPrefix(root, path)
+		if at <= since || !within {
+			continue
+		}
+		if len(keys) == limit {
+			return Changes{Head: head, TooMany: true}, nil
+		}
+		keys = append(keys, path)
+	}
+	return Changes{Head: head, Keys: keys}, nil
 }
 
 // etcdWatcher is a Watch's session: one etcd watch at a time.
@@ -504,6 +696,9 @@ type etcdWatcher struct {
 	// rewound is set by probe when the cluster's revision went below
 	// confirmed.
 	rewound atomic.Bool
+	// asked holds, until probe takes it, the highest revision hasten was
+	// given. Only hasten sends on it, with the feed's lock held.
+	asked chan uint64
 }
 
 var (
@@ -517,26 +712,15 @@ var (
 		metric.WithUnit("s"))
 )
 
-// head returns the cluster's current revision.
-func (w *etcdWatcher) head(ctx context.Context) (uint64, error) {
-	ctx, cancel := context.WithTimeout(ctx, etcdTimeout)
-	defer cancel()
-	resp, err := w.s.client.Get(ctx, w.s.prefix+"/", clientv3.WithCountOnly())
-	if err != nil {
-		return 0, err
-	}
-	return uint64(resp.Header.Revision), nil
-}
-
 // run runs one etcd watch from the revision after w.last, reporting its
 // changes, until etcd ends it or ctx is done. It implements feedSession.
 func (w *etcdWatcher) run(ctx context.Context) error {
 	if w.lost {
-		head, err := w.head(ctx)
+		head, err := w.s.head(ctx)
 		if err != nil {
 			return err
 		}
-		if err := w.send(ctx, Change{Rev: head, Key: "/"}); err != nil {
+		if err := w.fw.send(ctx, Revision{Rev: head, Missed: true}); err != nil {
 			return err
 		}
 		w.last, w.lost = head, false
@@ -576,22 +760,50 @@ func (w *etcdWatcher) run(ctx context.Context) error {
 			}
 			return err
 		}
-		for _, ev := range resp.Events {
-			rev := uint64(ev.Kv.ModRevision)
-			if err := w.send(ctx, Change{Rev: rev, Key: strings.TrimPrefix(string(ev.Kv.Key), w.s.prefix)}); err != nil {
+		for _, r := range w.revisions(resp.Events) {
+			if err := w.fw.send(ctx, r); err != nil {
 				return err
 			}
-			w.last = rev
+			w.last = r.Rev
 		}
 		if resp.IsProgressNotify() {
 			// every change up to the revision etcd was at has been delivered
-			w.last = max(w.last, uint64(resp.Header.Revision))
+			if at := uint64(resp.Header.Revision); at > w.last {
+				if err := w.fw.send(ctx, Revision{Rev: at}); err != nil {
+					return err
+				}
+				w.last = at
+			}
 			w.confirmed.Store(w.last)
 			w.fw.caughtUp()
 		} else if w.last > w.confirmed.Load() {
 			w.confirmed.Store(w.last)
 		}
 	}
+}
+
+// revisions returns events, one response's in the order etcd sent them, by
+// the revision that made them. A response holds every event of its revisions.
+func (w *etcdWatcher) revisions(events []*clientv3.Event) []Revision {
+	var revisions []Revision
+	for _, ev := range events {
+		revisions = addChange(revisions, uint64(ev.Kv.ModRevision), strings.TrimPrefix(string(ev.Kv.Key), w.s.prefix))
+	}
+	return revisions
+}
+
+// hasten has probe find out soon whether the watch has every change up to
+// rev. The caller holds the feed's lock.
+func (w *etcdWatcher) hasten(rev uint64) {
+	if rev <= w.confirmed.Load() {
+		return
+	}
+	select {
+	case last := <-w.asked:
+		rev = max(rev, last)
+	default: // probe took the last one
+	}
+	w.asked <- rev
 }
 
 // probe checks, every etcdProgressInterval until ctx is done, that the watch
@@ -602,23 +814,41 @@ func (w *etcdWatcher) run(ctx context.Context) error {
 // next one, so on a quiet cluster the first check is what finds the watch
 // current.) When the cluster's revision is below the confirmed one, probe
 // sets rewound and ends the watch with stop.
+//
+// In between, it asks for progress as soon as hasten wants a revision, and
+// again until the watch has confirmed it, for at most etcdProgressInterval.
 func (w *etcdWatcher) probe(ctx context.Context, stop context.CancelFunc) {
 	tick := time.NewTicker(etcdProgressInterval)
 	defer tick.Stop()
+	var wanted uint64
+	var giveUp time.Time
 	for {
+		var askAgain <-chan time.Time
+		if wanted > w.confirmed.Load() && time.Now().Before(giveUp) {
+			w.requestProgress(ctx)
+			askAgain = time.After(etcdSyncInterval)
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case rev := <-w.asked:
+			wanted = max(wanted, rev)
+			giveUp = time.Now().Add(etcdProgressInterval)
+			continue
+		case <-askAgain:
+			continue
 		case <-tick.C:
 		}
 		// read before head: confirmed only grows, and a read of the head
 		// issued after etcd confirmed a revision cannot return a lower one
 		// unless the cluster went back
 		confirmed := w.confirmed.Load()
-		head, err := w.head(ctx)
+		head, err := w.s.head(ctx)
 		if err != nil {
 			continue
 		}
+		// a revision past head is of a cluster since restored from a backup
+		wanted = min(wanted, head)
 		if head < confirmed {
 			w.rewound.Store(true)
 			stop()
@@ -628,15 +858,17 @@ func (w *etcdWatcher) probe(ctx context.Context, stop context.CancelFunc) {
 			w.fw.caughtUp()
 			continue
 		}
-		// the same metadata (ctx's) selects this watch's stream
-		rctx, cancel := context.WithTimeout(ctx, etcdTimeout)
-		_ = w.s.client.RequestProgress(rctx)
-		cancel()
+		w.requestProgress(ctx)
 	}
 }
 
-func (w *etcdWatcher) send(ctx context.Context, c Change) error {
-	return w.fw.send(ctx, c)
+// requestProgress asks etcd for a progress notification of the watch, whose
+// stream the metadata of ctx, a context of the watch's, selects. A request
+// that fails is made again at the next check.
+func (w *etcdWatcher) requestProgress(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, etcdTimeout)
+	defer cancel()
+	_ = w.s.client.RequestProgress(ctx)
 }
 
 // Health implements HealthReporter. It fails while a Watch has gone longer

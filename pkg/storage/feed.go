@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,13 +19,14 @@ import (
 // of the global meter this one is.
 var meter = otel.Meter("github.com/steviebps/realm")
 
-// changeFeed runs the Watches (see Watchable) of a backend that several
-// servers share. It owns what every such backend's feed needs alike: the
-// running Watches, restarting a session that ends with backoff, when each
-// Watch last caught up with the backend, Health, the feed age metric, and
-// stopping every Watch on Close. A backend supplies only a feedSession: one
-// connection's worth of reading its changes (Postgres: LISTEN and catching
-// up; etcd: an etcd watch).
+// changeFeed runs the Watches (see Watchable) and the WatchRevisions (see
+// Resumable) of a backend that several servers share; in this file, a Watch
+// is either. It owns what every such backend's feed needs alike: the running
+// Watches, restarting a session that ends with backoff, when each Watch last
+// caught up with the backend, Health, the feed age metric, and stopping every
+// Watch on Close. A backend supplies only a feedSession: one connection's
+// worth of reading its changes (Postgres: LISTEN and catching up; etcd: an
+// etcd watch).
 type changeFeed struct {
 	cfg feedConfig
 
@@ -71,21 +73,59 @@ type feedSession interface {
 
 // feedWatch is one running Watch.
 type feedWatch struct {
-	out     chan<- Change
+	// send reports a revision, unless ctx is done first.
+	send    func(ctx context.Context, r Revision) error
 	session feedSession
 	// caughtUpAt is when it last caught up with the backend (or started),
 	// in Unix nanoseconds.
 	caughtUpAt atomic.Int64
 }
 
-// send reports c, unless ctx is done first.
-func (w *feedWatch) send(ctx context.Context, c Change) error {
-	select {
-	case w.out <- c:
+// sendTo returns the send of a Watch whose channel is out, on which each
+// revision is reported as what items makes of it.
+func sendTo[T any](out chan<- T, items func(Revision) []T) func(context.Context, Revision) error {
+	return func(ctx context.Context, r Revision) error {
+		for _, item := range items(r) {
+			select {
+			case out <- item:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
 	}
+}
+
+// changesOf returns r as the changes Watch reports.
+func changesOf(r Revision) []Change {
+	if r.Missed {
+		return []Change{{Rev: r.Rev, Key: "/"}}
+	}
+	changes := make([]Change, len(r.Keys))
+	for i, k := range r.Keys {
+		changes[i] = Change{Rev: r.Rev, Key: k}
+	}
+	return changes
+}
+
+// addChange returns revisions, which are in order, with a change of key by the
+// revision rev: the last of them, or a later one.
+func addChange(revisions []Revision, rev uint64, key string) []Revision {
+	if n := len(revisions); n > 0 && revisions[n-1].Rev == rev {
+		revisions[n-1].Keys = append(revisions[n-1].Keys, key)
+		return revisions
+	}
+	return append(revisions, Revision{Rev: rev, Keys: []string{key}})
+}
+
+// signedRevision returns rev as Postgres and etcd number their revisions,
+// capped at [math.MaxInt64], which neither reaches. A client can send more.
+func signedRevision(rev uint64) int64 {
+	// an if rather than min, which CodeQL does not take for a bound
+	if rev > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(rev)
 }
 
 // caughtUp records that the Watch has every change the backend committed.
@@ -114,17 +154,32 @@ func newChangeFeed(cfg feedConfig) *changeFeed {
 	return f
 }
 
-// watch starts a Watch: start returns its session, given the Watch (whose
-// clock starts now, so a new feed has staleAfter to catch up before Health
-// reports it). The Watch runs the session, again with backoff after each
-// failure, until ctx is done or the feed is closed, then closes the channel
-// it returns.
-func (f *changeFeed) watch(ctx context.Context, start func(ctx context.Context, w *feedWatch) feedSession) <-chan Change {
-	out := make(chan Change, 64)
+// startSession returns the session of w, a Watch that is starting, after
+// sending the revision the Watch starts from, without keys. When it cannot
+// read that revision, the session's first run reports missed changes instead.
+type startSession func(ctx context.Context, w *feedWatch) feedSession
+
+// watch starts a Watch (see startWatch) that reports changes.
+func (f *changeFeed) watch(ctx context.Context, start startSession) <-chan Change {
+	return startWatch(ctx, f, changesOf, start)
+}
+
+// watchRevisions starts a Watch (see startWatch) that reports revisions.
+func (f *changeFeed) watchRevisions(ctx context.Context, start startSession) <-chan Revision {
+	return startWatch(ctx, f, func(r Revision) []Revision { return []Revision{r} }, start)
+}
+
+// startWatch starts a Watch of f that reports what items makes of each
+// revision. Its clock starts now, so a new feed has staleAfter to catch up
+// before Health reports it. The Watch runs the session that start returns,
+// again with backoff after each failure, until ctx is done or the feed is
+// closed, then closes the channel it returns.
+func startWatch[T any](ctx context.Context, f *changeFeed, items func(Revision) []T, start startSession) <-chan T {
+	out := make(chan T, 64)
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(f.ctx, cancel)
 
-	w := &feedWatch{out: out}
+	w := &feedWatch{send: sendTo(out, items)}
 	w.caughtUp()
 	w.session = start(ctx, w)
 
@@ -171,6 +226,16 @@ func (f *changeFeed) run(ctx context.Context, w *feedWatch) {
 		case <-time.After(delay):
 		}
 		delay = min(delay*2, *f.cfg.maxRetry)
+	}
+}
+
+// eachSession calls fn with the session of every running Watch. fn must not
+// block, nor start or stop a Watch.
+func (f *changeFeed) eachSession(fn func(feedSession)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for w := range f.watches {
+		fn(w.session)
 	}
 }
 

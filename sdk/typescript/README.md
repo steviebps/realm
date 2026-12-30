@@ -726,7 +726,8 @@ values, and otherwise starting once its values are a minute old, at the
 polling interval. A server that doesn't stream (it answers a watch with the values
 themselves) is polled instead, and its stream tried again every 5 minutes. A
 stream that goes silent for 75 seconds (the server sends a heartbeat every 30)
-is reconnected.
+is reconnected. When a `ServerClient` with a `pathTemplate` reconnects, a
+server on Postgres or etcd sends it only the chambers that changed.
 
 **Failures.** When a refresh fails, the client keeps its last known values,
 calls `onError` (by default `console.warn`, once per distinct failure), and

@@ -127,5 +127,5 @@ backend, a route) are in `.claude/skills/`:
 ## Where to start
 
 `docs/ARCHITECTURE.md` has a "Path to LaunchDarkly parity" table listing the
-next capabilities (revisioned streams, more language SDKs). Those are good first contributions, and the seams for several
-already exist.
+next capabilities (recurring schedules, more language SDKs). Those are good
+first contributions, and the seams for several already exist.

@@ -84,7 +84,8 @@ model.
   a schedule of the chamber next starts or ends, for an application that
   caches what it builds). With
   `WithPathTemplate` it holds a view per path of the subtree at the
-  template's root (`pkg/subtree.go`), and `NewContextWithEvaluation` pins the
+  template's root (`pkg/subtree.go`) and their position, from which each
+  stream it opens resumes, and `NewContextWithEvaluation` pins the
   view the context resolves to (`pkg/template.go`): the deepest candidate
   path the snapshot holds; `ChamberPath(ctx)` says which. Refresh is either **streaming** (default,
   as in the TypeScript SDK; SSE `GET /v1/chambers/<path>?watch=true`) or

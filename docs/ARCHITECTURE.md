@@ -68,7 +68,9 @@ flows through the system, and where the project sits relative to its
   `/prod/tenants/{tenantId}/{locationId}/` (the deepest path with a chamber
   wins); subtrees are gzipped, and read with one range read on Postgres, etcd,
   and boltdb, one listing and reads ten at a time on S3 and GCS, and one pass
-  on bigcache.
+  on bigcache. On Postgres and etcd, a client that reconnects to a subtree's
+  stream, on any replica, **resumes** it: it sends back its **position**, and
+  is sent only what changed.
 - **Monitoring.** Each value a getter of the Go SDK or the TypeScript
   `ServerClient` (given a `meter`) returns, and each flag `POST /v1/evaluate`
   serves (a stream: its first event, then rule changes), counts in the
@@ -90,9 +92,8 @@ flows through the system, and where the project sits relative to its
   Schedules cause no call: the SDKs say when one next starts or ends
   (`ValidUntil`), so that a cached page expires then.
 
-**Not yet built:** revisioned streams (resume with `Last-Event-ID`, SDKs
-rejecting stale data); subtrees in the evaluation endpoint; with backends
-other than Postgres and etcd, run one replica.
+**Not yet built:** subtrees in the evaluation endpoint; with backends other
+than Postgres and etcd, run one replica, and streams do not resume.
 
 Each feature's design is in `design/`: [targeting](design/targeting.md),
 [auth](design/auth.md), [evaluation](design/evaluation.md),
@@ -448,8 +449,9 @@ revision away, so the view's revision can go down: it names a version rather
 than ordering versions. Streams send only changed payloads, so an event's id is
 the first revision that produced it. The Go SDK keeps the revision on its
 `ChamberEntry` (`Realm.Revision(ctx)` reads the pinned snapshot's); the
-TypeScript clients expose `revision()`. Nothing yet resumes a stream from
-`Last-Event-ID` or rejects stale data.
+TypeScript clients expose `revision()`. A stream does not continue from an
+`id`, and the server does not read `Last-Event-ID`: subtree streams have
+positions for that (see Resuming, below).
 
 Where the broker hears about writes depends on the backend. A `Watchable`
 backend (`postgres`, `etcd`) reports every committed change, including other replicas'
@@ -471,11 +473,13 @@ alter every view, and a change below it alters the views at and below that
 path (or creates or deletes one). Signals still coalesce, so a burst of writes
 costs one pass. Past `maxDirtyPaths` (1,024) paths between two takes, the
 subscription overflows and the stream **resyncs**: it lists the subtree
-again, sends every view, then `deleted` for each path it had sent that the
-new listing lacks, then `synced`. A recursive delete notifies each deleted
-path, as a `Watchable` change feed announces each key, so streams learn
-which chambers went. Without a feed, the handler notifies them all at once
-(`broker.Notify` records every path before it signals), so a stream that
+again, sends every view, then `deleted` for each path its client holds that
+the new listing lacks, then `synced`. When the change feed may have missed
+changes, no dirty path names the chambers created meanwhile, so each stream
+lists its subtree again and sends what differs (`relist`); the streams of a
+root share the listing. A recursive delete is announced whole, with each
+deleted path, by the handler or by a feed that reports whole revisions.
+`broker.Announce` records every path before it signals, so a stream that
 wakes to the delete takes it whole, and resyncs when it is too large.
 Each stream keeps a hash of the last data it sent for
 each path and sends only views that differ, so a write that leaves a view
@@ -483,6 +487,38 @@ unchanged sends nothing; the events from one change are buffered and flushed
 together. A subtree that grows past `MaxSubtreeChambers` ends its stream, and
 the reconnect is refused with 413. Subtree streams count toward
 `MaxStreams`.
+
+**Resuming.** On storage that keeps a history of its changes
+(`storage.Resumable`: `postgres`, `etcd`), a subtree stream can continue from
+where its client was (`http/resume.go`). A client is given its **position**
+with a subtree read (`api.PositionHeader`), with `synced`, with a `position`
+event after the events of each change, and with a heartbeat when changes
+elsewhere moved it (`subtreeStream.beat`). It holds the storage revision up to
+which the client's views are complete, when the client was last sent every
+view, and a hash of what decides how this server builds them. The client
+sends it back as `since`, and `subtreeStream.resume` then:
+
+1. lists the subtree's keys, once subscribed. The streams that resume before
+   the next change share the listing, because all the clients of a server that
+   went away come back at once;
+2. asks the storage what changed after the position (`ChangedSince`), so that
+   the answer covers everything the listing saw;
+3. waits until this server's own change feed has delivered everything up to
+   the revision of that answer (`broker.Await`), and answers 503 when that
+   takes over 3 seconds. So a server that is behind never takes a client back
+   to older views, and the stream hears of whatever a shared listing was too
+   old to hold;
+4. sends the views that changed, and `synced` with `resumed`.
+
+The views left out are held without a hash of what was sent, so the first
+change that may concern one sends it. When the server cannot tell what
+changed, it sends every view instead. The counter
+`realm.server.streams.resumes` says what came of each such stream, by
+`outcome` (`resumeOutcome`). For this the broker must know up to which
+revision it has heard every change: the feed reports whole revisions
+(`WatchRevisions`), and a stream takes its dirty paths and that revision
+together (`treeSubscription.Take`). See
+[design/subtree.md](design/subtree.md#resuming-a-stream).
 
 **Compression.** Subtree reads and watches are gzipped when the request's
 `Accept-Encoding` allows it (q-values honoured), with `Content-Encoding: gzip`;
@@ -512,9 +548,10 @@ broker's current generation, each stored chamber is read at most once
 (`storage.ReadLayer`) and each view is merged from those reads once
 (`storage.BuildView`) and marshaled once, then handed to every stream that
 asks. A snapshot on a `Scanner` backend first fills the cache with one `Scan`
-of the root (`storage.ScanLayers`), shared by the streams of that root, so a
-stream's first load (and every resync and reconnect) is one scan rather
-than a read per chamber. A stream only shares what was read after the latest
+of the root (`storage.ScanLayers`), shared by the streams of that root, so
+sending every view (a stream's first load, a resync) is one scan rather
+than a read per chamber. So is resuming a stream that needs many of them
+(`scanOver`). A stream only shares what was read after the latest
 change announced before it asked, so it never receives a view read before the
 change that woke it. Shared reads are detached from the stream that started
 them and bounded by the request timeout; failures are not shared (the next
@@ -522,13 +559,18 @@ caller reads again), and the cache is dropped 30 seconds after the latest
 change (`sharedViewsTTL`). The Go SDK's subtree stream (`pkg/subtree.go`)
 decides what each event does in `subtreeSync`, which holds no lock and does
 no I/O, and applies it to the views flag reads use (`viewSet`,
-`pkg/snapshot.go`, which owns their lock and version). It
-stages the snapshot until the first `synced` and then swaps it in whole;
-after every `synced`, it drops the paths that stream did not send, which is
-how it learns of deletions made while it was disconnected. A view sent with
+`pkg/snapshot.go`, which owns their lock, version, and position). It
+stages what a stream sends until the first `synced`, and then applies it all
+at once. A `synced` that ends a snapshot drops the paths the stream did not
+send, which is how the SDK learns of deletions made while it was
+disconnected; one that says the stream resumed drops none. A view sent with
 an `error`, or with rules that cannot be read (see the data model), keeps
-the last good view of its path. Neither SDK
-resumes from `Last-Event-ID` yet.
+the last good view of its path. The SDK sends its position with every stream
+it opens, the first included, since its first read brought one. When it
+cannot account for every view, it drops the position, and so is sent
+everything. The TypeScript SDK does the same (`Subtree`,
+`sdk/typescript/src/subtree.ts`), and `sdk/conformance/stream.json` holds both
+to it.
 
 ## Storage
 
@@ -542,8 +584,8 @@ resumes from `Last-Event-ID` yet.
 | `bigcache` | `bigcache.go` | in-memory (dev / cache tier) |
 | `gcs` | `gcs.go` | Google Cloud Storage (`bucket`, `prefix`, `endpoint`); same object layout as `s3` (`bucket.go`) |
 | `s3` | `s3.go` | Amazon S3 or S3-compatible (`bucket`, `region`, `prefix`, `endpoint`, `force_path_style`) |
-| `postgres` | `postgres.go` | PostgreSQL (`url`, `max_conns`); `Transactional` and `Watchable`, safe for many replicas |
-| `etcd` | `etcd.go` | etcd v3 (`endpoints`, `prefix`, auth and TLS options); `Transactional` and `Watchable`, safe for many replicas |
+| `postgres` | `postgres.go` | PostgreSQL (`url`, `max_conns`); `Transactional` and `Resumable`, safe for many replicas |
+| `etcd` | `etcd.go` | etcd v3 (`endpoints`, `prefix`, auth and TLS options); `Transactional` and `Resumable`, safe for many replicas |
 
 ### Capabilities and multi-replica safety
 
@@ -560,6 +602,13 @@ Backends can implement optional interfaces (`pkg/storage/txn.go`,
   too large for that time leaves the changes before that point applied.
 - **`Watchable`** — `Watch(ctx)` reports every committed change (revision and
   key) in order, from any server sharing the storage.
+- **`Resumable`** — a `Watchable` that keeps a history of its changes.
+  `WatchRevisions(ctx)` reports them a whole revision at a time, and says when
+  it may have missed some, so a server knows up to which revision it has heard
+  everything. `ChangedSince(ctx, rev, root, limit)` returns the keys changed
+  after a revision that concern the subtree at `root`, or says that there are
+  too many or that it cannot tell, and `Head(ctx)` the current revision. The
+  server follows `WatchRevisions` when it can, and `Watch` otherwise.
 - **`UpdateReader`** — `ReadForUpdate(ctx, key)` reads an entry as stored,
   bypassing any copy; `Update` reads through it, so a read-modify-write never
   starts from a stale cached copy (`cacheable` reads its source).
@@ -620,9 +669,11 @@ A one-row counter (`realm_revision`) issues revisions; taking it locks it
 until commit, so revisions commit in order. Each write also records its keys
 in `realm_changes` and sends `NOTIFY realm_changes`. A watcher holds a `LISTEN`
 connection, reads `realm_changes` past the last revision it saw whenever it is
-notified, every 5 seconds, and after reconnecting, and reports a change to `/`
-(everything) when the records it needed were already pruned (10,000 revisions
-are kept) or when the revision went backwards (a restore or failover). Every
+notified, every 5 seconds, and after reconnecting, and reports that it may
+have missed changes when the records it needed were already pruned (10,000
+revisions are kept) or when the revision went backwards (a restore or
+failover). `ChangedSince` reads the same records: revisions are contiguous, so
+when the first one after the position has none, they were pruned. Every
 feed query runs under a 10-second timeout, after which the watcher
 reconnects, and its connections use TCP keepalive. Sessions default to short
 statement, lock, and idle-in-transaction timeouts, and transactions run at
@@ -640,12 +691,21 @@ which the server answers with 413. `List` reads keys only, a page at a time, ski
 rest of a child's keys once it has seen the child. A watcher holds an etcd
 watch on the prefix from the revision after the last it reported, with
 `WithRequireLeader` (a member that loses its leader ends the watch rather
-than going silent), and restarts it with backoff when it ends; it reports a
-change to `/` when the revisions it needed were compacted or the cluster went
-back to an earlier revision. Every 5 seconds it reads the cluster's revision:
-the feed is current when nothing was committed past what etcd confirmed
-delivering (an event, or a progress notification, which it requests when the
-revision has moved). Health fails after 30 seconds without being current.
+than going silent), and restarts it with backoff when it ends; it reports that
+it may have missed changes when the revisions it needed were compacted or the
+cluster went back to an earlier revision. Every 5 seconds it reads the
+cluster's revision: the feed is current when nothing was committed past what
+etcd confirmed delivering (an event, or a progress notification, which it
+requests when the revision has moved, and at once when a stream that resumes
+waits for it). Health fails after 30 seconds without being current.
+`ChangedSince` replays etcd's history after the revision: a listing cannot show
+a key that was created and then deleted. Each replay is a watch on a stream of
+its own, which costs a login when etcd has authentication, so one runs at a
+time, and the calls that arrive meanwhile share the next (`etcdReplays`). Calls
+about more than 1,000 revisions, which can take etcd too long, share replays of
+their own. Before 3.5.18, a watch can lose a deletion, or never say that it has
+sent every change, so unless every member that `endpoints` names is known to run
+that version or later, the storage is not `Resumable` (`onEtcdMembers`).
 
 Two wrappers compose backends:
 
@@ -752,13 +812,13 @@ server errors (5xx) get a log line of their own.
 | S3 storage | ✅ Done | `pkg/storage/s3.go` |
 | Postgres storage + multi-replica safety | ✅ Done | `pkg/storage/postgres.go`, `storage.Update` in `pkg/storage/txn.go` |
 | etcd storage (multi-replica) | ✅ Done | `pkg/storage/etcd.go`; shared contract tests in `pkg/storage/conformance_test.go` |
-| **Real-time streaming ("immediately sourced", SSE)** | ✅ Done | `http/broker.go`, `streamChamber` in `http/handler.go`, `Realm.stream` in `pkg/realm.go` |
+| **Real-time streaming ("immediately sourced", SSE)** | ✅ Done | `http/broker.go`, `streamChamber` in `http/stream.go`, `Realm.stream` in `pkg/refresh.go` |
 | Webhooks that tell a website to refresh after writes | ✅ Done | `webhooks/`, `http/write.go`, `server.webhooks` ([design](design/webhooks.md)) |
 | SDKs that tell an application when a schedule next changes its values | ✅ Done | `Realm.ValidUntil`, `pin().validUntil()` in `sdk/typescript` ([design](design/webhooks.md#schedules)) |
 | Cross-replica stream fanout (multi-instance) | ✅ Done | `Watchable` storage feeds the broker (`http/handler.go`) |
 | Subtree reads/watches; a chamber per request from a path template | ✅ Done | `http/subtree.go`, `pkg/storage/subtree.go`, `WithPathTemplate`, `pathTemplate` in `sdk/typescript` ([design](design/subtree.md)) |
 | Revisions on reads, stream event ids, and in the SDKs | ✅ Done | `Lineage.Revision`, `api.RevisionHeader`, `Realm.Revision`, `revision()` in `sdk/typescript` |
-| Revisioned streams (resume with `Last-Event-ID`, SDKs reject stale data) | ⬜ Next | builds on the event ids above |
+| Subtree streams that resume after a reconnect, on any replica (Postgres, etcd) | ✅ Done | `http/resume.go`, `storage.Resumable`, `client.HttpClient.WatchSubtreeSince`, `pkg/subtree.go`, `sdk/typescript/src/subtree.ts` ([design](design/subtree.md#resuming-a-stream)) |
 | SDK API keys + OIDC/GitHub sign-in for the UI, roles | ✅ Done | `auth/`, `http/auth.go` |
 | Per-path roles for signed-in users | ✅ Done | `Grant.Paths`, `Config.RolesFor`, `Principal.RoleAt` in `auth/`; `http/realm-ui/src/utils/access.ts` |
 | Group grants from the identity provider (OIDC `groupsClaim`, GitHub teams) | ✅ Done | `Grant.Groups`, `ProviderConfig.GroupsClaim`, `groupsTTL` in `auth/` ([design](design/auth.md#groups)) |

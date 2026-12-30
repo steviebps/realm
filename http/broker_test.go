@@ -1,11 +1,21 @@
 package http
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/steviebps/realm/pkg/storage"
 )
+
+// Notify announces a change of the chambers at changedPaths by a revision that
+// is not known.
+func (b *broker) Notify(changedPaths ...string) {
+	b.Announce(storage.Revision{Keys: changedPaths})
+}
 
 func TestBrokerTreeSubscription(t *testing.T) {
 	tests := []struct {
@@ -34,13 +44,12 @@ func TestBrokerTreeSubscription(t *testing.T) {
 			if got := received(sub.C()); got != tt.woken {
 				t.Fatalf("woken = %v, want %v", got, tt.woken)
 			}
-			changed, overflow := sub.Take()
-			var want []string
+			var want treeChanges
 			if tt.woken {
-				want = []string{tt.changed}
+				want.paths = []string{tt.changed}
 			}
-			if overflow || !slices.Equal(changed, want) {
-				t.Errorf("Take() = %v, %v; want %v, false", changed, overflow, want)
+			if got := sub.Take(); !sameChanges(got, want) {
+				t.Errorf("Take() = %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -58,48 +67,175 @@ func TestBrokerTreeSubscriptionCoalesces(t *testing.T) {
 	if !received(sub.C()) || received(sub.C()) {
 		t.Fatal("expected one pending signal")
 	}
-	changed, overflow := sub.Take()
-	slices.Sort(changed)
-	if overflow || !slices.Equal(changed, []string{"/a/x/", "/a/y/"}) {
-		t.Errorf("Take() = %v, %v; want each path once", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{paths: []string{"/a/x/", "/a/y/"}}) {
+		t.Errorf("Take() = %+v, want each path once", got)
 	}
-	if changed, overflow := sub.Take(); len(changed) != 0 || overflow {
-		t.Errorf("second Take() = %v, %v; want nothing", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{}) {
+		t.Errorf("second Take() = %+v, want nothing", got)
 	}
 }
 
-func TestBrokerTreeSubscriptionOverflows(t *testing.T) {
+// limitDirtyPaths sets maxDirtyPaths to n until t ends.
+func limitDirtyPaths(t *testing.T, n int) {
 	old := maxDirtyPaths
-	maxDirtyPaths = 3
+	maxDirtyPaths = n
 	t.Cleanup(func() { maxDirtyPaths = old })
+}
 
+func TestBrokerTreeSubscriptionOverflows(t *testing.T) {
+	limitDirtyPaths(t, 3)
 	b := newBroker(0)
 	sub, unsub, _ := b.SubscribeTree("/a/")
 	defer unsub()
 	for i := range 4 {
 		b.Notify(fmt.Sprintf("/a/%d/", i))
 	}
-	if changed, overflow := sub.Take(); !overflow || len(changed) != 0 {
-		t.Errorf("Take() = %v, %v; want an overflow", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{overflow: true}) {
+		t.Errorf("Take() = %+v, want an overflow", got)
 	}
 	// and recording starts again
 	b.Notify("/a/x/")
-	if changed, overflow := sub.Take(); overflow || !slices.Equal(changed, []string{"/a/x/"}) {
-		t.Errorf("Take() after an overflow = %v, %v", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{paths: []string{"/a/x/"}}) {
+		t.Errorf("Take() after an overflow = %+v", got)
 	}
 	// one change of many paths overflows before it signals
 	b.Notify("/a/0/", "/a/1/", "/a/2/", "/a/3/")
 	if !received(sub.C()) || received(sub.C()) {
 		t.Fatal("expected one pending signal")
 	}
-	if changed, overflow := sub.Take(); !overflow || len(changed) != 0 {
-		t.Errorf("Take() after one change of four paths = %v, %v; want an overflow", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{overflow: true}) {
+		t.Errorf("Take() after one change of four paths = %+v, want an overflow", got)
 	}
 	// paths outside the subtree are not recorded
 	b.Notify("/b/", "/a/x/")
-	if changed, overflow := sub.Take(); overflow || !slices.Equal(changed, []string{"/a/x/"}) {
-		t.Errorf("Take() after a change in and outside the subtree = %v, %v", changed, overflow)
+	if got := sub.Take(); !sameChanges(got, treeChanges{paths: []string{"/a/x/"}}) {
+		t.Errorf("Take() after a change in and outside the subtree = %+v", got)
 	}
+}
+
+// sameChanges reports whether got is want, whatever the order of its paths.
+func sameChanges(got, want treeChanges) bool {
+	slices.Sort(got.paths)
+	return got.overflow == want.overflow && got.missed == want.missed && got.heard == want.heard && slices.Equal(got.paths, want.paths)
+}
+
+// TestBrokerMissedChanges verifies that changes that may have been missed wake
+// every subscriber, and that a subtree's is told so once, beside the paths
+// it heard of.
+func TestBrokerMissedChanges(t *testing.T) {
+	b := newBroker(0)
+	ch, unsub, _ := b.Subscribe("/x/", false)
+	defer unsub()
+	sub, unsubTree, _ := b.SubscribeTree("/a/")
+	defer unsubTree()
+
+	gen := b.Generation()
+	b.Notify("/a/1/")
+	b.Announce(storage.Revision{Missed: true})
+	if got := b.Generation(); got != gen+2 {
+		t.Errorf("generation = %d after two changes from %d", got, gen)
+	}
+	if !received(ch) || !received(sub.C()) {
+		t.Fatal("expected a signal for every subscriber")
+	}
+	if got := sub.Take(); !sameChanges(got, treeChanges{paths: []string{"/a/1/"}, missed: true}) {
+		t.Errorf("Take() = %+v, want /a/1/ and missed changes", got)
+	}
+	if got := sub.Take(); !sameChanges(got, treeChanges{}) {
+		t.Errorf("second Take() = %+v, want nothing", got)
+	}
+}
+
+// TestBrokerHeard verifies that a subtree's subscriber takes each change
+// together with the revision up to which it has then heard everything,
+// whether or not the change concerns it.
+func TestBrokerHeard(t *testing.T) {
+	b := newBroker(0)
+	b.Announce(storage.Revision{Rev: 5})
+	sub, unsub, _ := b.SubscribeTree("/a/")
+	defer unsub()
+	gen := b.Generation()
+	for _, step := range []struct {
+		announced storage.Revision
+		want      treeChanges
+	}{
+		{storage.Revision{}, treeChanges{heard: 5}},
+		{storage.Revision{Rev: 6, Keys: []string{"/a/x/", "/a/y/", "/b/"}}, treeChanges{paths: []string{"/a/x/", "/a/y/"}, heard: 6}},
+		{storage.Revision{Rev: 7, Keys: []string{"/b/"}}, treeChanges{heard: 7}},
+		{storage.Revision{Rev: 8}, treeChanges{heard: 8}},
+		{storage.Revision{Keys: []string{"/a/x/"}}, treeChanges{paths: []string{"/a/x/"}, heard: 8}},
+		{storage.Revision{Rev: 3, Missed: true}, treeChanges{missed: true, heard: 3}},
+		{storage.Revision{Missed: true}, treeChanges{missed: true}},
+	} {
+		b.Announce(step.announced)
+		if got := sub.Take(); !sameChanges(got, step.want) {
+			t.Errorf("after %+v, Take() = %+v, want %+v", step.announced, got, step.want)
+		}
+		if got := b.Heard(); got != step.want.heard {
+			t.Errorf("after %+v, Heard() = %d, want %d", step.announced, got, step.want.heard)
+		}
+	}
+	// only what changes something makes shared reads stale
+	if got := b.Generation() - gen; got != 5 {
+		t.Errorf("counted %d changes, want 5", got)
+	}
+}
+
+// TestBrokerLeavesOutMetadata verifies that a change of realm's own metadata,
+// which every write of a chamber makes, wakes nobody and leaves shared reads
+// as they are.
+func TestBrokerLeavesOutMetadata(t *testing.T) {
+	const history = storage.ReservedPrefix + "history/a"
+	b := newBroker(0)
+	sub, unsub, _ := b.SubscribeTree("/")
+	defer unsub()
+	gen := b.Generation()
+	b.Announce(storage.Revision{Rev: 5, Keys: []string{history}})
+	if len(sub.C()) != 0 || b.Generation() != gen {
+		t.Errorf("a change of metadata alone was signaled (%t), or counted (%t)", len(sub.C()) != 0, b.Generation() != gen)
+	}
+	b.Announce(storage.Revision{Rev: 6, Keys: []string{history, "/a/"}})
+	if got := sub.Take(); !sameChanges(got, treeChanges{paths: []string{"/a/"}, heard: 6}) {
+		t.Errorf("Take() = %+v, want /a/ alone", got)
+	}
+}
+
+// TestBrokerAwait verifies that Await waits for the revision it is asked for,
+// and not once its context is done.
+func TestBrokerAwait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBroker(0)
+		b.Announce(storage.Revision{Rev: 5})
+		await := func(rev uint64) <-chan bool {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			reached := make(chan bool, 1)
+			go func() {
+				defer cancel()
+				reached <- b.Await(ctx, rev)
+			}()
+			synctest.Wait()
+			return reached
+		}
+		if at := await(5); len(at) == 0 || !<-at {
+			t.Error("waited for a revision announced before")
+		}
+		seven, nine := await(7), await(9)
+		b.Announce(storage.Revision{Rev: 6})
+		b.Announce(storage.Revision{Rev: 8})
+		synctest.Wait()
+		if len(seven) == 0 || !<-seven {
+			t.Error("still waits for 7 after 8 was announced")
+		}
+		if len(nine) != 0 {
+			t.Error("no longer waits for 9")
+		}
+		if start := time.Now(); <-nine || time.Since(start) != time.Minute {
+			t.Error("did not give up on 9 once its context was done")
+		}
+		if len(b.waiting) != 0 {
+			t.Errorf("%d are waited for still", len(b.waiting))
+		}
+	})
 }
 
 func TestBrokerTreeSubscriptionsCount(t *testing.T) {

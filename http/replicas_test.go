@@ -134,6 +134,105 @@ func testReplicasStreamSubtrees(t *testing.T, a, b *httptest.Server) {
 	expectEvents(t, events, "deleted /app/web/", "deleted /app/web/eu/")
 }
 
+// TestReplicasResumeEachOthersStreams verifies that a client whose subtree
+// stream ended continues it on any replica, one that has just started
+// included: it is sent what changed since the position it was last given.
+func TestReplicasResumeEachOthersStreams(t *testing.T) {
+	for name, prepare := range sharedBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			open := prepare(t)
+			servers := newReplicas(t, 2, open)
+			a, b := servers[0].URL, servers[1].URL
+			const watch = "/v1/chambers/app/?subtree=true&watch=true"
+			putChamber(t, a, "app", fmt.Sprintf(flagBody, "false"))
+			putChamber(t, a, "app/api", `{"rules":{}}`)
+			putChamber(t, a, "app/web", `{"rules":{}}`)
+			putChamber(t, a, "app/web/eu", `{"rules":{}}`)
+
+			// resume continues on the server at base from position, checks
+			// what is sent up to synced, and returns the position it gives
+			resume := func(base, position string, want ...string) string {
+				t.Helper()
+				got, last := visit(t, http.DefaultClient, since(base+watch, position))
+				if !slices.Equal(got, want) {
+					t.Errorf("after %s:\n  %q\nwant\n  %q", position, got, want)
+				}
+				if last.data.Position == "" {
+					t.Fatal("synced gives no position")
+				}
+				return last.data.Position
+			}
+
+			// a's client is given a position with the change it is sent
+			events, end := openStreamOf(t, http.DefaultClient, a+watch)
+			untilSynced(t, events)
+			putChamber(t, a, "app/api", `{"rules":{"limit":{"type":"number","value":1}}}`)
+			_, last := eventsUntil(t, events, "position")
+			end()
+
+			// nothing changed but a chamber elsewhere
+			putChamber(t, a, "other", `{"rules":{}}`)
+			position := resume(b, last.data.Position, "resumed 4")
+
+			// changes made while it is away
+			putChamber(t, a, "app/web", `{"rules":{"beta":{"type":"boolean","value":true}}}`)
+			putChamber(t, a, "app/tmp", `{"rules":{}}`)
+			for _, path := range []string{"app/tmp/", "app/api/"} {
+				if resp, out := do(t, http.MethodDelete, a+"/v1/chambers/"+path, "", nil); resp.StatusCode != http.StatusNoContent {
+					t.Fatalf("delete %s: %d %v", path, resp.StatusCode, out.Errors)
+				}
+			}
+			position = resume(b, position,
+				"deleted /app/api/",
+				"deleted /app/tmp/",
+				"chamber /app/web/={beta:true}",
+				"chamber /app/web/eu/={beta:true}",
+				"resumed 3",
+			)
+
+			// a server that starts afterwards answers from the database's history
+			putChamber(t, a, "app/web/eu", `{"rules":{"limit":{"type":"number","value":2}}}`)
+			started := newReplicas(t, 1, open)[0].URL
+			position = resume(started, position, "chamber /app/web/eu/={beta:true limit:2}", "resumed 3")
+
+			// a change of the root may change every view
+			putChamber(t, a, "app", fmt.Sprintf(flagBody, "true"))
+			resume(b, position,
+				"chamber /app/={beta:true}",
+				"chamber /app/web/={beta:true}",
+				"chamber /app/web/eu/={beta:true limit:2}",
+				"synced 3",
+			)
+		})
+	}
+}
+
+// TestReplicasResumeFromReads verifies that a subtree read gives a position
+// that a stream continues from, on whichever replica it opens: SDKs read the
+// subtree before their first stream.
+func TestReplicasResumeFromReads(t *testing.T) {
+	forEachSharedBackend(t, func(t *testing.T, a, b *httptest.Server) {
+		const watch = "/v1/chambers/app/?subtree=true&watch=true"
+		putChamber(t, a.URL, "app/api", `{"rules":{}}`)
+		events, end := openStreamOf(t, http.DefaultClient, a.URL+watch)
+		untilSynced(t, events)
+		putChamber(t, a.URL, "app/web", `{"rules":{}}`)
+		eventsUntil(t, events, "position") // so a has heard of both writes
+		end()
+
+		resp, views, _ := getSubtree(t, a.URL+"/v1/chambers/app/?subtree=true", "")
+		position := resp.Header.Get("X-Realm-Position")
+		if position == "" || len(views) != 3 {
+			t.Fatalf("read %d views at position %q", len(views), position)
+		}
+		putChamber(t, b.URL, "app/api", `{"rules":{"beta":{"type":"boolean","value":true}}}`)
+		got, _ := visit(t, http.DefaultClient, since(b.URL+watch, position))
+		if want := []string{"chamber /app/api/={beta:true}", "resumed 3"}; !slices.Equal(got, want) {
+			t.Errorf("events = %q, want %q", got, want)
+		}
+	})
+}
+
 func TestReplicasEnforceIfMatchTogether(t *testing.T) {
 	forEachSharedBackend(t, testReplicasEnforceIfMatchTogether)
 }

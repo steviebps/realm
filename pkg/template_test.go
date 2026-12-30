@@ -38,9 +38,11 @@ func subtreeOf(rlm *Realm) *subtreeSnapshot {
 
 // holdViews replaces the views rlm holds with views.
 func holdViews(rlm *Realm, views map[string]*ChamberEntry) {
-	rlm.views.edit(func(map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) { return views, true })
+	rlm.views.edit(func(held *viewState) bool { held.views = views; return true })
 }
 
+// heldViews returns the views rlm holds, a nil one for each path the server
+// could not build one of.
 func heldViews(rlm *Realm) map[string]*ChamberEntry {
 	rlm.views.mu.RLock()
 	defer rlm.views.mu.RUnlock()
@@ -214,9 +216,9 @@ func TestSubtreeContexts(t *testing.T) {
 	t.Run("a pinned view outlives the snapshot", func(t *testing.T) {
 		pinned := rlm.NewContextWithEvaluation(bg, loc)
 		unpinned := context.WithValue(bg, EvaluationContextKey, loc)
-		rlm.views.edit(func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
-			delete(views, "/prod/tenants/t-1/loc-1/")
-			return views, true
+		rlm.views.edit(func(held *viewState) bool {
+			delete(held.views, "/prod/tenants/t-1/loc-1/")
+			return true
 		})
 		if got := rlm.ChamberPath(pinned); got != "/prod/tenants/t-1/loc-1/" {
 			t.Errorf("pinned: ChamberPath = %q", got)

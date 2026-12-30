@@ -60,10 +60,11 @@ func TestViewSet(t *testing.T) {
 		t.Fatal("a new viewSet is not empty")
 	}
 	a := &ChamberEntry{path: "/a/"}
-	put := func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
-		return map[string]*ChamberEntry{"/a/": a}, true
+	put := func(held *viewState) bool {
+		held.views = map[string]*ChamberEntry{"/a/": a}
+		return true
 	}
-	unchanged := func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) { return views, false }
+	unchanged := func(*viewState) bool { return false }
 
 	v0 := s.currentVersion()
 	if !s.editIf(v0, put) || !s.loaded() || s.view("/a/") != a || s.currentVersion() != v0+1 {
@@ -76,9 +77,13 @@ func TestViewSet(t *testing.T) {
 	if s.edit(unchanged) || s.currentVersion() != v0+1 || s.refreshedAt() != at {
 		t.Error("an edit that changed nothing advanced the version or refresh time")
 	}
-	if s.editIf(v0, func(map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
+	s.setPosition("p")
+	if s.currentPosition() != "p" || s.currentVersion() != v0+1 {
+		t.Errorf("after setPosition: position %q, version %d; want it set, and the same version", s.currentPosition(), s.currentVersion())
+	}
+	if s.editIf(v0, func(*viewState) bool {
 		t.Error("editIf ran fn at a stale version")
-		return nil, true
+		return true
 	}) {
 		t.Error("editIf at a stale version reported a change")
 	}
@@ -100,12 +105,12 @@ func TestViewSetConcurrent(t *testing.T) {
 		defer close(done)
 		for i := range 1000 {
 			e := &ChamberEntry{path: "/t/"}
-			s.edit(func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
-				if views == nil || i%10 == 0 {
-					views = make(map[string]*ChamberEntry)
+			s.edit(func(held *viewState) bool {
+				if held.views == nil || i%10 == 0 {
+					held.views = make(map[string]*ChamberEntry)
 				}
-				views["/t/"] = e
-				return views, true
+				held.views["/t/"] = e
+				return true
 			})
 		}
 	}()
@@ -131,63 +136,101 @@ func TestViewSetConcurrent(t *testing.T) {
 // that change nothing.
 func TestSubtreeSync(t *testing.T) {
 	view := func(p string) *ChamberEntry { return &ChamberEntry{path: p} }
-	count := func(n int) *int { return &n }
-	paths := func(views map[string]*ChamberEntry) []string {
-		return slices.Sorted(maps.Keys(views))
+	sent := func(p string) viewChange { return viewChange{path: p, view: view(p)} }
+	deleted := func(p string) viewChange { return viewChange{path: p, deleted: true} }
+	count := func(n int) *syncedData { return &syncedData{Chambers: &n} }
+	hold := func(paths ...string) *viewState {
+		held := &viewState{views: make(map[string]*ChamberEntry)}
+		for _, p := range paths {
+			held.views[p] = view(p)
+		}
+		return held
 	}
+	paths := func(held *viewState) []string { return slices.Sorted(maps.Keys(held.views)) }
 
 	t.Run("staged until the first synced", func(t *testing.T) {
 		s := newSubtreeSync()
-		held := map[string]*ChamberEntry{"/r/": view("/r/"), "/r/old/": view("/r/old/")}
-		r := view("/r/")
-		if s.sent("/r/", r) {
+		held := hold("/r/", "/r/old/")
+		r := sent("/r/")
+		if s.sent(r) {
 			t.Error("a view sent before the first synced applies now")
 		}
-		if s.sent("/r/gone/", view("/r/gone/")) || s.deleted("/r/gone/") {
+		if s.sent(sent("/r/gone/")) || s.sent(deleted("/r/gone/")) {
 			t.Error("a staged view or deletion applies now")
 		}
-		got, changed := s.synced(count(1), held)
-		if !changed || !slices.Equal(paths(got), []string{"/r/"}) || got["/r/"] != r {
-			t.Errorf("first synced = %v, %v; want only the view sent", paths(got), changed)
+		changed, _ := s.synced(count(1), held)
+		if !changed || !slices.Equal(paths(held), []string{"/r/"}) || held.views["/r/"] != r.view {
+			t.Errorf("first synced = %v, %v; want only the view sent", paths(held), changed)
 		}
-		if !s.sent("/r/x/", view("/r/x/")) || !s.deleted("/r/x/") {
+		if !s.sent(sent("/r/x/")) || !s.sent(deleted("/r/x/")) {
 			t.Error("after the first synced, views and deletions do not apply as they arrive")
 		}
 	})
 
-	t.Run("a synced that drops nothing changes nothing", func(t *testing.T) {
-		s := newSubtreeSync()
-		_, _ = s.synced(nil, nil) // ends staging
-		s.sent("/r/", view("/r/"))
-		held := map[string]*ChamberEntry{"/r/": view("/r/")}
-		if _, changed := s.synced(count(1), held); changed {
-			t.Error("synced reported a change, dropping nothing")
+	t.Run("a synced that drops nothing changes nothing, but for the first", func(t *testing.T) {
+		for _, resumed := range []bool{false, true} {
+			s := newSubtreeSync()
+			held := hold("/r/")
+			ev := count(1)
+			ev.Resumed = resumed
+			if !resumed {
+				s.sent(sent("/r/"))
+			}
+			if changed, err := s.synced(ev, held); !changed || err != nil {
+				t.Errorf("the first synced (resumed: %v) reported %v, %v; want a change, so that a read begun before it does not replace the views", resumed, changed, err)
+			}
+			s.sent(sent("/r/"))
+			if changed, _ := s.synced(count(1), held); changed {
+				t.Error("synced reported a change, dropping nothing")
+			}
 		}
 	})
 
 	t.Run("an unbuilt view is sent but keeps the one held", func(t *testing.T) {
 		s := newSubtreeSync()
-		old := view("/r/x/")
-		s.sent("/r/", view("/r/"))
-		s.unbuilt("/r/x/")
-		got, _ := s.synced(count(2), map[string]*ChamberEntry{"/r/x/": old, "/r/y/": view("/r/y/")})
-		if !slices.Equal(paths(got), []string{"/r/", "/r/x/"}) || got["/r/x/"] != old {
-			t.Errorf("views = %v; want the sent ones, with /r/x/ as held", paths(got))
+		held := hold("/r/x/", "/r/y/")
+		old := held.views["/r/x/"]
+		s.sent(sent("/r/"))
+		s.sent(viewChange{path: "/r/x/"})
+		_, _ = s.synced(count(2), held)
+		if !slices.Equal(paths(held), []string{"/r/", "/r/x/"}) || held.views["/r/x/"] != old {
+			t.Errorf("views = %v; want the sent ones, with /r/x/ as held", paths(held))
+		}
+	})
+
+	t.Run("a snapshot that starts over replaces what is staged", func(t *testing.T) {
+		s := newSubtreeSync()
+		for range 10 {
+			s.sent(sent("/r/"))
+			s.sent(sent("/r/x/"))
+			s.sent(viewChange{path: "/r/x/"})
+			s.sent(deleted("/r/y/"))
+			s.sent(viewChange{path: "/r/y/"})
+		}
+		// the views of /r/ and /r/x/ and, of /r/y/, that it was deleted and
+		// is back
+		n := 0
+		for _, changes := range s.staged {
+			n += len(changes)
+		}
+		if n != 4 {
+			t.Errorf("%d changes are staged, want 4", n)
 		}
 	})
 
 	t.Run("a missed event keeps what was not sent, once", func(t *testing.T) {
 		s := newSubtreeSync()
-		_, _ = s.synced(nil, nil) // ends staging
-		held := map[string]*ChamberEntry{"/r/": view("/r/"), "/r/x/": view("/r/x/")}
-		s.sent("/r/", view("/r/"))
+		held := hold()
+		_, _ = s.synced(nil, held) // ends staging
+		held = hold("/r/", "/r/x/")
+		s.sent(sent("/r/"))
 		s.missed()
-		if got, changed := s.synced(nil, held); changed || len(got) != 2 {
-			t.Errorf("after a missed event: %v, %v; want both kept", paths(got), changed)
+		if changed, _ := s.synced(nil, held); changed || len(held.views) != 2 {
+			t.Errorf("after a missed event: %v, %v; want both kept", paths(held), changed)
 		}
-		s.sent("/r/", view("/r/"))
-		if got, changed := s.synced(nil, held); !changed || !slices.Equal(paths(got), []string{"/r/"}) {
-			t.Errorf("the next synced: %v, %v; want /r/x/ dropped", paths(got), changed)
+		s.sent(sent("/r/"))
+		if changed, _ := s.synced(nil, held); !changed || !slices.Equal(paths(held), []string{"/r/"}) {
+			t.Errorf("the next synced: %v, %v; want /r/x/ dropped", paths(held), changed)
 		}
 	})
 }

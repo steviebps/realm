@@ -58,7 +58,8 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ steps.meta.outputs.version }}
+          # the commit tells one edge image from the next
+          build-args: VERSION=${{ steps.meta.outputs.version }}-${{ github.sha }}
           cache-from: type=gha
           # Only master writes the shared cache, so PRs do not evict it.
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}

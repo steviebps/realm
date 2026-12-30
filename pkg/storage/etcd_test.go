@@ -1,14 +1,17 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/pkg/storage/etcdtest"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -48,6 +51,90 @@ func TestEtcdUnreachable(t *testing.T) {
 	_, err := NewEtcdStorage(map[string]string{"endpoints": "127.0.0.1:1"})
 	if err == nil || !strings.Contains(err.Error(), "could not reach etcd") {
 		t.Errorf("NewEtcdStorage = %v, want an error saying etcd is unreachable", err)
+	}
+}
+
+// etcdMembers answers Status for the endpoints it maps; another never answers.
+type etcdMembers struct {
+	clientv3.Maintenance
+	status map[string]*clientv3.StatusResponse
+}
+
+func (m etcdMembers) Status(ctx context.Context, endpoint string) (*clientv3.StatusResponse, error) {
+	if st, ok := m.status[endpoint]; ok {
+		return st, nil
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestEtcdHistoryNeedsVersion(t *testing.T) {
+	const silent = ""
+	for _, tc := range []struct {
+		name string
+		// a and b are the versions that two endpoints run, and storage the one
+		// a's storage is at; a silent endpoint does not answer
+		a, storage, b string
+		// why says why the history cannot be relied on, "" when it can
+		why string
+	}{
+		{"every member replays its history", "3.5.18", "", "3.5.21", ""},
+		{"a member does not", "3.5.21", "", "3.5.17", "etcd at b runs version 3.5.17"},
+		{"a member of a lower minor version does not", "3.4.30", "", "3.5.21", "etcd at a runs version 3.4.30"},
+		{"a member's version is none", "3.5.21", "", "dev", "etcd at b runs version dev"},
+		{"a silent member may be older", "3.5.21", "", silent, "etcd at b did not say"},
+		{"storage of 3.6 has no older member", "3.7.3", "3.6.0", silent, ""},
+		{"storage on its way to 3.6 may have one", "3.6.1", "3.5.0", silent, "etcd at b did not say"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				members := etcdMembers{status: map[string]*clientv3.StatusResponse{"a": {Version: tc.a, StorageVersion: tc.storage}}}
+				if tc.b != silent {
+					members.status["b"] = &clientv3.StatusResponse{Version: tc.b}
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), etcdTimeout)
+				defer cancel()
+				start := time.Now()
+				s := onEtcdMembers(ctx, &EtcdStorage{}, members, []string{"a", "b"})
+				waited := time.Since(start)
+
+				if _, ok := History(s); ok != (tc.why == "") {
+					t.Errorf("Resumable = %v, want %v", ok, tc.why == "")
+				}
+				if tc.why != "" {
+					if s, ok := s.(etcdWithoutHistory); !ok || !strings.Contains(s.reason.Error(), tc.why) {
+						t.Errorf("the storage is %#v, want the reason %q", s, tc.why)
+					}
+				}
+				wait := time.Duration(0) // for an answer that changes nothing
+				if tc.b == silent && tc.why != "" {
+					wait = 2 * time.Second // the server is not up meanwhile
+				}
+				if waited != wait {
+					t.Errorf("it waited %v for its members' answers, want %v", waited, wait)
+				}
+			})
+		})
+	}
+}
+
+// watchedStorage is a sharedStorage that is only watched.
+type watchedStorage struct{ sharedStorage }
+
+func (watchedStorage) Watch(context.Context) <-chan Change { return make(chan Change) }
+
+func TestEtcdWithoutHistory(t *testing.T) {
+	var logs bytes.Buffer
+	var s Storage = etcdWithoutHistory{sharedStorage: watchedStorage{}, reason: errors.New("etcd at b runs version 3.5.7")}
+	feed, ok := ChangeFeed(s)
+	if !ok {
+		t.Fatal("it is not Watchable")
+	}
+	if feed.Watch(logging.New(&logs).WithContext(t.Context())) == nil {
+		t.Error("Watch returned no channel")
+	}
+	if got := logs.String(); !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, "etcd at b runs version 3.5.7") {
+		t.Errorf("Watch logged %q, want a warning with the reason", got)
 	}
 }
 
@@ -134,6 +221,16 @@ func TestEtcdTxnTooLarge(t *testing.T) {
 	}
 }
 
+// compactOldest has the cluster, which holds a write, forget its first
+// revision and no later one: compaction reaches every prefix, and the tests
+// that other packages run beside these need the recent history.
+func compactOldest(t *testing.T, s *EtcdStorage) {
+	t.Helper()
+	if _, err := s.client.Compact(context.Background(), 2); err != nil && !errors.Is(err, rpctypes.ErrCompacted) {
+		t.Fatal(err)
+	}
+}
+
 // TestEtcdWatchAfterCompaction checks that a watch whose next revision was
 // compacted away reports a change to "/", then carries on.
 func TestEtcdWatchAfterCompaction(t *testing.T) {
@@ -141,14 +238,12 @@ func TestEtcdWatchAfterCompaction(t *testing.T) {
 	s := newEtcd(t, etcdtest.Options(t))
 
 	out := make(chan Change, 8)
-	w := &etcdWatcher{s: s, fw: &feedWatch{out: out}}
+	// it has yet to see the cluster's first revision
+	w := &etcdWatcher{s: s, fw: &feedWatch{send: sendTo(out, changesOf)}}
 	mustPut(t, s, "/a/", `1`)
-	w.last = versionOf(t, s, "/a/") - 1
 	mustPut(t, s, "/a/", `2`)
 	head := versionOf(t, s, "/a/")
-	if _, err := s.client.Compact(ctx, int64(head)); err != nil {
-		t.Fatal(err)
-	}
+	compactOldest(t, s)
 
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -167,6 +262,59 @@ func TestEtcdWatchAfterCompaction(t *testing.T) {
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("watch after cancel = %v, want context.Canceled", err)
+	}
+}
+
+// TestEtcdHeadHastensFeed checks that asking for the head, or for what
+// changed, has the feed report that it has everything up to there at once,
+// when only another prefix's writes moved the cluster on: etcd sends the
+// feed nothing for those.
+func TestEtcdHeadHastensFeed(t *testing.T) {
+	old := etcdProgressInterval
+	etcdProgressInterval = time.Hour // so that only the question can prompt the feed
+	t.Cleanup(func() { etcdProgressInterval = old })
+
+	s, other := newEtcd(t, etcdtest.Options(t)), newEtcd(t, etcdtest.Options(t))
+	feed := newRevisionFeed(t, s)
+	for range 3 {
+		mustPut(t, other, "/elsewhere/", `{}`)
+		feed.reach(mustHead(t, s))
+		mustPut(t, other, "/elsewhere/", `{}`)
+		feed.reach(mustChangedSince(t, s, feed.at, "/", 10).Head)
+	}
+}
+
+// TestEtcdChangedSinceWithoutHistory checks that ChangedSince says it cannot
+// tell what changed once etcd has compacted the history it needs.
+func TestEtcdChangedSinceWithoutHistory(t *testing.T) {
+	s := newEtcd(t, etcdtest.Options(t))
+	mustPut(t, s, "/a/", `1`)
+	since := versionOf(t, s, "/a/")
+	mustPut(t, s, "/b/", `1`)
+	head := versionOf(t, s, "/b/")
+
+	compactOldest(t, s)
+	if got := mustChangedSince(t, s, 0, "/", 10); !got.Unknown || got.Head < head || len(got.Keys) != 0 {
+		t.Errorf("ChangedSince a revision before the history = %+v, want unknown up to %d", got, head)
+	}
+	if got := mustChangedSince(t, s, since, "/", 10); got.Unknown || !slices.Equal(got.Keys, []string{"/b/"}) {
+		t.Errorf("ChangedSince a revision within the history = %+v, want /b/", got)
+	}
+}
+
+// TestEtcdChangedSinceLargeWrites checks that ChangedSince names what changed
+// when the chambers written since hold more, together, than a message of
+// gRPC's may by default (4 MiB).
+func TestEtcdChangedSinceLargeWrites(t *testing.T) {
+	s := newEtcd(t, etcdtest.Options(t))
+	since := mustHead(t, s)
+	want := []string{"/a/", "/b/", "/c/", "/d/", "/e/"}
+	for _, p := range want {
+		mustPut(t, s, p, `"`+strings.Repeat("x", 1<<20)+`"`)
+	}
+	got := mustChangedSince(t, s, since, "/", 10)
+	if slices.Sort(got.Keys); !slices.Equal(got.Keys, want) {
+		t.Errorf("ChangedSince = %+v, want %q", got, want)
 	}
 }
 

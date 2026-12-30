@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/steviebps/realm/api"
 )
 
 const testTemplate = "/prod/tenants/{tenantId}/{locationId}/"
@@ -62,9 +64,11 @@ func syncedEvent(n int) string {
 	return fmt.Sprintf("event: synced\ndata: {\"chambers\":%d}", n)
 }
 
-// subtreeServer answers subtree reads of /prod/tenants/ with its body, and
-// hands subtree watches to its watch handler.
+// subtreeServer answers subtree reads of /prod/tenants/ with its body, at its
+// position when that is set, and hands subtree watches to its watch handler.
 type subtreeServer struct {
+	position string
+
 	mu      sync.Mutex
 	body    string
 	watch   http.HandlerFunc
@@ -90,6 +94,9 @@ func (s *subtreeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	body := s.body
 	s.mu.Unlock()
+	if s.position != "" {
+		w.Header().Set(api.PositionHeader, s.position)
+	}
 	fmt.Fprint(w, body)
 }
 
@@ -488,6 +495,67 @@ func TestSubtreeResyncs(t *testing.T) {
 				t.Errorf("msg = %q, want the resent tenant kept", got)
 			}
 		})
+	})
+}
+
+// TestSubtreeStreamResumes verifies what realm asks each stream it opens for:
+// what changed after its views' position, beginning with that of its first
+// read; and every view, soon after a stream that did not continue from the
+// views held.
+func TestSubtreeStreamResumes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		synced := func(data string) string { return "event: synced\ndata: " + data }
+		streams := scripted(
+			script{events: []string{
+				chamberEvent(tv{path: "/prod/tenants/t-1/", msg: "changed"}),
+				synced(`{"chambers":2,"resumed":true,"position":"p&2"}`),
+				"event: position\ndata: {\"position\":\"p&3\"}",
+				"event: position\ndata: {}",
+			}},
+			script{events: []string{synced(`{"chambers":3,"resumed":true,"position":"p&4"}`)}, hold: true},
+			script{events: []string{chamberEvent(rootView), chamberEvent(tenantView), synced(`{"chambers":2,"position":"p&5"}`)}, hold: true},
+		)
+		type request struct {
+			since []string
+			after time.Duration
+		}
+		requests := make(chan request, 4)
+		last := time.Now()
+		srv := &subtreeServer{body: subtreeBody(rootView, tenantView), position: "p&1", watch: func(w http.ResponseWriter, r *http.Request) {
+			requests <- request{r.URL.Query()["since"], time.Since(last)}
+			last = time.Now()
+			streams(w, r)
+		}}
+		logs := &syncBuffer{}
+		rlm := subtreeRealm(t, srv, logs, WithStreaming(true))
+		if err := rlm.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range []struct {
+			since []string
+			msg   string
+		}{
+			{[]string{"p&1"}, "changed"},
+			{[]string{"p&3"}, "changed"},
+			{nil, "tenant"},
+		} {
+			got := <-requests
+			if !slices.Equal(got.since, want.since) || got.after >= retryBackoff {
+				t.Errorf("stream %d asked since %q after %v, want %q within %v", i+1, got.since, got.after, want.since, retryBackoff)
+			}
+			synctest.Wait()
+			if got := msgAt(rlm, "t-1", ""); got != want.msg {
+				t.Errorf("stream %d: msg = %q, want %q", i+1, got, want.msg)
+			}
+		}
+		if n := srv.gets.Load(); n != 1 {
+			t.Errorf("%d subtree reads, want only the first load", n)
+		}
+		for _, line := range []string{"it resumed with 3 chambers, and realm knows of 2", "skipped a streamed position"} {
+			if n := logs.count(line); n != 1 {
+				t.Errorf("%d log lines with %q, want 1: %s", n, line, logs.String())
+			}
+		}
 	})
 }
 

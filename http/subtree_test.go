@@ -68,6 +68,22 @@ func seedSubtree(t *testing.T, base string) {
 	}
 }
 
+// storeSubtree writes subtreeTree to raw, as another server would.
+func storeSubtree(t *testing.T, raw storage.Storage) {
+	t.Helper()
+	for _, c := range subtreeTree {
+		mustPutRaw(t, raw, c.path, c.body)
+	}
+}
+
+// mustPutRaw writes the chamber at path to raw, as another server would.
+func mustPutRaw(t *testing.T, raw storage.Storage, path, body string) {
+	t.Helper()
+	if err := raw.Put(context.Background(), storage.StorageEntry{Key: path, Value: []byte(body)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // subtreeView is an entry of a subtree read, or the data of a stream event.
 type subtreeView struct {
 	Path     string                 `json:"path"`
@@ -75,6 +91,8 @@ type subtreeView struct {
 	Revision uint64                 `json:"revision"`
 	Error    string                 `json:"error"`
 	Chambers int                    `json:"chambers"`
+	Resumed  bool                   `json:"resumed"`
+	Position string                 `json:"position"`
 }
 
 // describe summarizes a view as "path={flag:value ...}", or "path!error".
@@ -99,6 +117,14 @@ func getSubtree(t *testing.T, url, token string) (*http.Response, []subtreeView,
 	if err != nil {
 		t.Fatal(err)
 	}
+	views, body := decodeSubtree(t, resp)
+	return resp, views, body
+}
+
+// decodeSubtree returns the views of resp, which answers a subtree read, none
+// when it is an error, and its body, which it closes.
+func decodeSubtree(t *testing.T, resp *http.Response) ([]subtreeView, string) {
+	t.Helper()
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	var out struct {
@@ -111,7 +137,7 @@ func getSubtree(t *testing.T, url, token string) (*http.Response, []subtreeView,
 			t.Fatalf("decode %s: %v", body, err)
 		}
 	}
-	return resp, out.Data.Chambers, string(body)
+	return out.Data.Chambers, string(body)
 }
 
 func describeAll(views []subtreeView) []string {
@@ -280,6 +306,7 @@ func TestSubtreeLimit(t *testing.T) {
 		// below /prod/tenants/: t-1, t-1/loc-1, t-1/loc-2, t-2
 		{"/v1/chambers/prod/tenants/?subtree=true", http.StatusRequestEntityTooLarge},
 		{"/v1/chambers/prod/tenants/?subtree=true&watch=true", http.StatusRequestEntityTooLarge},
+		{"/v1/chambers/prod/tenants/?subtree=true&watch=true&since=1", http.StatusRequestEntityTooLarge},
 		{"/v1/chambers/prod/tenants/t-1/?subtree=true", http.StatusOK},
 	}
 	for _, tt := range tests {
@@ -375,7 +402,12 @@ func (e sseEvent) String() string {
 	case "chamber":
 		return "chamber " + e.data.describe()
 	case "synced":
+		if e.data.Resumed {
+			return fmt.Sprintf("resumed %d", e.data.Chambers)
+		}
 		return fmt.Sprintf("synced %d", e.data.Chambers)
+	case "position":
+		return "position"
 	}
 	return e.name + " " + e.data.Path
 }
@@ -386,16 +418,49 @@ func openSubtreeStream(t testing.TB, url, token string) <-chan sseEvent {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	events, _ := sendStreamRequest(t, http.DefaultClient, req)
+	return events
+}
+
+// openStreamOf opens the stream at url, and returns its events and a function
+// that ends it, as a client that disconnects does.
+func openStreamOf(t testing.TB, c *http.Client, url string) (events <-chan sseEvent, end func()) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	return sendStreamRequest(t, c, req)
+}
+
+// visit opens the stream at url and leaves it once it has synced. It returns
+// the events eventsUntil does for synced.
+func visit(t testing.TB, c *http.Client, url string) (got []string, synced sseEvent) {
+	t.Helper()
+	events, end := openStreamOf(t, c, url)
+	defer end()
+	return eventsUntil(t, events, "synced")
+}
+
+func sendStreamRequest(t testing.TB, c *http.Client, req *http.Request) (events <-chan sseEvent, end func()) {
+	t.Helper()
+	resp, end := requestStream(t, c, req)
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("open %s: %d %s", req.URL, resp.StatusCode, body)
+	}
+	return sseEvents(resp.Body), end
+}
+
+// requestStream sends req, which asks for a stream, and returns the response
+// and a function that ends it. The caller leaves the body open: closing it
+// waits for the read under way, for good in a synctest bubble.
+func requestStream(t testing.TB, c *http.Client, req *http.Request) (_ *http.Response, end func()) {
+	t.Helper()
+	ctx, end := context.WithCancel(req.Context())
+	t.Cleanup(end)
+	resp, err := c.Do(req.WithContext(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { resp.Body.Close() })
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("open %s: %d %s", url, resp.StatusCode, body)
-	}
-	return sseEvents(resp.Body)
+	return resp, end
 }
 
 func sseEvents(body io.Reader) <-chan sseEvent {
@@ -440,6 +505,19 @@ func nextEvent(t testing.TB, events <-chan sseEvent) sseEvent {
 	}
 }
 
+// eventsUntil returns the events up to and including the next one named name,
+// and that one.
+func eventsUntil(t testing.TB, events <-chan sseEvent, name string) (got []string, last sseEvent) {
+	t.Helper()
+	for {
+		ev := nextEvent(t, events)
+		got = append(got, ev.String())
+		if ev.name == name {
+			return got, ev
+		}
+	}
+}
+
 // untilSynced returns the events before the next synced event, checking
 // that synced counts the chamber events among them, and that those come
 // first.
@@ -465,19 +543,31 @@ func untilSynced(t *testing.T, events <-chan sseEvent) []string {
 	}
 }
 
+// expectEvents checks that the next events are want, and that no other
+// follows. It leaves out position events, which follow each change on storage
+// that keeps its history (resume_test.go checks those).
 func expectEvents(t *testing.T, events <-chan sseEvent, want ...string) {
 	t.Helper()
 	var got []string
-	for range want {
-		got = append(got, nextEvent(t, events).String())
+	for len(got) < len(want) {
+		if ev := nextEvent(t, events); ev.name != "position" {
+			got = append(got, ev.String())
+		}
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("events =\n  %q\nwant\n  %q", got, want)
 	}
-	select {
-	case ev := <-events:
-		t.Errorf("unexpected event %s", ev)
-	case <-time.After(150 * time.Millisecond):
+	quiet := time.After(150 * time.Millisecond)
+	for {
+		select {
+		case ev := <-events:
+			if ev.name == "position" {
+				continue
+			}
+			t.Errorf("unexpected event %s", ev)
+		case <-quiet:
+		}
+		return
 	}
 }
 
@@ -700,10 +790,7 @@ func TestSubtreeStreamRevisions(t *testing.T) {
 // TestSubtreeStreamResync verifies that a stream that cannot tell which
 // views changed sends the whole snapshot again.
 func TestSubtreeStreamResync(t *testing.T) {
-	old := maxDirtyPaths
-	maxDirtyPaths = 2
-	t.Cleanup(func() { maxDirtyPaths = old })
-
+	limitDirtyPaths(t, 2)
 	base := subtreeTestServer(t, newBigCache(t), nil)
 	seedSubtree(t, base)
 	events := openSubtreeStream(t, base+"/v1/chambers/prod/?subtree=true&watch=true", "")
@@ -731,6 +818,83 @@ func TestSubtreeStreamResync(t *testing.T) {
 	// and carries on from there
 	putChamber(t, base, "prod/tenants/t-2", `{"rules":{}}`)
 	expectEvents(t, events, "chamber /prod/tenants/t-2/={beta:false limit:500 theme:classic}")
+}
+
+// handFeed is Watchable storage whose changes the test reports itself.
+type handFeed struct {
+	storage.Storage
+	changes chan storage.Change
+}
+
+func (s *handFeed) Watch(context.Context) <-chan storage.Change { return s.changes }
+
+// newHandFeed returns a handFeed holding the chambers of subtreeTree, whose
+// writes nothing reports but the test.
+func newHandFeed(t *testing.T) *handFeed {
+	t.Helper()
+	s := &handFeed{Storage: newBigCache(t), changes: make(chan storage.Change)}
+	storeSubtree(t, s)
+	return s
+}
+
+// TestSubtreeStreamMissedChanges verifies that once the change feed says that
+// it may have missed changes (a change of "/"), a stream sends whatever
+// differs from what its client holds, including the chambers created
+// meanwhile, which no change named.
+func TestSubtreeStreamMissedChanges(t *testing.T) {
+	raw := newHandFeed(t)
+	base := subtreeTestServer(t, raw, nil)
+	events := openSubtreeStream(t, base+"/v1/chambers/prod/tenants/?subtree=true&watch=true", "")
+	if got := untilSynced(t, events); len(got) != 5 {
+		t.Fatalf("snapshot = %q", got)
+	}
+
+	// made while the feed was disconnected
+	mustPutRaw(t, raw, "/prod/tenants/t-3/loc-1/", `{"rules":{}}`)
+	mustPutRaw(t, raw, "/prod/tenants/t-2/", `{"rules":{"limit":{"type":"number","value":11}}}`)
+	if err := raw.Delete(context.Background(), "/prod/tenants/t-1/loc-1/"); err != nil {
+		t.Fatal(err)
+	}
+	raw.changes <- storage.Change{Rev: 20, Key: "/"}
+	expectEvents(t, events,
+		"deleted /prod/tenants/t-1/loc-1/",
+		"chamber /prod/tenants/t-2/={beta:false limit:11 theme:classic}",
+		"chamber /prod/tenants/t-3/loc-1/={beta:false limit:500 theme:classic}",
+	)
+
+	// the stream holds the new chamber like any other
+	mustPutRaw(t, raw, "/prod/", `{"rules":{"limit":{"type":"number","value":501}}}`)
+	raw.changes <- storage.Change{Rev: 21, Key: "/prod/"}
+	expectEvents(t, events,
+		"chamber /prod/tenants/={limit:501 theme:classic}",
+		"chamber /prod/tenants/t-1/={limit:1000 theme:classic}",
+		"chamber /prod/tenants/t-1/loc-2/={limit:1000 theme:classic}",
+		"chamber /prod/tenants/t-2/={limit:11 theme:classic}",
+		"chamber /prod/tenants/t-3/loc-1/={limit:501 theme:classic}",
+	)
+}
+
+// TestSubtreeStreamLimitAfterMissedChanges verifies that a subtree that grew
+// past MaxSubtreeChambers while the change feed was disconnected ends its
+// stream, as one that grows while it is connected does.
+func TestSubtreeStreamLimitAfterMissedChanges(t *testing.T) {
+	raw := newHandFeed(t)
+	// below /prod/tenants/: t-1, t-1/loc-1, t-1/loc-2, t-2
+	base := subtreeTestServer(t, raw, func(c *HandlerConfig) { c.MaxSubtreeChambers = 4 })
+	events := openSubtreeStream(t, base+"/v1/chambers/prod/tenants/?subtree=true&watch=true", "")
+	if got := untilSynced(t, events); len(got) != 5 {
+		t.Fatalf("snapshot = %q", got)
+	}
+	mustPutRaw(t, raw, "/prod/tenants/t-3/", `{"rules":{}}`)
+	raw.changes <- storage.Change{Rev: 20, Key: "/"}
+	select {
+	case ev, open := <-events:
+		if open {
+			t.Errorf("event %s, want the stream to end", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the stream is still open")
+	}
 }
 
 // TestSubtreeStreamLimit verifies that a watched subtree that grows past

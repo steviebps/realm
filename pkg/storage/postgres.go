@@ -27,7 +27,8 @@ import (
 // PostgresStorage stores entries in PostgreSQL. It is Transactional and
 // Watchable, so any number of servers can share one database: writes are
 // version-checked in the database, and every server learns of every change
-// through LISTEN/NOTIFY.
+// through LISTEN/NOTIFY. It is Resumable from the records it keeps of its
+// last changeRetention revisions.
 //
 // Every write gets the next value of one database-wide revision counter.
 // Taking the counter locks it until the write commits, so revisions commit in
@@ -40,7 +41,7 @@ type PostgresStorage struct {
 
 var (
 	_ Transactional  = (*PostgresStorage)(nil)
-	_ Watchable      = (*PostgresStorage)(nil)
+	_ Resumable      = (*PostgresStorage)(nil)
 	_ HealthReporter = (*PostgresStorage)(nil)
 	_ Scanner        = (*PostgresStorage)(nil)
 )
@@ -54,7 +55,7 @@ const (
 	// migrationLock serializes schema creation when servers start together.
 	migrationLock = 0
 	// changeRetention is how many revisions of change records are kept for
-	// servers catching up after a lost connection.
+	// servers catching up after a lost connection, and for ChangedSince.
 	changeRetention = 10000
 	// maxCatchUp is the most changes a Watch replays one by one; beyond it,
 	// it reports a change to "/" instead.
@@ -605,17 +606,87 @@ func normalize(keys []string) []string {
 // database went back to an earlier revision (restored from a backup, or
 // failed over to a replica that missed commits).
 func (p *PostgresStorage) Watch(ctx context.Context) <-chan Change {
-	return p.feed.watch(ctx, func(ctx context.Context, fw *feedWatch) feedSession {
-		w := &watcher{p: p, fw: fw}
-		// start from the current revision; on failure, the first successful
-		// check reports that anything may have changed
-		qctx, qcancel := context.WithTimeout(ctx, feedTimeout)
-		if err := p.pool.QueryRow(qctx, "SELECT rev FROM realm_revision").Scan(&w.last); err != nil {
-			w.lost = true
-		}
-		qcancel()
+	return p.feed.watch(ctx, p.startWatcher)
+}
+
+// WatchRevisions implements [Resumable]. It reports missed changes where
+// Watch reports a change to "/" for them.
+func (p *PostgresStorage) WatchRevisions(ctx context.Context) <-chan Revision {
+	return p.feed.watchRevisions(ctx, p.startWatcher)
+}
+
+// startWatcher returns the session of a Watch that is starting (see
+// startSession).
+func (p *PostgresStorage) startWatcher(ctx context.Context, fw *feedWatch) feedSession {
+	w := &watcher{p: p, fw: fw}
+	qctx, cancel := context.WithTimeout(ctx, feedTimeout)
+	defer cancel()
+	var err error
+	if w.last, err = p.Head(qctx); err != nil {
+		w.lost = true
 		return w
-	})
+	}
+	// fails only once ctx is done, when the Watch reports nothing more
+	_ = fw.send(ctx, Revision{Rev: w.last})
+	return w
+}
+
+// Head implements [Resumable]. A Watch hears of every commit by itself, so
+// there is nothing to hasten.
+func (p *PostgresStorage) Head(ctx context.Context) (rev uint64, err error) {
+	err = p.pool.QueryRow(ctx, "SELECT rev FROM realm_revision").Scan(&rev)
+	return rev, err
+}
+
+// changedQuery reads, from one snapshot, the current revision, the first
+// revision after $1 that still has records, and up to $3 keys changed after
+// $1 that are at $2, above it, or below it, but not reserved. Without such
+// keys, it returns one row with none. It looks for prefixes with strpos:
+// PostgreSQL has starts_with only from version 11.
+const changedQuery = `SELECT h.rev, (SELECT min(rev) FROM realm_changes WHERE rev > $1), c.key
+	FROM realm_revision h LEFT JOIN LATERAL (
+		SELECT DISTINCT key FROM realm_changes
+		WHERE rev > $1 AND (strpos(key, $2) = 1 OR strpos($2, key) = 1)
+			AND strpos(lower(key), '` + ReservedPrefix + `') <> 1
+		LIMIT $3
+	) c ON true`
+
+// ChangedSince implements [Resumable].
+func (p *PostgresStorage) ChangedSince(ctx context.Context, rev uint64, root string, limit int) (Changes, error) {
+	ctx, span := p.tracer.Start(ctx, "PostgresStorage ChangedSince", trace.WithAttributes(attribute.String("realm.postgres.root", root)))
+	defer span.End()
+
+	fail := func(err error) (Changes, error) {
+		recordError(span, err)
+		return Changes{}, err
+	}
+	if err := ValidatePath(root); err != nil {
+		return fail(err)
+	}
+	rows, err := p.pool.Query(ctx, changedQuery, signedRevision(rev), key(root), limit+1)
+	if err != nil {
+		return fail(err)
+	}
+	var c Changes
+	var first *uint64
+	var k *string
+	if _, err := pgx.ForEachRow(rows, []any{&c.Head, &first, &k}, func() error {
+		if k != nil {
+			c.Keys = append(c.Keys, *k)
+		}
+		return nil
+	}); err != nil {
+		return fail(err)
+	}
+	switch {
+	case c.Head > rev && (first == nil || *first != rev+1):
+		// revisions are contiguous, so a missing first one means its records
+		// were pruned
+		return Changes{Head: c.Head, Unknown: true}, nil
+	case len(c.Keys) > limit:
+		return Changes{Head: c.Head, TooMany: true}, nil
+	}
+	return c, nil
 }
 
 // watcher is a Watch's session: one LISTEN connection at a time.
@@ -693,9 +764,9 @@ func (w *watcher) seen(payload string) bool {
 	return err == nil && rev <= w.last
 }
 
-// catchUp reports the changes after w.last.
+// catchUp reports the revisions after w.last.
 func (w *watcher) catchUp(ctx context.Context, conn *pgx.Conn) error {
-	head, changes, err := w.readChanges(ctx, conn)
+	head, revisions, tooMany, err := w.readChanges(ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -705,18 +776,18 @@ func (w *watcher) catchUp(ctx context.Context, conn *pgx.Conn) error {
 		// The database went back to an earlier revision: it was restored, or
 		// failed over to a replica that missed commits. Its revisions no longer
 		// match the ones reported, so anything may have changed.
-		changes = []Change{{Rev: head, Key: "/"}}
+		revisions = []Revision{{Rev: head, Missed: true}}
 	case head > w.last:
 		// Revisions are contiguous, so a missing first revision means its
 		// records were pruned; too many to replay are summarized too.
-		if w.lost || len(changes) == 0 || changes[0].Rev != w.last+1 || len(changes) > maxCatchUp {
-			changes = []Change{{Rev: head, Key: "/"}}
+		if w.lost || tooMany || len(revisions) == 0 || revisions[0].Rev != w.last+1 {
+			revisions = []Revision{{Rev: head, Missed: true}}
 		}
 	default:
-		changes = nil
+		revisions = nil
 	}
-	for _, c := range changes {
-		if err := w.fw.send(ctx, c); err != nil {
+	for _, r := range revisions {
+		if err := w.fw.send(ctx, r); err != nil {
 			return err
 		}
 	}
@@ -741,9 +812,10 @@ func (w *watcher) catchUp(ctx context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-// readChanges returns the head revision and up to maxCatchUp+1 changes after
-// w.last, from one snapshot, within feedTimeout.
-func (w *watcher) readChanges(ctx context.Context, conn *pgx.Conn) (head uint64, changes []Change, err error) {
+// readChanges returns the head revision and the revisions after w.last, from
+// one snapshot, within feedTimeout. When tooMany is set, they hold more than
+// maxCatchUp changes, and revisions only the first of them.
+func (w *watcher) readChanges(ctx context.Context, conn *pgx.Conn) (head uint64, revisions []Revision, tooMany bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, feedTimeout)
 	defer cancel()
 	// one statement, so the head and the changes come from one snapshot
@@ -751,17 +823,20 @@ func (w *watcher) readChanges(ctx context.Context, conn *pgx.Conn) (head uint64,
 		LEFT JOIN LATERAL (SELECT rev, key FROM realm_changes WHERE rev > $1 ORDER BY rev, key LIMIT $2) c ON true`,
 		w.last, maxCatchUp+1)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, false, err
 	}
 	var rev *uint64
 	var k *string
+	changes := 0
 	_, err = pgx.ForEachRow(rows, []any{&head, &rev, &k}, func() error {
-		if rev != nil {
-			changes = append(changes, Change{Rev: *rev, Key: *k})
+		if rev == nil {
+			return nil
 		}
+		changes++
+		revisions = addChange(revisions, *rev, *k)
 		return nil
 	})
-	return head, changes, err
+	return head, revisions, changes > maxCatchUp, err
 }
 
 // Health implements HealthReporter. It fails while a Watch has gone longer

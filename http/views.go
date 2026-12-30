@@ -43,10 +43,10 @@ func (b builtView) event(p *auth.Principal) ([]byte, [sha256.Size]byte) {
 var sharedViewsTTL = 30 * time.Second
 
 // maxSharedReads bounds what one generation of shared reads holds of each
-// kind (chambers read, views, encoded chambers, scans). Past it, a read is
-// made for its caller alone, so the reads anyone may ask for cannot grow the
-// server's memory without bound; a server's streams and evaluations seldom
-// need as many paths between two changes.
+// kind (see viewGeneration). Past it, a read is made for its caller alone, so
+// the reads anyone may ask for cannot grow the server's memory without bound; a
+// server's streams and evaluations seldom need as many paths between two
+// changes.
 var maxSharedReads = 50_000
 
 // sharedViews builds views for subtree streams. A write high in the tree
@@ -91,6 +91,8 @@ type viewGeneration struct {
 	chambers map[string]*sharedCall[encodedChamber]
 	// scans holds, by root, the scans that filled layers (see prefill).
 	scans map[string]*sharedCall[struct{}]
+	// listings holds, by root, what subtrees.sharedList returns.
+	listings map[string]*sharedCall[listing]
 }
 
 type sharedCall[T any] struct {
@@ -107,7 +109,7 @@ func (s *sharedViews) generation() *viewGeneration {
 	if s.cur != nil && s.cur.gen >= gen {
 		return s.cur
 	}
-	s.cur = &viewGeneration{gen: gen, layers: map[string]*sharedCall[storage.Layer]{}, views: map[string]*sharedCall[builtView]{}, chambers: map[string]*sharedCall[encodedChamber]{}, scans: map[string]*sharedCall[struct{}]{}}
+	s.cur = &viewGeneration{gen: gen, layers: map[string]*sharedCall[storage.Layer]{}, views: map[string]*sharedCall[builtView]{}, chambers: map[string]*sharedCall[encodedChamber]{}, scans: map[string]*sharedCall[struct{}]{}, listings: map[string]*sharedCall[listing]{}}
 	if s.expiry == nil {
 		s.expiry = time.AfterFunc(sharedViewsTTL, func() {
 			s.mu.Lock()

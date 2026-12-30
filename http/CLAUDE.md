@@ -24,6 +24,7 @@ change a route, use the `add-route` skill. The UI in `realm-ui/` has its own
   access log, panic recovery
 - `evaluate.go`: evaluation endpoint and CORS
 - `subtree.go`: subtree reads and watches
+- `resume.go`: resuming a subtree stream from its client's position
 - `views.go`: the per-change shared view cache that every stream, and every
   evaluation with an evaluate key, reads through
 - `contract.go`: the API's contract, `/v1/openapi.json` and

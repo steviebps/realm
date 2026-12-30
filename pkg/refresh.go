@@ -465,7 +465,7 @@ func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received
 func (s *chamberSnapshot) applyEvent(ctx context.Context, data []byte, rev uint64) bool {
 	c, err := decodeChamber(data)
 	if err != nil {
-		s.rlm.badEvent(ctx, "", err)
+		s.rlm.badEvent(ctx, "chamber", "", err)
 		return false
 	}
 	_, _ = s.rlm.badEvents.OK()

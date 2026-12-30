@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +76,17 @@ type HandlerConfig struct {
 	// it. Each subtree stream compresses its own copy of every event, so
 	// turning it off trades bandwidth for CPU.
 	DisableSubtreeCompression bool
+	// ResumeStreamsFor is how long a client that reconnects to a subtree
+	// stream (?subtree=true&watch=true&since=…) may go on being sent only what
+	// changed meanwhile, before it is sent every view again. Zero means
+	// [DefaultResumeStreamsFor], and less than zero never resumes a stream.
+	// Only storage that keeps a history of its changes (see
+	// [storage.Resumable]) can resume them.
+	ResumeStreamsFor time.Duration
+	// Version is the realm version of this server. A client that reconnects
+	// from a server of another version, which may build views differently, is
+	// sent every view.
+	Version string
 	// Webhooks are left a note of each change they hear, and woken by it; nil
 	// for none. The caller runs them (webhooks.Webhooks.Run) once NewHandler
 	// has returned.
@@ -120,6 +130,9 @@ func NewHandler(ctx context.Context, config HandlerConfig) (http.Handler, error)
 	}
 	if config.MaxSubtreeChambers <= 0 {
 		config.MaxSubtreeChambers = DefaultMaxSubtreeChambers
+	}
+	if config.ResumeStreamsFor == 0 {
+		config.ResumeStreamsFor = DefaultResumeStreamsFor
 	}
 	var authn *auth.Authenticator
 	if config.Auth != nil {
@@ -182,22 +195,14 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 	// A backend that reports every change, including other servers' writes,
 	// drives the broker and the webhooks; otherwise each write announces its
 	// own changes.
-	notify := announcer(brk, hc.Webhooks)
-	if feed, ok := storage.ChangeFeed(hc.Chambers.Store()); ok {
-		announce := notify
+	announce := announcer(brk, hc.Webhooks)
+	notify := func(keys ...string) { announce(storage.Revision{Keys: keys}) }
+	if followChanges(ctx, hc.Chambers.Store(), announce) {
 		notify = func(...string) {}
-		// watching before NewHandler returns, so that the webhooks' sender,
-		// which starts by listing the notes, hears of every later one
-		changes := feed.Watch(ctx)
-		go func() {
-			for c := range changes {
-				announce(c.Key)
-			}
-		}()
 	}
 
 	reader := newChamberReader(hc.Chambers, brk, hc.RequestTimeout)
-	trees := &subtrees{chambers: hc.Chambers, views: reader.views, brk: brk, limit: hc.MaxSubtreeChambers, compress: !hc.DisableSubtreeCompression}
+	trees := &subtrees{chambers: hc.Chambers, views: reader.views, brk: brk, limit: hc.MaxSubtreeChambers, compress: !hc.DisableSubtreeCompression, positions: newPositions(hc)}
 	mux.Handle("/v1/chambers/", handleChambers(reader, newChamberWriter(hc.Chambers, hc.Webhooks, notify), brk, trees))
 	mux.Handle("/v1/evaluate/", handleEvaluate(reader, brk))
 	mux.Handle("/v1/history/", handleHistory(meta))
@@ -231,16 +236,48 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 	return mux
 }
 
-// announcer returns a function that announces changed storage keys, all those
-// of one write together: the chambers' to brk, and all of them to hooks.
-func announcer(brk *broker, hooks *webhooks.Webhooks) func(keys ...string) {
-	return func(keys ...string) {
-		hooks.Wake(keys...)
-		// metadata is never a chamber: announcing it would wake every subtree
-		// watch at / and discard the shared reads (sharedViews)
-		if chambers := slices.DeleteFunc(slices.Clone(keys), storage.IsReservedPath); len(chambers) > 0 {
-			brk.Notify(chambers...)
+// followChanges has hear called with every change committed to strg after it
+// returns, a whole revision at a time and in order, until ctx is done. When
+// strg cannot tell where a revision ends (see storage.Resumable), each change
+// is heard alone, without its revision. It returns false when strg does not
+// report its changes (see storage.ChangeFeed).
+func followChanges(ctx context.Context, strg storage.Storage, hear func(storage.Revision)) bool {
+	if history, ok := storage.History(strg); ok {
+		revisions := history.WatchRevisions(ctx)
+		go func() {
+			for r := range revisions {
+				hear(r)
+			}
+		}()
+		return true
+	}
+	feed, ok := storage.ChangeFeed(strg)
+	if !ok {
+		return false
+	}
+	changes := feed.Watch(ctx)
+	go func() {
+		for c := range changes {
+			r := storage.Revision{Keys: []string{c.Key}}
+			if c.Key == "/" {
+				// it may also mean that the feed missed changes
+				r = storage.Revision{Missed: true}
+			}
+			hear(r)
 		}
+	}()
+	return true
+}
+
+// announcer returns a function that announces what a revision of the storage
+// changed to brk and hooks.
+func announcer(brk *broker, hooks *webhooks.Webhooks) func(storage.Revision) {
+	return func(r storage.Revision) {
+		if r.Missed {
+			hooks.Wake("/")
+		}
+		hooks.Wake(r.Keys...)
+		brk.Announce(r)
 	}
 }
 
@@ -446,7 +483,7 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 			// the view of the path and of every chamber below it (see
 			// subtree.go)
 			case read.Mode == readSubtree && read.Watch:
-				trees.stream(w, r, req.Path)
+				trees.stream(w, r, req.Path, read.Since)
 			case read.Mode == readSubtree:
 				trees.serve(w, r, req.Path)
 			case read.Watch:

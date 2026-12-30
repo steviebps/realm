@@ -217,9 +217,9 @@ instead. Raising the cap is a sizing decision for each install, at about
 
 ## What to build next
 
-The three candidates were resuming streams with `Last-Event-ID`, sending
-only the flags that changed (delta events), and a relay mode that follows
-an upstream realm. **The numbers point to delta events first.**
+The three candidates were resuming streams after a reconnect, sending only
+the flags that changed (delta events), and a relay mode that follows an
+upstream realm. **The numbers point to delta events first.**
 
 1. **Delta events.**
    - **What a change costs now:** every change sends every flag to every
@@ -235,7 +235,10 @@ an upstream realm. **The numbers point to delta events first.**
      instead of the last full payload.
    - **When:** it would pay off on every change at every install, and
      more as chambers grow.
-2. **Resuming with `Last-Event-ID`.**
+2. **Resuming streams after a reconnect.** Subtree streams do, because each
+   would otherwise send thousands of views again (see
+   [Resuming a stream](design/subtree.md#resuming-a-stream)). The streams
+   measured here hold one view each, and send it again.
    - **What it would save:** a reconnect costs 170 to 435 µs. When nothing
      has changed, resuming saves the first event, which costs about what
      a change costs per stream. That is a quarter of a reconnect at 20

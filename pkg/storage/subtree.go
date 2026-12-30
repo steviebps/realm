@@ -33,26 +33,30 @@ var ErrSubtreeTooLarge = errors.New("the subtree holds too many chambers")
 //
 // When limit is positive and more than limit paths lie below root, ListTree
 // stops listing and returns an error wrapping ErrSubtreeTooLarge. A path that
-// only leads to chambers below it counts toward the limit too: which paths
-// hold a chamber is known only once they are read.
+// only leads to chambers below it counts toward the limit too.
 func ListTree(ctx context.Context, s Storage, root string, limit int) ([]string, error) {
+	paths, _, err := ListStored(ctx, s, root, limit)
+	return paths, err
+}
+
+// ListStored returns the paths ListTree does and, in the same order, those
+// of them that hold a chamber.
+func ListStored(ctx context.Context, s Storage, root string, limit int) (paths, stored []string, err error) {
 	ctx, span := otel.Tracer("github.com/steviebps/realm").Start(ctx, "ListTree", trace.WithAttributes(attribute.String("realm.subtree.root", root)))
 	defer span.End()
 
-	var paths []string
-	var err error
 	if sc, ok := s.(Scanner); ok {
 		span.SetAttributes(attribute.Bool("realm.subtree.scan", true))
-		paths, err = scanTree(ctx, sc, root, limit)
+		paths, stored, err = scanTree(ctx, sc, root, limit)
 	} else {
-		paths, err = listTree(ctx, s, root, limit)
+		paths, stored, err = listTree(ctx, s, root, limit)
 	}
 	if err != nil {
 		recordError(span, err)
-		return nil, err
+		return nil, nil, err
 	}
 	span.SetAttributes(attribute.Int("realm.subtree.paths", len(paths)))
-	return paths, nil
+	return paths, stored, nil
 }
 
 func subtreeTooLarge(root string, limit int) error {
@@ -60,7 +64,7 @@ func subtreeTooLarge(root string, limit int) error {
 }
 
 // scanTree lists the subtree at root from the keys one ScanKeys yields (see
-// ListTree). Keys arrive in byte order, which is the order ListTree returns:
+// ListStored). Keys arrive in byte order, which is the order ListTree returns:
 // a path that leads to a key is a prefix of it, so it sorts before the key,
 // and after every earlier key it does not lead to. So each path a key leads
 // to is new exactly when it sorts after the last path listed.
@@ -69,11 +73,11 @@ func subtreeTooLarge(root string, limit int) error {
 // (which listTree skips, with everything below it) ends the key's paths. So
 // does a final segment without a trailing slash, which realm never writes:
 // the paths derived from a key are prefixes of it, which the order relies on.
-func scanTree(ctx context.Context, sc Scanner, root string, limit int) ([]string, error) {
-	paths := []string{root}
+func scanTree(ctx context.Context, sc Scanner, root string, limit int) (paths, stored []string, err error) {
+	paths = []string{root}
 	for key, err := range sc.ScanKeys(ctx, root) {
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		rest, ok := strings.CutPrefix(key, root)
 		if !ok || (root == "/" && IsReservedPath(key)) {
@@ -90,26 +94,32 @@ func scanTree(ctx context.Context, sc Scanner, root string, limit int) ([]string
 			if p > paths[len(paths)-1] {
 				paths = append(paths, p)
 				if limit > 0 && len(paths)-1 > limit {
-					return nil, subtreeTooLarge(root, limit)
+					return nil, nil, subtreeTooLarge(root, limit)
 				}
 			}
 		}
+		if p == key {
+			stored = append(stored, p)
+		}
 	}
-	return paths, nil
+	return paths, stored, nil
 }
 
-// listTree lists the subtree at root one level at a time (see ListTree).
-func listTree(ctx context.Context, s Storage, root string, limit int) ([]string, error) {
-	paths := []string{root}
+// listTree lists the subtree at root one level at a time (see ListStored).
+func listTree(ctx context.Context, s Storage, root string, limit int) (paths, stored []string, err error) {
+	paths = []string{root}
 	for i := 0; i < len(paths); i++ {
 		names, err := s.List(ctx, paths[i])
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, name := range names {
 			// backends name a child "a/" (a Storage of another package may
 			// name it "a"), and list a chamber's own entry as "."
 			name = strings.TrimSuffix(name, "/")
+			if name == "." {
+				stored = append(stored, paths[i])
+			}
 			if name == "" || name == "." {
 				continue
 			}
@@ -121,7 +131,7 @@ func listTree(ctx context.Context, s Storage, root string, limit int) ([]string,
 			}
 			paths = append(paths, p)
 			if limit > 0 && len(paths)-1 > limit {
-				return nil, subtreeTooLarge(root, limit)
+				return nil, nil, subtreeTooLarge(root, limit)
 			}
 		}
 	}
@@ -129,7 +139,8 @@ func listTree(ctx context.Context, s Storage, root string, limit int) ([]string,
 	// name may hold but those below it ("-", ".", ...), so sorting the whole
 	// paths puts each parent right before its children.
 	slices.Sort(paths[1:])
-	return paths, nil
+	slices.Sort(stored)
+	return paths, stored, nil
 }
 
 // LayerReader returns the chamber stored at the canonical path p as a Layer,

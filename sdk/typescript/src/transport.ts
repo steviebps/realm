@@ -55,18 +55,27 @@ export interface Feed {
    */
   readonly query?: string;
   /**
-   * Receives already-parsed data, from a request, with the server's revision
-   * of it (see parseRevision), if the server reported one.
+   * The position (see positionHeader) of the data held, which the next event
+   * stream is asked to continue from; undefined to be sent everything.
    */
-  set(data: unknown, revision: number | undefined): void;
-  /** Called when an event stream opens, before its first event. */
-  open?(): void;
+  readonly since?: string;
+  /**
+   * Receives already-parsed data, from a request, with the server's revision
+   * (see parseRevision) and position of it, if the server reported them.
+   */
+  set(data: unknown, revision: number | undefined, position: string | undefined): void;
+  /**
+   * Called when an event stream opens, before its first event, with the
+   * position it was asked to continue from, if any.
+   */
+  open?(since: string | undefined): void;
   /**
    * Receives an event of a stream: its name, its data (JSON text), and its
    * revision (see parseRevision). It returns whether the event brought the
    * data up to date, which counts as a successful refresh; an event it
    * ignores (one of another name, or part of a snapshot still arriving)
-   * returns false.
+   * returns false. An error it throws leaves the stream open, unless
+   * endsStream reports otherwise.
    */
   event(name: string, raw: string, revision: number | undefined): boolean;
 }
@@ -93,6 +102,13 @@ export function eventFeed(
 
 /** The response header carrying the server's storage revision of a read. */
 const revisionHeader = 'X-Realm-Revision';
+
+/**
+ * The response header carrying the position of a read: how far through the
+ * server's changes it is complete. The SDK never looks inside one, and only
+ * sends it back as it was given.
+ */
+const positionHeader = 'X-Realm-Position';
 
 /**
  * Parses a revision the server sent (its revision header, or an event's id):
@@ -140,6 +156,17 @@ export class RealmError extends Error {
  * key is.
  */
 export class NotSubtreeError extends RealmError {}
+
+/**
+ * An event stream that was to continue from the data held, and did not. What
+ * it sent is applied, and the next stream asks for everything, soon after.
+ */
+export class ResumeError extends RealmError {}
+
+/** Reports whether error, thrown by Feed.event, ends the event stream. */
+export function endsStream(error: unknown): boolean {
+  return error instanceof NotSubtreeError || error instanceof ResumeError;
+}
 
 // The constants below match the Go SDK's (pkg/refresh.go, pkg/realm.go).
 
@@ -285,17 +312,16 @@ export class Transport {
 
   /**
    * Performs a request, with an optional query (without `?`), and returns
-   * the data in the response envelope (or undefined when there is none) and
-   * the server's revision of it (see parseRevision). It rejects when no
-   * complete response
-   * arrives within the request timeout.
+   * the data in the response envelope (or undefined when there is none), and
+   * the server's revision (see parseRevision) and position of it. It rejects
+   * when no complete response arrives within the request timeout.
    */
   async request(
     route: 'chambers' | 'evaluate',
     init: RequestInit,
     signal?: AbortSignal,
     query = '',
-  ): Promise<{ data: unknown; revision: number | undefined }> {
+  ): Promise<{ data: unknown; revision: number | undefined; position: string | undefined }> {
     const d = deadline(this.#timeout, signal);
     try {
       const res = await this.#fetch(
@@ -307,7 +333,7 @@ export class Transport {
       if (!res.ok) throw await errorFrom(res, body);
       // For example, a captive portal's login page.
       if (body === undefined) throw new RealmError('the server did not return JSON', res.status);
-      return { data: isRecord(body) ? body.data : undefined, revision: parseRevision(res.headers.get(revisionHeader)) };
+      return { data: isRecord(body) ? body.data : undefined, ...reported(res) };
     } catch (e) {
       throw d.expired() ? d.error() : e;
     } finally {
@@ -353,8 +379,8 @@ export class Transport {
   ): Promise<void> {
     // load requests the data and delivers it, unless its signal aborted first.
     const load = async (signal: AbortSignal) => {
-      const { data, revision } = await this.request(route, init, signal, feed.query);
-      if (!signal.aborted) feed.set(data, revision);
+      const { data, revision, position } = await this.request(route, init, signal, feed.query);
+      if (!signal.aborted) feed.set(data, revision, position);
     };
     // one monitor for the follow: the stream and its fallback polling report
     // through it, so an outage is reported once
@@ -384,17 +410,17 @@ export class Transport {
 
   // watch keeps an event stream open until signal aborts, passing each event
   // to feed; one that brings feed up to date counts as applied, ending the
-  // stream's failing. It reconnects with capped exponential
-  // backoff and jitter, waiting at least as long as a 503's Retry-After asks;
-  // after failure (why the first load failed), it backs off before the first
-  // attempt too. In a browser, coming back online cuts a backoff short. An
-  // event that cannot be used is reported, leaving the stream open, unless it
-  // shows the server does not stream subtrees (a NotSubtreeError), which ends
-  // the stream. While the stream goes three attempts in a row, or a minute
-  // (a stream open all the while included), without delivering an event, it
-  // runs poll as well, until one arrives. A server
-  // that answers a watch with the data itself does not stream: the data is
-  // applied, and it polls, trying the stream again every few minutes.
+  // stream's failing. Each stream is asked to continue from the position feed
+  // holds, if any. It reconnects with capped exponential backoff and jitter,
+  // waiting at least as long as a 503's Retry-After asks; after failure (why
+  // the first load failed), it backs off before the first attempt too. In a
+  // browser, coming back online cuts a backoff short. An event that cannot be
+  // used is reported, leaving the stream open, unless its error ends the
+  // stream (see endsStream). While the stream goes three attempts in a row, or
+  // a minute (a stream open all the while included), without delivering an
+  // event, it runs poll as well, until one arrives. A server that answers a
+  // watch with the data itself does not stream: the data is applied, and it
+  // polls, trying the stream again every few minutes.
   async #watch(
     route: 'chambers' | 'evaluate',
     init: RequestInit,
@@ -432,8 +458,18 @@ export class Transport {
     if (failure) await sleep(backoff.next(failure), signal, true);
     while (!signal.aborted) {
       let applied = false;
+      const delivered = () => {
+        monitor.delivered();
+        if (applied) return;
+        applied = true;
+        failures = 0;
+        backoff.reset();
+        stopPolling();
+      };
       let streams = true;
       let error: Error | undefined;
+      // read once: a poll may replace what feed holds while the stream opens
+      const since = feed.since;
       // The deadline covers connecting; once the headers arrive, the idle
       // timeout watches the stream instead.
       const d = deadline(this.#timeout, signal);
@@ -443,7 +479,8 @@ export class Transport {
         let answer: unknown;
         try {
           const query = feed.query ? `?${feed.query}&watch=true` : '?watch=true';
-          res = await this.#fetch(this.url(route, query), this.#init(init, 'text/event-stream', d.signal));
+          const from = since === undefined ? '' : `&since=${encodeURIComponent(since)}`;
+          res = await this.#fetch(this.url(route, query + from), this.#init(init, 'text/event-stream', d.signal));
           if (!res.ok) throw await errorFrom(res);
           if (!isEventStream(res)) {
             // A server that predates streaming ignores ?watch=true and
@@ -463,29 +500,24 @@ export class Transport {
           if (streams) throw new RealmError('the server did not return an event stream', res.status);
           monitor.refreshed('stream');
         } else {
-          feed.open?.();
+          feed.open?.(since);
           await readEvents(
             res.body,
             (ev) => {
               if (signal.aborted) return;
               try {
-                if (!feed.event(ev.event, ev.data, parseRevision(ev.id))) return;
+                if (feed.event(ev.event, ev.data, parseRevision(ev.id))) delivered();
               } catch (e) {
-                if (e instanceof NotSubtreeError) throw e;
+                // it did bring the data up to date, as far as it went
+                if (e instanceof ResumeError) delivered();
+                if (endsStream(e)) throw e;
                 // The stream stays open, and the last data in use.
                 const notJSON = e instanceof SyntaxError;
                 monitor.failed(
                   notJSON ? new RealmError('the server sent an event that is not JSON') : asError(e),
                   'stream',
                 );
-                return;
               }
-              monitor.delivered();
-              if (applied) return;
-              applied = true;
-              failures = 0;
-              backoff.reset();
-              stopPolling();
             },
             idleTimeout,
           );
@@ -520,7 +552,8 @@ export class Transport {
   #answered(body: unknown, res: Response, feed: Feed, signal: AbortSignal): boolean {
     if (!isRecord(body) || signal.aborted) return false;
     try {
-      feed.set(body.data, parseRevision(res.headers.get(revisionHeader)));
+      const { revision, position } = reported(res);
+      feed.set(body.data, revision, position);
       return true;
     } catch {
       return false;
@@ -666,6 +699,15 @@ export function pollingInterval(interval: number | undefined, fallback: number):
 // isEventStream reports whether res is an event stream, with a body to read it from.
 function isEventStream(res: Response): res is Response & { body: NonNullable<Response['body']> } {
   return !!res.body && !!res.headers.get('Content-Type')?.startsWith('text/event-stream');
+}
+
+// reported returns the revision (see parseRevision) and the position the
+// server reports of what res carries.
+function reported(res: Response): { revision: number | undefined; position: string | undefined } {
+  return {
+    revision: parseRevision(res.headers.get(revisionHeader)),
+    position: res.headers.get(positionHeader) || undefined,
+  };
 }
 
 async function errorFrom(res: Response, body?: unknown): Promise<RealmError> {

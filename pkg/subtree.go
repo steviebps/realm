@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/steviebps/realm/api"
 	"github.com/steviebps/realm/utils"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -74,40 +75,48 @@ func (e *subtreeEntry) decode() (subtreeView, error) {
 	return v, nil
 }
 
+// subtreeRead is what a subtree read delivered.
+type subtreeRead struct {
+	views []subtreeView
+	// position is the views' (see api.PositionHeader); empty when the server
+	// gave none.
+	position string
+}
+
 // retrieveSubtree reads the views of root and of every chamber below it.
-func (rlm *Realm) retrieveSubtree(ctx context.Context, root string) (_ []subtreeView, err error) {
+func (rlm *Realm) retrieveSubtree(ctx context.Context, root string) (_ subtreeRead, err error) {
 	ctx, span, end := rlm.traceRefresh(ctx, "retrieveSubtree", root)
 	defer func() { end(err) }()
 
 	res, err := rlm.client.GetSubtree(ctx, root)
 	if err != nil {
-		return nil, fmt.Errorf("could not get the subtree at %q: %w", root, err)
+		return subtreeRead{}, fmt.Errorf("could not get the subtree at %q: %w", root, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("could not get the subtree at %q: %w", root, newStatusError(res))
+		return subtreeRead{}, fmt.Errorf("could not get the subtree at %q: %w", root, newStatusError(res))
 	}
-	views, err := readSubtreeResponse(res, root)
+	read, err := readSubtreeResponse(res, root)
 	if err != nil {
-		return nil, fmt.Errorf("could not read the subtree at %q: %w", root, err)
+		return subtreeRead{}, fmt.Errorf("could not read the subtree at %q: %w", root, err)
 	}
-	span.SetAttributes(attribute.Int("realm.chambers", len(views)))
-	return views, nil
+	span.SetAttributes(attribute.Int("realm.chambers", len(read.views)))
+	return read, nil
 }
 
 // readSubtreeResponse reads a response envelope holding the subtree at
 // root, of at most maxSubtreeBytes. It must hold an entry for root, which
 // the server always sends, so that a stray answer never wipes out every
 // view.
-func readSubtreeResponse(res *http.Response, root string) ([]subtreeView, error) {
+func readSubtreeResponse(res *http.Response, root string) (subtreeRead, error) {
 	views, err := decodeSubtree(&boundedReader{r: res.Body, n: maxSubtreeBytes})
 	if err != nil {
-		return nil, err
+		return subtreeRead{}, err
 	}
 	if !slices.ContainsFunc(views, func(v subtreeView) bool { return v.path == root }) {
-		return nil, fmt.Errorf("%w: it holds no view of its root %s", errNotSubtree, root)
+		return subtreeRead{}, fmt.Errorf("%w: it holds no view of its root %s", errNotSubtree, root)
 	}
-	return views, nil
+	return subtreeRead{views: views, position: res.Header.Get(api.PositionHeader)}, nil
 }
 
 // decodeSubtree decodes a response envelope holding a subtree,
@@ -330,8 +339,9 @@ func (s chamberStream) event(ctx context.Context, name, id string, data []byte) 
 	return s.snap.applyEvent(ctx, data, parseRevision(id)), nil
 }
 
-// subtreeStream is the stream of the subtree at the Realm's template root.
-// It decodes each event, and applies to the snapshot's views what its
+// subtreeStream is the stream of the subtree at the Realm's template root,
+// which continues from the position of the views held, if they have one. It
+// decodes each event, and applies to the snapshot's views what its
 // subtreeSync makes of it.
 type subtreeStream struct {
 	snap *subtreeSnapshot
@@ -343,15 +353,17 @@ func newSubtreeStream(snap *subtreeSnapshot) *subtreeStream {
 }
 
 func (s *subtreeStream) open(ctx context.Context) (*http.Response, error) {
-	return s.snap.rlm.client.WatchSubtree(ctx, s.snap.template.root)
+	since := s.snap.views.currentPosition()
+	s.sync.continues = since != ""
+	return s.snap.rlm.client.WatchSubtreeSince(ctx, s.snap.template.root, since)
 }
 
 func (s *subtreeStream) answered(ctx context.Context, res *http.Response, version uint64) error {
-	views, err := readSubtreeResponse(res, s.snap.template.root)
+	read, err := readSubtreeResponse(res, s.snap.template.root)
 	if err != nil {
 		return fmt.Errorf("subtree stream: the server answered with neither an event stream nor a subtree: %w", err)
 	}
-	s.snap.setIf(ctx, views, version)
+	s.snap.setIf(ctx, read, version)
 	return errNotStreaming
 }
 
@@ -361,9 +373,11 @@ func (s *subtreeStream) event(ctx context.Context, name, id string, data []byte)
 		return false, s.chamber(ctx, id, data)
 	case "deleted":
 		return false, s.deleted(ctx, data)
+	case "position":
+		s.position(ctx, data)
+		return false, nil
 	case "synced":
-		s.synced(data)
-		return true, nil
+		return true, s.synced(data)
 	}
 	// Events with other names, which newer servers may send, are skipped.
 	return false, nil
@@ -375,35 +389,26 @@ func (s *subtreeStream) chamber(ctx context.Context, id string, data []byte) err
 	rlm := s.snap.rlm
 	var e subtreeEntry
 	if err := json.Unmarshal(data, &e); err != nil {
-		s.sync.missed()
-		rlm.badEvent(ctx, "", err)
+		s.missed()
+		rlm.badEvent(ctx, "chamber", "", err)
 		return nil
 	}
 	v, err := e.decode()
 	if err != nil {
-		s.sync.missed()
+		s.missed()
 		return fmt.Errorf("subtree stream: %w", err)
 	}
 	if id != "" {
 		v.revision = parseRevision(id)
 	}
 	if v.chamber == nil {
-		s.sync.unbuilt(v.path)
-		rlm.badEvent(ctx, v.path, errors.New(v.err))
+		s.apply(viewChange{path: v.path})
+		rlm.badEvent(ctx, "chamber", v.path, errors.New(v.err))
 		return nil
 	}
 	_, _ = rlm.badEvents.OK()
-	view := rlm.newView(v.path, v.chamber, v.revision)
 	rlm.noteUnsupported(ctx, v)
-	if s.sync.sent(v.path, view) {
-		s.snap.views.edit(func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
-			if views == nil {
-				views = make(map[string]*ChamberEntry)
-			}
-			views[v.path] = view
-			return views, true
-		})
-	}
+	s.apply(viewChange{path: v.path, view: rlm.newView(v.path, v.chamber, v.revision)})
 	return nil
 }
 
@@ -411,146 +416,216 @@ func (s *subtreeStream) chamber(ctx context.Context, id string, data []byte) err
 func (s *subtreeStream) deleted(ctx context.Context, data []byte) error {
 	var e subtreeEntry
 	if err := json.Unmarshal(data, &e); err != nil {
-		s.sync.missed()
-		s.snap.rlm.badEvent(ctx, "", err)
+		s.missed()
+		s.snap.rlm.badEvent(ctx, "chamber", "", err)
 		return nil
 	}
 	if e.Path == "" {
-		s.sync.missed()
+		s.missed()
 		return fmt.Errorf(`subtree stream: %w: a deleted event has no "path"`, errNotSubtree)
 	}
-	path := utils.CanonicalPath(e.Path)
-	if s.sync.deleted(path) {
-		s.snap.views.edit(func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
-			if _, ok := views[path]; !ok {
-				return views, false
-			}
-			delete(views, path)
-			return views, true
-		})
-	}
+	s.apply(viewChange{path: utils.CanonicalPath(e.Path), deleted: true})
 	return nil
 }
 
-// synced applies a synced event (see subtreeSync.synced).
-func (s *subtreeStream) synced(data []byte) {
+// apply applies the change c to the views, or leaves it staged.
+func (s *subtreeStream) apply(c viewChange) {
+	if s.sync.sent(c) {
+		s.snap.views.edit(func(held *viewState) bool { return held.apply(c) })
+	}
+}
+
+// missed notes an event whose path could not be read. What it changed is not
+// known, so neither is how far the views are complete.
+func (s *subtreeStream) missed() {
+	if s.sync.missed() {
+		s.snap.views.setPosition("")
+	}
+}
+
+// position applies a position event. One that brings none is skipped: the
+// views stay complete as far as they were.
+func (s *subtreeStream) position(ctx context.Context, data []byte) {
 	var body struct {
-		Chambers *int `json:"chambers"`
+		Position string `json:"position"`
 	}
-	if json.Unmarshal(data, &body) != nil {
-		body.Chambers = nil
+	err := json.Unmarshal(data, &body)
+	if err == nil && body.Position == "" {
+		err = errors.New(`it has no "position"`)
 	}
-	s.snap.views.edit(func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
-		return s.sync.synced(body.Chambers, views)
+	if err != nil {
+		s.snap.rlm.badEvent(ctx, "position", "", err)
+		return
+	}
+	if s.sync.positioned() {
+		s.snap.views.setPosition(body.Position)
+	}
+}
+
+// synced applies a synced event. It returns an error, which ends the stream,
+// when the stream may not continue from the views held (see
+// subtreeSync.synced).
+func (s *subtreeStream) synced(data []byte) (err error) {
+	var ev *syncedData
+	if json.Unmarshal(data, &ev) != nil {
+		ev = nil
+	}
+	s.snap.views.edit(func(held *viewState) (changed bool) {
+		changed, err = s.sync.synced(ev, held)
+		return changed
 	})
+	return err
+}
+
+// syncedData is the data of a synced event.
+type syncedData struct {
+	// Chambers is nil when the event does not count them.
+	Chambers *int   `json:"chambers"`
+	Resumed  bool   `json:"resumed"`
+	Position string `json:"position"`
 }
 
 // subtreeSync is what one subtree stream has sent, and what each event makes
 // of the views held (sdk/conformance/stream.json, which the TypeScript SDK
-// follows too). Until the stream's first synced event it stages the views
-// the stream sends, which then replace those held; after it, each view and
-// deletion applies as it arrives, and each synced event drops the paths the
-// stream did not send since the last. It holds no lock and does no I/O: the
-// caller applies what it returns to the views (see viewSet.edit). It is not
-// safe for concurrent use: it belongs to the goroutine reading its stream,
-// as does the subtreeStream holding it.
+// follows too). It stages what the stream sends until its first synced event,
+// and applies that together; after it, each view and deletion applies as it
+// arrives. Each synced event that ends a snapshot drops the paths the stream
+// did not send since the last. It holds no lock and does no I/O: the caller
+// applies the changes to the views (see viewSet.edit). It is not safe for
+// concurrent use: it belongs to the goroutine reading its stream, as does the
+// subtreeStream holding it.
 type subtreeSync struct {
-	// staged holds the views sent before the first synced event, and is nil
-	// after it.
-	staged map[string]*ChamberEntry
+	// continues reports that the stream was asked to continue from the
+	// position of the views held.
+	continues bool
+	// live reports that the first synced event has arrived.
+	live bool
+	// staged holds, by path, the changes sent before it that still count (see
+	// stage).
+	staged map[string][]viewChange
 	// sentPaths holds the paths sent since the last synced event, built or
 	// not.
 	sentPaths map[string]struct{}
 	// unread reports an event since the last synced event whose path could
 	// not be read: then the stream is not known to have sent every path.
 	unread bool
+	// lacking reports that the views may lack a change the stream sent or
+	// left out. They then have no position until a whole snapshot arrives.
+	lacking bool
 }
 
 func newSubtreeSync() *subtreeSync {
-	return &subtreeSync{staged: make(map[string]*ChamberEntry), sentPaths: make(map[string]struct{})}
+	return &subtreeSync{staged: make(map[string][]viewChange), sentPaths: make(map[string]struct{})}
 }
 
-// sent records the view sent for path, and reports whether it applies to
-// the views held now: false while it is staged.
-func (s *subtreeSync) sent(path string, view *ChamberEntry) bool {
-	s.sentPaths[path] = struct{}{}
-	if s.staged != nil {
-		s.staged[path] = view
-		return false
+// sent records the change c, and reports whether it applies to the views held
+// now: false while it is staged.
+func (s *subtreeSync) sent(c viewChange) bool {
+	if c.deleted {
+		delete(s.sentPaths, c.path)
+	} else {
+		s.sentPaths[c.path] = struct{}{}
 	}
-	return true
-}
-
-// unbuilt records a path sent whose view the server could not build: the
-// view held for it stays.
-func (s *subtreeSync) unbuilt(path string) {
-	s.sentPaths[path] = struct{}{}
-}
-
-// missed records an event whose path could not be read.
-func (s *subtreeSync) missed() {
-	s.unread = true
-}
-
-// deleted records the deletion of path, and reports whether it applies to
-// the views held now: false while views are staged.
-func (s *subtreeSync) deleted(path string) bool {
-	delete(s.sentPaths, path)
-	if s.staged != nil {
-		delete(s.staged, path)
-		return false
+	if !s.live {
+		s.stage(c)
 	}
-	return true
+	return s.live
 }
 
-// synced ends a snapshot of the subtree, whose synced event counts chambers
-// (nil when it does not say): it returns the views to hold in place of held,
-// and whether they changed. It may change held in place. The first replaces
-// held with the staged views; every one drops the paths not sent since the
-// last.
+// stage stages the change c in place of the changes of its path it makes
+// irrelevant, so that a snapshot the server starts over, which it does as
+// often as reading the chambers fails, does not grow what is staged.
+func (s *subtreeSync) stage(c viewChange) {
+	was := s.staged[c.path]
+	switch {
+	case c.deleted || c.view != nil:
+		s.staged[c.path] = append(was[:0], c)
+	case len(was) == 0 || was[len(was)-1].deleted:
+		// The view could not be built, so the one before it stays, unless
+		// that was deleted: then the path is known again, without a view.
+		s.staged[c.path] = append(was, c)
+	}
+}
+
+// missed records an event whose path could not be read, and reports whether
+// the views held now may lack its change: false while changes are staged.
+func (s *subtreeSync) missed() bool {
+	s.unread, s.lacking = true, true
+	return s.live
+}
+
+// positioned reports whether a position the stream sends is the views' now.
+func (s *subtreeSync) positioned() bool {
+	return s.live && !s.lacking
+}
+
+// synced applies to held a synced event, nil when it could not be read, and
+// before it, what is staged; it reports whether the views changed. The first
+// always counts as a change, so that no read begun before it replaces them.
 //
-// It drops them only when the stream is known to have sent every path: no
-// event's path went unread, and it sent at least chambers paths (which
-// counts views the server could not build too). Otherwise it cannot tell a
-// deleted chamber from one it missed, so it keeps the views of the paths not
-// sent: dropping a view it cannot rebuild would serve its parent's instead.
-func (s *subtreeSync) synced(chambers *int, held map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
-	complete := !s.unread && (chambers == nil || len(s.sentPaths) >= *chambers)
-	sent := s.sentPaths
-	s.sentPaths = make(map[string]struct{}, len(sent))
-	s.unread = false
-
-	if staged := s.staged; staged != nil {
-		s.staged = nil
-		for path, view := range held {
-			if _, ok := staged[path]; ok {
-				continue
-			}
-			// sent but not built, or perhaps not built
-			if _, ok := sent[path]; ok || !complete {
-				staged[path] = view
+// A snapshot drops the paths not sent since the last synced event, but only
+// when the stream is known to have sent every path: no event's path went
+// unread, and it sent at least as many as the event counts (which includes
+// views the server could not build). Otherwise it cannot tell a deleted
+// chamber from one it missed, so it keeps the views of the paths not sent:
+// dropping a view it cannot rebuild would serve its parent's instead.
+//
+// A stream that resumed left out what did not change, so it drops nothing.
+// When its count is not that of the paths held, or is missing, the stream may
+// not have continued from the views held: synced returns an error, and leaves
+// them without a position, so that the next stream sends every view.
+func (s *subtreeSync) synced(ev *syncedData, held *viewState) (changed bool, err error) {
+	if ev == nil {
+		// had it said that the stream resumed, the stream left paths out
+		ev = &syncedData{Resumed: s.continues && !s.live}
+	}
+	sent, unread := s.sentPaths, s.unread
+	s.sentPaths, s.unread = make(map[string]struct{}, len(sent)), false
+	if !s.live {
+		s.live, changed = true, true
+		if held.views == nil {
+			held.views = make(map[string]*ChamberEntry, len(s.staged))
+		}
+		for _, changes := range s.staged {
+			for _, c := range changes {
+				held.apply(c)
 			}
 		}
-		return staged, true
+		s.staged = nil
 	}
-	if !complete {
-		return held, false
+	held.position = ""
+
+	known := len(held.views)
+	switch {
+	case !ev.Resumed:
+		s.lacking = unread || ev.Chambers != nil && len(sent) < *ev.Chambers
+		if s.lacking {
+			break
+		}
+		maps.DeleteFunc(held.views, func(path string, _ *ChamberEntry) bool {
+			_, ok := sent[path]
+			return !ok
+		})
+		changed = changed || len(held.views) != known
+	case ev.Chambers == nil:
+		return changed, errors.New("subtree stream: it resumed, but its synced event does not count the chambers; asking for every view again")
+	case *ev.Chambers != known:
+		return changed, fmt.Errorf("subtree stream: it resumed with %d chambers, and realm knows of %d; asking for every view again", *ev.Chambers, known)
 	}
-	n := len(held)
-	maps.DeleteFunc(held, func(path string, _ *ChamberEntry) bool {
-		_, ok := sent[path]
-		return !ok
-	})
-	return held, len(held) != n
+	if !s.lacking {
+		held.position = ev.Position
+	}
+	return changed, nil
 }
 
-// badEvent logs, rate-limited, a streamed view that was skipped.
-func (rlm *Realm) badEvent(ctx context.Context, path string, err error) {
+// badEvent logs, rate-limited, a streamed event that was skipped: the kind
+// ("chamber" or "position") of what it brings, and its path, if known.
+func (rlm *Realm) badEvent(ctx context.Context, kind, path string, err error) {
 	if log, n := rlm.badEvents.Fail(time.Now()); log {
 		ev := rlm.logger.WarnCtx(ctx).Err(err).Int("failures", n)
 		if path != "" {
 			ev = ev.Str("path", path)
 		}
-		ev.Msg("skipped a streamed chamber that could not be read; keeping the last one")
+		ev.Msg("skipped a streamed " + kind + " that could not be read; keeping the last one")
 	}
 }

@@ -169,6 +169,35 @@ func testListTreeOrder(t *testing.T, scan bool) {
 	}
 }
 
+func TestListStored(t *testing.T) {
+	bothWays(t, func(t *testing.T, scan bool) {
+		entries := subtreeTree(nil, "/a/b/", "/a/b/c/d/") // both only lead to chambers
+		_, src := sources(entries, scan)
+		for _, root := range []string{"/", "/a/", "/a/b/", "/a/b/c/d/e.f/", "/nope/"} {
+			paths, stored, err := ListStored(context.Background(), src, root, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed, err := ListTree(context.Background(), src, root, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(paths, listed) {
+				t.Errorf("ListStored(%s) lists\n  %v\nListTree\n  %v", root, paths, listed)
+			}
+			var want []string
+			for _, p := range listed {
+				if _, ok := entries[p]; ok {
+					want = append(want, p)
+				}
+			}
+			if !slices.Equal(stored, want) {
+				t.Errorf("stored below %s =\n  %v\nwant\n  %v", root, stored, want)
+			}
+		}
+	})
+}
+
 func TestListTreeLimit(t *testing.T) {
 	bothWays(t, func(t *testing.T, scan bool) {
 		// /a/ has five paths below it, /a/b/ and /a/b/c/d/ only lead to

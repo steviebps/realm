@@ -39,11 +39,61 @@ type snapshot interface {
 // same however many views it holds.
 type viewSet struct {
 	mu sync.RWMutex
-	// views holds the view of each path; nil until the first change.
-	views   map[string]*ChamberEntry
+	viewState
 	version uint64
 	// refreshed is when the views last changed.
 	refreshed time.Time
+}
+
+// viewState is what a viewSet holds, for edit and editIf to change.
+type viewState struct {
+	// views holds the view of each path, and is nil until the first change. A
+	// path whose view the server could not build, and none was held of, has a
+	// nil one: its chamber is known of, but serves nothing.
+	views map[string]*ChamberEntry
+	// position is how far through the server's changes the views of a subtree
+	// are complete (see api.PositionHeader), or empty when that is not known.
+	position string
+}
+
+// viewChange is what a chamber or deleted event of a subtree stream makes of
+// the view held for its path.
+type viewChange struct {
+	path string
+	// view is nil when the server could not build it: the one held stays.
+	view    *ChamberEntry
+	deleted bool
+}
+
+// apply makes the change c, and reports whether it changed the views, which
+// must not be nil.
+func (st *viewState) apply(c viewChange) bool {
+	_, known := st.views[c.path]
+	switch {
+	case c.deleted:
+		delete(st.views, c.path)
+		return known
+	case c.view == nil && known:
+		return false
+	}
+	st.views[c.path] = c.view
+	return true
+}
+
+// currentPosition returns the views' position, or "" when they have none.
+func (s *viewSet) currentPosition() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.position
+}
+
+// setPosition replaces the views' position. The views did not change, so
+// their version stays.
+func (s *viewSet) setPosition(position string) {
+	s.edit(func(held *viewState) bool {
+		held.position = position
+		return false
+	})
 }
 
 // view returns the view of path, or nil when there is none.
@@ -83,11 +133,9 @@ func (s *viewSet) refreshedAt() time.Time {
 	return s.refreshed
 }
 
-// edit applies fn to the views under the lock. fn returns the views to hold
-// (those it was given, changed in place, or new ones) and whether they
-// changed; when they did, the version advances. It reports whether they
-// changed.
-func (s *viewSet) edit(fn func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool)) bool {
+// edit applies fn, under the lock, to what is held. fn reports whether it
+// changed the views, as edit then does; when it did, the version advances.
+func (s *viewSet) edit(fn func(held *viewState) bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.apply(fn)
@@ -95,7 +143,7 @@ func (s *viewSet) edit(fn func(views map[string]*ChamberEntry) (map[string]*Cham
 
 // editIf is edit, unless the views changed from version (see currentVersion)
 // since: then it changes nothing, and reports false.
-func (s *viewSet) editIf(version uint64, fn func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool)) bool {
+func (s *viewSet) editIf(version uint64, fn func(held *viewState) bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.version != version {
@@ -105,12 +153,10 @@ func (s *viewSet) editIf(version uint64, fn func(views map[string]*ChamberEntry)
 }
 
 // apply applies fn. s.mu must be held.
-func (s *viewSet) apply(fn func(views map[string]*ChamberEntry) (map[string]*ChamberEntry, bool)) bool {
-	views, changed := fn(s.views)
-	if !changed {
+func (s *viewSet) apply(fn func(held *viewState) bool) bool {
+	if !fn(&s.viewState) {
 		return false
 	}
-	s.views = views
 	s.version++
 	s.refreshed = time.Now()
 	return true
@@ -146,8 +192,9 @@ func (s *chamberSnapshot) fetch(ctx context.Context, version uint64) error {
 // (from the stream, say) arrived while c was in flight.
 func (s *chamberSnapshot) set(ctx context.Context, c *Chamber, rev uint64, version *uint64) {
 	entry := s.rlm.newView(s.path, c, rev)
-	replace := func(map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
-		return map[string]*ChamberEntry{s.path: entry}, true
+	replace := func(held *viewState) bool {
+		held.views = map[string]*ChamberEntry{s.path: entry}
+		return true
 	}
 	if version == nil {
 		s.views.edit(replace)
@@ -176,44 +223,43 @@ func (s *subtreeSnapshot) pick(ec EvaluationContext) *ChamberEntry {
 }
 
 func (s *subtreeSnapshot) fetch(ctx context.Context, version uint64) error {
-	views, err := s.rlm.retrieveSubtree(ctx, s.template.root)
+	read, err := s.rlm.retrieveSubtree(ctx, s.template.root)
 	if err != nil {
 		return err
 	}
-	s.setIf(ctx, views, version)
+	s.setIf(ctx, read, version)
 	return nil
 }
 
-// setIf replaces the views with views, fetched while the snapshot was at
-// version, unless the snapshot has changed since. A view that could not be
-// built keeps the one the snapshot holds for its path, if any.
-func (s *subtreeSnapshot) setIf(ctx context.Context, views []subtreeView, version uint64) {
+// setIf replaces the views, and their position, with those of read, fetched
+// while the snapshot was at version, unless the snapshot has changed since. A
+// view that could not be built keeps the one the snapshot holds for its path,
+// if any.
+func (s *subtreeSnapshot) setIf(ctx context.Context, read subtreeRead, version uint64) {
 	rlm := s.rlm
-	m := make(map[string]*ChamberEntry, len(views))
+	m := make(map[string]*ChamberEntry, len(read.views))
 	var unbuilt []subtreeView
-	for _, v := range views {
+	for _, v := range read.views {
 		if v.chamber == nil {
 			unbuilt = append(unbuilt, v)
 			continue
 		}
 		m[v.path] = rlm.newView(v.path, v.chamber, v.revision)
 	}
-	applied := s.views.editIf(version, func(held map[string]*ChamberEntry) (map[string]*ChamberEntry, bool) {
+	applied := s.views.editIf(version, func(held *viewState) bool {
 		for _, v := range unbuilt {
-			if _, ok := m[v.path]; ok {
-				continue
-			}
-			if old, ok := held[v.path]; ok {
-				m[v.path] = old
+			if _, ok := m[v.path]; !ok {
+				m[v.path] = held.views[v.path]
 			}
 		}
-		return m, true
+		held.views, held.position = m, read.position
+		return true
 	})
 	if !applied {
 		return
 	}
 
-	rlm.noteUnsupported(ctx, views...)
+	rlm.noteUnsupported(ctx, read.views...)
 	if len(unbuilt) == 0 {
 		if n, reported := rlm.badViews.OK(); reported {
 			rlm.logger.InfoCtx(ctx).Int("failures", n).Msg("every chamber view of the subtree could be built again")

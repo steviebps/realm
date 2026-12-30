@@ -151,7 +151,21 @@ func (c *HttpClient) Watch(ctx context.Context, path string) (*http.Response, er
 // decompresses the body as it is read, so the caller reads each event as
 // soon as the server flushes it.
 func (c *HttpClient) WatchSubtree(ctx context.Context, path string) (*http.Response, error) {
-	return c.watch(ctx, path, "subtree=true&watch=true")
+	return c.WatchSubtreeSince(ctx, path, "")
+}
+
+// WatchSubtreeSince is [HttpClient.WatchSubtree] for a caller that holds the
+// views of an earlier read or stream of the same path. since is the last
+// position the server gave with them ([api.PositionHeader]), sent as it was
+// given: the stream then sends only what changed after it, and says so in its
+// synced event. It sends every view when since is empty, or when the server
+// cannot tell what changed.
+func (c *HttpClient) WatchSubtreeSince(ctx context.Context, path string, since string) (*http.Response, error) {
+	query := "subtree=true&watch=true"
+	if since != "" {
+		query += "&since=" + url.QueryEscape(since)
+	}
+	return c.watch(ctx, path, query)
 }
 
 // GetSubtree reads the inherited view of every chamber at and below path

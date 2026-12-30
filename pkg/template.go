@@ -115,7 +115,7 @@ func (t *pathTemplate) resolve(views map[string]*ChamberEntry, ec EvaluationCont
 			path = append(path, seg.text...)
 		}
 		path = append(path, '/')
-		if e, ok := views[string(path)]; ok {
+		if e := views[string(path)]; e != nil {
 			best = e
 		}
 	}
