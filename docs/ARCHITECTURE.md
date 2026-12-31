@@ -429,7 +429,8 @@ then the connections still open, whose clients stopped reading (a stream
 blocked in a write, say), are closed (`shutdown`, `cmd/server.go`).
 The requests' base context (`http.Server.BaseContext`) is cancelled only
 once `Shutdown` returns. The Go SDK (`pkg/refresh.go`), and the TypeScript SDK alike (`src/transport.ts`, with the same constants), reopens a stream that receives nothing (not even
-a heartbeat) for 75 seconds and retries with jittered backoff, honoring
+a heartbeat) for 75 seconds, or no headers within the request timeout (15
+seconds, unless set), and retries with jittered backoff, honoring
 `Retry-After` (up to 5 minutes) and waiting minutes after 401, 403, or 404. While the stream is
 down (three attempts in a row, or a minute, without a delivery, a stream open
 all the while included), it also polls, so a server at its stream cap or a

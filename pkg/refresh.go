@@ -410,16 +410,19 @@ func (rlm *Realm) logStreamEnd(ctx context.Context, received bool, err error) {
 // first time. errNotStreaming means the server answered with the chamber (or
 // subtree) itself (it predates streaming), which has been applied.
 func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received bool, err error) {
-	// The connection is torn down when nothing arrives for streamIdleTimeout,
-	// including while waiting for the response headers.
+	// The connection is torn down when the client's timeout passes before a
+	// stream opens (or an answer that is not a stream ends), and then when
+	// nothing arrives for streamIdleTimeout.
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	idle := time.AfterFunc(streamIdleTimeout, cancel)
+	timeout := rlm.client.Timeout()
+	expired := fmt.Errorf("the realm server did not respond within %v", timeout)
+	idle := time.AfterFunc(timeout, cancel)
 	defer idle.Stop()
 	idleErr := func(err error) error {
 		if parent.Err() == nil && ctx.Err() != nil {
-			return errStreamIdle
+			return expired
 		}
 		return err
 	}
@@ -445,6 +448,8 @@ func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received
 		return false, errNotStreaming
 	}
 
+	expired = errStreamIdle
+	idle.Reset(streamIdleTimeout)
 	err = readEvents(resp.Body, func() { idle.Reset(streamIdleTimeout) }, func(name, id string, data []byte) error {
 		ok, err := h.event(ctx, name, id, data)
 		if ok && !received {

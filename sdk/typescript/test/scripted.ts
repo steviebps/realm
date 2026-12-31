@@ -1,4 +1,5 @@
 import { STATUS_CODES } from 'node:http';
+import { asError } from '../src/transport.js';
 
 // The responses of the scripted servers in sdk/conformance/refresh.json, which
 // describes them, and client.json.
@@ -19,13 +20,22 @@ export interface ScriptedResponse {
   events?: ScriptedEvent[];
   close?: number;
   silent?: boolean;
+  hang?: boolean;
 }
 
 /** The chamber whose string flag msg is value. */
 const msgChamber = (value: string) => JSON.stringify({ rules: { msg: { type: 'string', value } } });
 
 /** The response r describes; a stream's writes are scheduled on the (fake) clock. */
-export function answer(r: ScriptedResponse, signal: AbortSignal | null | undefined): Response {
+export function answer(
+  r: ScriptedResponse,
+  signal: AbortSignal | null | undefined,
+): Response | Promise<Response> {
+  if (r.hang) {
+    return new Promise((_, reject) => {
+      signal?.addEventListener('abort', () => reject(asError(signal.reason)), { once: true });
+    });
+  }
   const json = { 'Content-Type': 'application/json' };
   if (r.chamber !== undefined) return new Response(`{"data":${msgChamber(r.chamber)}}`, { headers: json });
   if (r.status !== undefined) {

@@ -24,7 +24,7 @@ export interface ClientOptions {
   /**
    * How long, in milliseconds, to wait for a response (for an event stream,
    * until its headers arrive) before giving up and retrying. Defaults to
-   * 10 seconds; 0 waits forever.
+   * 15 seconds, which zero or less means too.
    */
   requestTimeout?: number;
   /**
@@ -182,7 +182,7 @@ const maxSlowBackoff = 5 * 60_000;
 const maxRetryAfter = 5 * 60_000;
 // The server sends a heartbeat every 30 seconds.
 const idleTimeout = 75_000;
-const defaultRequestTimeout = 10_000;
+const defaultRequestTimeout = 15_000;
 // A stream that goes this many attempts in a row, or this long, without
 // delivering an event is helped by polling until it delivers one again.
 const fallbackAttempts = 3;
@@ -228,7 +228,8 @@ export class Transport {
   constructor(options: ClientOptions) {
     this.#base = new URL(options.address);
     this.#token = options.token;
-    this.#timeout = options.requestTimeout ?? defaultRequestTimeout;
+    const { requestTimeout = 0 } = options;
+    this.#timeout = requestTimeout > 0 ? requestTimeout : defaultRequestTimeout;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     if (options.onError) {
       this.#onError = options.onError;
@@ -745,8 +746,9 @@ interface Deadline {
 }
 
 // deadline returns a signal that aborts with parent or after ms milliseconds
-// (never, when ms is 0). It is AbortSignal.any with AbortSignal.timeout, which
-// older browsers lack, plus a clock that can be stopped.
+// (never, when that is past maxTimeout). It is AbortSignal.any with
+// AbortSignal.timeout, which older browsers lack, plus a clock that can be
+// stopped.
 function deadline(ms: number, parent?: AbortSignal): Deadline {
   const controller = new AbortController();
   let expired = false;
@@ -755,7 +757,7 @@ function deadline(ms: number, parent?: AbortSignal): Deadline {
   if (parent?.aborted) follow();
   else parent?.addEventListener('abort', follow, { once: true });
   const timer =
-    ms > 0 && ms <= maxTimeout
+    ms <= maxTimeout
       ? setTimeout(() => {
           expired = true;
           controller.abort(error());

@@ -1,5 +1,5 @@
 {
-  "description": "What an SDK's client does as an application uses it, against a scripted server. Each case starts at 2000-01-01T00:00:00Z on the clock and takes its 'steps' in order. 'server' maps the path of a chamber (or, with a path template, of a subtree's root) to the responses its requests get, in order, whether they read or watch; the last one answers every request after it. A response is as refresh.json describes it. Each step is one of these, and names the client it is about. 'new': make a client of 'path' or 'pathTemplate', which polls every 'pollingInterval' milliseconds, or streams without one; 'refused' says the SDK must not make it. 'start': start the client, and wait for that to end; 'fails' says whether it reports a failure. 'stop': stop it. 'pin': pin the chamber it holds. Clients pinned in one case are pinned for the same request. 'read': read the string flag 'flag' (msg, unless given) with 'default' as the caller's default, from the pin when 'pinned', and otherwise for a context with 'attributes'; 'serves' is the value it must return. 'validUntil': ask the client's pin how long its values hold; 'is' is the time it must give, and null means that no change is scheduled. 'reports': the client has reported 'count' failures since it was made. 'advance': let that many milliseconds pass. 'requests': the server has had that many requests, from every client.",
+  "description": "What an SDK's client does as an application uses it, against a scripted server. Each case starts at 2000-01-01T00:00:00Z on the clock and takes its 'steps' in order. 'server' maps the path of a chamber (or, with a path template, of a subtree's root) to the responses its requests get, in order, whether they read or watch; the last one answers every request after it. A response is as refresh.json describes it, or 'hang': the request is never answered. Each step is one of these, and names the client it is about. 'new': make a client of 'path' or 'pathTemplate', which polls every 'pollingInterval' milliseconds, or streams without one, and whose requests time out after 'timeout' milliseconds, when given; 'refused' says the SDK must not make it. 'start': start the client, and wait for that to end; 'fails' says whether it reports a failure, and 'takes' how many milliseconds it must take (none, unless given). 'stop': stop it. 'pin': pin the chamber it holds. Clients pinned in one case are pinned for the same request. 'read': read the string flag 'flag' (msg, unless given) with 'default' as the caller's default, from the pin when 'pinned', and otherwise for a context with 'attributes'; 'serves' is the value it must return. 'validUntil': ask the client's pin how long its values hold; 'is' is the time it must give, and null means that no change is scheduled. 'reports': the client has reported 'count' failures since it was made. 'advance': let that many milliseconds pass. 'requests': the server has had that many requests, from every client.",
   "cases": [
     {
       "name": "without a chamber, a getter returns the caller's default",
@@ -181,6 +181,80 @@
         {"reports": "a", "count": 1},
         {"advance": 180000},
         {"reports": "a", "count": 1}
+      ]
+    },
+    {
+      "name": "a read that is never answered is given up after 15 seconds",
+      "server": {"/a/": [{"hang": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"start": "a", "fails": true, "takes": 15000},
+        {"read": "a", "serves": "default"}
+      ]
+    },
+    {
+      "name": "a read whose answer never ends is given up after 15 seconds",
+      "server": {"/a/": [{"events": [], "silent": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"start": "a", "fails": true, "takes": 15000}
+      ]
+    },
+    {
+      "name": "a client's timeout bounds its reads",
+      "server": {"/a/": [{"hang": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000, "timeout": 2000},
+        {"start": "a", "fails": true, "takes": 2000}
+      ]
+    },
+    {
+      "name": "a timeout that is not positive means 15 seconds",
+      "server": {"/a/": [{"hang": true}], "/b/": [{"hang": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000, "timeout": 0},
+        {"start": "a", "fails": true, "takes": 15000},
+        {"stop": "a"},
+        {"new": "b", "path": "/b/", "pollingInterval": 600000, "timeout": -1},
+        {"start": "b", "fails": true, "takes": 15000}
+      ]
+    },
+    {
+      "name": "a stream that sends no headers is given up after 15 seconds, and tried again",
+      "server": {"/a/": [{"chamber": "a"}, {"hang": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/"},
+        {"start": "a"},
+        {"advance": 14999},
+        {"requests": 2},
+        {"advance": 1001},
+        {"requests": 3},
+        {"read": "a", "serves": "a"}
+      ]
+    },
+    {
+      "name": "a client's timeout bounds the wait for a stream's headers",
+      "server": {"/a/": [{"chamber": "a"}, {"hang": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "timeout": 2000},
+        {"start": "a"},
+        {"advance": 1999},
+        {"requests": 2},
+        {"advance": 1001},
+        {"requests": 3}
+      ]
+    },
+    {
+      "name": "a client's timeout does not bound a stream that is open",
+      "server": {"/a/": [{"chamber": "one"}, {"events": [{"event": "chamber", "chamber": "two", "at": 60000}]}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "timeout": 2000},
+        {"start": "a"},
+        {"advance": 50000},
+        {"requests": 2},
+        {"read": "a", "serves": "one"},
+        {"advance": 10000},
+        {"read": "a", "serves": "two"}
       ]
     }
   ]

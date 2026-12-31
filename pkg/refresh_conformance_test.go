@@ -46,6 +46,7 @@ type refreshResponse struct {
 	Events  []refreshEvent    `json:"events"`
 	Close   int64             `json:"close"`
 	Silent  bool              `json:"silent"`
+	Hang    bool              `json:"hang"`
 }
 
 type refreshEvent struct {

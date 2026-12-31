@@ -10,8 +10,8 @@ import { answer, type ScriptedResponse } from './scripted.js';
 // timers, against the client's fetch option.
 
 type Step =
-  | { new: string; path?: string; pathTemplate?: string; pollingInterval?: number; refused?: boolean }
-  | { start: string; fails?: boolean }
+  | { new: string; path?: string; pathTemplate?: string; pollingInterval?: number; timeout?: number; refused?: boolean }
+  | { start: string; fails?: boolean; takes?: number }
   | { stop: string }
   | { pin: string }
   | { read: string; flag?: string; pinned?: boolean; attributes?: Record<string, string>; serves: string }
@@ -46,13 +46,14 @@ describe('client conformance (sdk/conformance/client.json)', () => {
     const fetch = fetchFrom((url, init) => {
       requests++;
       const responses = defined(tc.server[url.pathname.replace('/v1/chambers', '')]);
-      return answer(defined(responses.length > 1 ? responses.shift() : responses[0]), init?.signal);
+      const response = defined(responses.length > 1 ? responses.shift() : responses[0]);
+      return answer(response, init?.signal);
     });
 
     for (const [i, step] of tc.steps.entries()) {
       const at = `step ${i + 1}`;
       if ('new' in step) {
-        const { path, pathTemplate, pollingInterval } = step;
+        const { path, pathTemplate, pollingInterval, timeout } = step;
         const onError = errorSpy();
         const make = () =>
           new ServerClient({
@@ -61,19 +62,29 @@ describe('client conformance (sdk/conformance/client.json)', () => {
             pathTemplate,
             streaming: pollingInterval === undefined,
             pollingInterval,
+            requestTimeout: timeout,
             onError,
             fetch,
           });
         if (step.refused) expect(make, at).toThrow(TypeError);
         else clients.set(step.new, { client: make(), onError });
       } else if ('start' in step) {
-        const failed = await get(step.start)
+        const { fails = false, takes = 0 } = step;
+        let failed: boolean | undefined;
+        const ended = get(step.start)
           .client.start()
           .then(
-            () => false,
-            () => true,
+            () => (failed = false),
+            () => (failed = true),
           );
-        expect(failed, `${at}: start fails`).toBe(step.fails ?? false);
+        if (takes > 0) {
+          await vi.advanceTimersByTimeAsync(takes - 1);
+          expect(failed, `${at}: start ended before ${takes} ms`).toBeUndefined();
+          await vi.advanceTimersByTimeAsync(1);
+        } else {
+          await ended;
+        }
+        expect(failed, `${at}: start fails`).toBe(fails);
       } else if ('stop' in step) {
         get(step.stop).client.stop();
       } else if ('pin' in step) {

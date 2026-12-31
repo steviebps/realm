@@ -782,7 +782,7 @@ Both clients take these options:
 | `path` | `/` | The chamber to read. Flags inherited from parent chambers are included. |
 | `streaming` | `true` | Receive changes over a server-sent event stream; `false` polls instead. |
 | `pollingInterval` | 15 min (server), 5 min (browser) | Milliseconds between polls when not streaming, or while the stream keeps failing. Each wait varies by up to a tenth either way. A value that isn't positive means the default; one under a second is raised to a second, as in the Go SDK. |
-| `requestTimeout` | 10 s | Milliseconds to wait for a response (or a stream's headers) before retrying; `0` waits forever. |
+| `requestTimeout` | 15 s | Milliseconds to wait for a response (or a stream's headers) before retrying; zero or less means the default. |
 | `onError` | `console.warn` | Called when a refresh fails, the first load included (`start` rejects with it too). A failure that repeats the latest one of the stream or of the polling is reported once, whichever hit it; each is forgotten once that refresh works again, and both once the stream delivers. The default notes with `console.info` when neither is failing any more. An `onError` that throws is logged with `console.error`. |
 | `fetch` | global `fetch` | A custom `fetch` implementation. |
 

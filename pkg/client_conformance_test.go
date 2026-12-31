@@ -33,10 +33,12 @@ type clientStep struct {
 	Path            string `json:"path"`
 	PathTemplate    string `json:"pathTemplate"`
 	PollingInterval int64  `json:"pollingInterval"`
+	Timeout         int64  `json:"timeout"`
 	Refused         bool   `json:"refused"`
 
 	Start string `json:"start"`
 	Fails bool   `json:"fails"`
+	Takes int64  `json:"takes"`
 
 	Stop string `json:"stop"`
 
@@ -119,8 +121,12 @@ func runClientCase(t *testing.T, tc clientCase) {
 				clients[s.New] = caseClient{rlm, log}
 			}
 		case s.Start != "":
+			began := time.Now()
 			if err := get(s.Start).Start(); (err != nil) != s.Fails {
 				t.Errorf("step %d: Start's error is %v, want one: %v", i+1, err, s.Fails)
+			}
+			if got := time.Since(began); got != ms(s.Takes) {
+				t.Errorf("step %d: Start took %v, want %v", i+1, got, ms(s.Takes))
 			}
 		case s.Stop != "":
 			get(s.Stop).Stop()
@@ -157,7 +163,7 @@ func runClientCase(t *testing.T, tc clientCase) {
 }
 
 func newCaseRealm(srv http.RoundTripper, s clientStep, log *syncBuffer) (*Realm, error) {
-	c, err := client.NewHttpClient(&client.HttpClientConfig{Address: "http://realm.test", Transport: srv})
+	c, err := client.NewHttpClient(&client.HttpClientConfig{Address: "http://realm.test", Transport: srv, Timeout: ms(s.Timeout)})
 	if err != nil {
 		return nil, err
 	}
@@ -191,6 +197,16 @@ func (s *pathServer) made() int {
 }
 
 func (s *pathServer) RoundTrip(req *http.Request) (*http.Response, error) {
+	r := s.next(req)
+	if r.Hang {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
+	return answer(req, r), nil
+}
+
+// next counts req, and returns the response it gets.
+func (s *pathServer) next(req *http.Request) refreshResponse {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests++
@@ -198,10 +214,10 @@ func (s *pathServer) RoundTrip(req *http.Request) (*http.Response, error) {
 	queue := s.responses[path]
 	if len(queue) == 0 {
 		s.t.Errorf("an unexpected request of %s", req.URL)
-		return respond(req, http.StatusTeapot, nil, ""), nil
+		return refreshResponse{Status: http.StatusTeapot}
 	}
 	if len(queue) > 1 {
 		s.responses[path] = queue[1:]
 	}
-	return answer(req, queue[0]), nil
+	return queue[0]
 }
