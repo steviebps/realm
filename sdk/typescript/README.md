@@ -800,7 +800,7 @@ Both clients take these options:
 
 | Option | Default | Description |
 |---|---|---|
-| `context` | `{}`, or `initialState`'s | Who flags are evaluated for; change it with `identify`. |
+| `context` | `{}`, or `initialState`'s | Who flags are evaluated for; change it with `identify`. Keep it under 8 KiB as JSON: the server does not stream to a larger one, so the client polls instead. |
 | `storage` | none | Where to keep each context's latest values. See [Start offline](#start-offline). |
 | `bootstrap` | none | Evaluated values for `context` to serve until the server answers. |
 | `initialState` | none | A server render's evaluation, from `ServerClient.initialState`. See [Server rendering](#server-rendering). |

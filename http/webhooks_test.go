@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,21 +32,28 @@ func newWebhooks(t *testing.T, chambers *storage.Chambers, url, path string) *we
 // journal is storage that records its reads and changes, in order.
 type journal struct {
 	storage.Storage
+	mu  sync.Mutex
 	ops []string
 }
 
+func (j *journal) record(op string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.ops = append(j.ops, op)
+}
+
 func (j *journal) Get(ctx context.Context, key string) (*storage.StorageEntry, error) {
-	j.ops = append(j.ops, "get "+key)
+	j.record("get " + key)
 	return j.Storage.Get(ctx, key)
 }
 
 func (j *journal) Put(ctx context.Context, e storage.StorageEntry) error {
-	j.ops = append(j.ops, "put "+e.Key)
+	j.record("put " + e.Key)
 	return j.Storage.Put(ctx, e)
 }
 
 func (j *journal) Delete(ctx context.Context, key string) error {
-	j.ops = append(j.ops, "delete "+key)
+	j.record("delete " + key)
 	return j.Storage.Delete(ctx, key)
 }
 
@@ -59,7 +67,7 @@ func TestWritesLeaveNotes(t *testing.T) {
 	strg := &journal{Storage: newBigCache(t)}
 	chambers := storage.NewChambers(strg, true)
 	var announced []string
-	w := newChamberWriter(chambers, newWebhooks(t, chambers, "https://www.example.com/", "/prod/a/"), func(keys ...string) { announced = append(announced, keys...) })
+	w := newChamberWriter(chambers, newWebhooks(t, chambers, "https://www.example.com/", "/prod/a/"), func(keys ...string) { announced = append(announced, keys...) }, 0)
 	noteOf := func(path string) string {
 		return "/_realm/webhooks/notes/site" + path
 	}
@@ -106,7 +114,7 @@ func TestWritesLeaveNotes(t *testing.T) {
 func TestRecursiveDeleteLeavesNote(t *testing.T) {
 	chambers := storage.NewChambers(newBigCache(t), false)
 	var announced []string
-	w := newChamberWriter(chambers, newWebhooks(t, chambers, "https://www.example.com/", "/prod/a/"), func(keys ...string) { announced = keys })
+	w := newChamberWriter(chambers, newWebhooks(t, chambers, "https://www.example.com/", "/prod/a/"), func(keys ...string) { announced = keys }, 0)
 	for _, tt := range []struct {
 		req  writeRequest
 		want []string
@@ -141,7 +149,7 @@ func (r *refusing) Put(ctx context.Context, e storage.StorageEntry) error {
 func TestFailedWriteWakesSender(t *testing.T) {
 	chambers := storage.NewChambers(&refusing{newBigCache(t), "/prod/a/"}, true)
 	var announced []string
-	w := newChamberWriter(chambers, newWebhooks(t, chambers, "https://www.example.com/", "/prod/"), func(keys ...string) { announced = keys })
+	w := newChamberWriter(chambers, newWebhooks(t, chambers, "https://www.example.com/", "/prod/"), func(keys ...string) { announced = keys }, 0)
 	if _, err := w.Write(t.Context(), writeRequest{Path: "/prod/a/", Operation: PutOperation, Body: mustChamber(t, `{"rules":{}}`)}); err == nil {
 		t.Fatal("the write succeeded")
 	}

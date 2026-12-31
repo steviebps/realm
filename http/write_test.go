@@ -18,7 +18,7 @@ func newTestWriter(t *testing.T) (*chamberWriter, storage.Storage, *[]string) {
 	raw := newBigCache(t)
 	inh := storage.NewChambers(raw, true)
 	var notified []string
-	return newChamberWriter(inh, nil, func(p ...string) { notified = append(notified, p...) }), raw, &notified
+	return newChamberWriter(inh, nil, func(p ...string) { notified = append(notified, p...) }, 0), raw, &notified
 }
 
 func mustChamber(t *testing.T, s string) *realm.Chamber {
@@ -141,7 +141,7 @@ func TestChamberWriterAnnouncesAtOnce(t *testing.T) {
 			takes = append(takes, changed)
 		}
 	}
-	w := newChamberWriter(storage.NewChambers(newBigCache(t), true), nil, notify)
+	w := newChamberWriter(storage.NewChambers(newBigCache(t), true), nil, notify, 0)
 	for _, p := range []string{"/a/", "/a/x/", "/a/y/"} {
 		if _, err := w.Write(ctx, writeRequest{Path: p, Operation: PutOperation, Body: mustChamber(t, `{"rules":{}}`), Actor: "tester"}); err != nil {
 			t.Fatal(err)
@@ -223,7 +223,7 @@ func TestWriteOutlivesItsRequest(t *testing.T) {
 	defer cancel()
 	strg := &cancelOnPut{Storage: newBigCache(t), cancel: cancel}
 	var announced []string
-	w := newChamberWriter(storage.NewChambers(strg, true), nil, func(p ...string) { announced = append(announced, p...) })
+	w := newChamberWriter(storage.NewChambers(strg, true), nil, func(p ...string) { announced = append(announced, p...) }, 0)
 	res, err := w.Write(ctx, writeRequest{Path: "/a/", Operation: PutOperation, Body: mustChamber(t, `{"rules":{}}`), Actor: "tester"})
 	if err != nil {
 		t.Errorf("Write = %v, want nil", err)

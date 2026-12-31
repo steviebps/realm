@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -302,13 +303,21 @@ func readForUpdate(ctx context.Context, s Storage, key string) (*StorageEntry, e
 }
 
 func readEntries(ctx context.Context, s Storage, keys []string) (map[string]*StorageEntry, error) {
+	entries := make([]*StorageEntry, len(keys))
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(scanFetchWindow)
+	for i, k := range keys {
+		g.Go(func() (err error) {
+			entries[i], err = readForUpdate(ctx, s, k)
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
 	out := make(map[string]*StorageEntry, len(keys))
-	for _, k := range keys {
-		e, err := readForUpdate(ctx, s, k)
-		if err != nil {
-			return nil, err
-		}
-		out[k] = e
+	for i, k := range keys {
+		out[k] = entries[i]
 	}
 	return out, nil
 }

@@ -317,6 +317,48 @@ func TestSubtreeLimit(t *testing.T) {
 	}
 }
 
+// TestSubtreeLimitOnWrites checks that the writes that read every chamber
+// below their path are refused past the limit, and change nothing.
+func TestSubtreeLimitOnWrites(t *testing.T) {
+	base := subtreeTestServer(t, newBigCache(t), func(c *HandlerConfig) { c.MaxSubtreeChambers = 3 })
+	seedSubtree(t, base)
+
+	const constrained = `{"rules":{"limit":{"type":"number","value":500,"constraints":{"minimum":1}}}}`
+	tests := []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		// below /prod/tenants/: t-1, t-1/loc-1, t-1/loc-2, t-2
+		{"recursive delete over it", http.MethodDelete, "prod/tenants/?recursive=true", "", http.StatusRequestEntityTooLarge},
+		{"constraints over it", http.MethodPost, "prod/tenants/", constrained, http.StatusRequestEntityTooLarge},
+		{"a write that reads nothing below", http.MethodPost, "prod/tenants/", `{"rules":{}}`, http.StatusCreated},
+		{"constraints within it", http.MethodPost, "prod/tenants/t-1/", constrained, http.StatusCreated},
+		{"recursive delete within it", http.MethodDelete, "prod/tenants/t-1/?recursive=true", "", http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, out := do(t, tt.method, base+"/v1/chambers/"+tt.path, tt.body, nil)
+			if resp.StatusCode != tt.want {
+				t.Fatalf("status = %d %v, want %d", resp.StatusCode, out.Errors, tt.want)
+			}
+			if tt.want != http.StatusRequestEntityTooLarge {
+				return
+			}
+			if len(out.Errors) != 1 || !strings.Contains(out.Errors[0], "more than 3 chambers") {
+				t.Errorf("errors = %q, want one that names the limit", out.Errors)
+			}
+			for _, p := range []string{"prod/tenants/t-1/loc-1/", "prod/tenants/t-2/"} {
+				if resp, _ := do(t, http.MethodGet, base+"/v1/chambers/"+p+"?inherit=false", "", nil); resp.StatusCode != http.StatusOK {
+					t.Errorf("GET %s after the refusal = %d, want 200", p, resp.StatusCode)
+				}
+			}
+			if resp, _ := do(t, http.MethodGet, base+"/v1/chambers/prod/tenants/?inherit=false", "", nil); resp.StatusCode != http.StatusNotFound {
+				t.Errorf("GET of the refused path = %d, want 404", resp.StatusCode)
+			}
+		})
+	}
+}
+
 func TestSubtreeRefusedCombinations(t *testing.T) {
 	base := subtreeTestServer(t, newBigCache(t), nil)
 	seedSubtree(t, base)

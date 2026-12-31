@@ -435,3 +435,32 @@ func TestEvaluateStreamSendsAtScheduleBounds(t *testing.T) {
 		t.Errorf("window closed early, %s before its end", end.Sub(now))
 	}
 }
+
+// TestEvaluateContextLimits checks that a stream, which holds its context as
+// long as it is open, takes a smaller one than a single evaluation.
+func TestEvaluateContextLimits(t *testing.T) {
+	srv := newInheritableTestServer(t)
+	putChamber(t, srv.URL, "prod/", `{"rules":{}}`)
+	tests := []struct {
+		query string
+		size  int
+		want  int
+	}{
+		{"", maxEvaluateBody, http.StatusOK},
+		{"", maxEvaluateBody + 1, http.StatusRequestEntityTooLarge},
+		{"?watch=true", maxStreamedContext, http.StatusOK},
+		{"?watch=true", maxStreamedContext + 1, http.StatusRequestEntityTooLarge},
+	}
+	for _, tt := range tests {
+		const empty = `{"key":""}`
+		body := `{"key":"` + strings.Repeat("u", tt.size-len(empty)) + `"}`
+		resp, err := http.Post(srv.URL+"/v1/evaluate/prod/"+tt.query, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tt.want {
+			t.Errorf("%d bytes to %q: %d, want %d", tt.size, tt.query, resp.StatusCode, tt.want)
+		}
+	}
+}

@@ -548,7 +548,7 @@
             "$ref": "#/components/responses/Timeout"
           },
           "413": {
-            "description": "The body is over 64 KiB.",
+            "description": "The body is over 64 KiB, or over 8 KiB with `watch=true`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3274,7 +3274,7 @@
         }
       },
       "TooLarge": {
-        "description": "The body is over 4 MiB, or the change is larger than the storage takes at once.",
+        "description": "The body is over 4 MiB, the change is larger than the storage takes at once, or it reads every chamber below the path (a recursive delete, a change of constraints, a lifted seal) and there are more than the server allows (10,000 by default).",
         "content": {
           "application/json": {
             "schema": {
