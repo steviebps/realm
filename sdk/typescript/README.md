@@ -223,7 +223,8 @@ const cacheFor = Math.max(1, Math.min(maxAge, seconds));
 It counts every flag of the chamber, so nothing you read may have changed when
 that time comes. A flag that someone changes sooner is not included: a
 [webhook](https://github.com/steviebps/realm/blob/master/docs/guide/cached-pages.md) tells your
-website of that.
+website of that. This package exports the type of the webhook's body,
+`WebhookMessage`.
 
 A flag of a type this version of the SDK doesn't know, or a rule with an
 operator it doesn't know, is reported once through `onError` (asking you to
@@ -300,9 +301,10 @@ that has a chamber:
 | neither | `/prod/tenants/`: the tenant has none either |
 
 Resolution also stops at a placeholder whose value is missing or empty,
-contains `/` or `..`, or is `.`. Because a mistyped attribute falls back
-silently as well, use `chamberPath(context)` to check which chamber a context
-got.
+contains `/` or `..`, or is `.`. A path over 10 levels (`/prod/tenants/` has two)
+or 512 bytes can't have a chamber, so the context gets one above it. Because a
+mistyped attribute falls back silently as well, use `chamberPath(context)` to
+check which chamber a context got.
 
 A placeholder is a whole path segment, `{name}`, where the name uses letters,
 digits, `_`, `-`, and `.`; other segments are literal. The constructor throws
