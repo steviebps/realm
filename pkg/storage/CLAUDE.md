@@ -23,7 +23,7 @@ skill.
   in `txn.go` (callers ask `CanScan`, `ChangeFeed`, `History`, `Health` rather
   than type-asserting), and `Scanner` (every entry below a prefix without listing
   each level: one range read on `postgres`, `etcd`, `boltdb`; one listing and
-  `Get`s ten at a time on `gcs` and `s3`, shared in `bucket.go`; one pass on
+  `Get`s several at a time on `gcs` and `s3`, shared in `bucket.go`; one pass on
   `bigcache`; the source's `ScanKeys`, then each key from the cache or else
   the source, on `cacheable` over a `Scanner`) and `getInOrder` (the `Get`s,
   in key order) in `scan.go`

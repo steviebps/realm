@@ -67,7 +67,7 @@ flows through the system, and where the project sits relative to its
   for each request from a **path template** such as
   `/prod/tenants/{tenantId}/{locationId}/` (the deepest path with a chamber
   wins); subtrees are gzipped, and read with one range read on Postgres, etcd,
-  and boltdb, one listing and reads ten at a time on S3 and GCS, and one pass
+  and boltdb, one listing and reads several at a time on S3 and GCS, and one pass
   on bigcache. On Postgres and etcd, a client that reconnects to a subtree's
   stream, on any replica, **resumes** it: it sends back its **position**, and
   is sent only what changed.
@@ -628,7 +628,7 @@ Backends can implement optional interfaces (`pkg/storage/txn.go`,
   pages by key, each bounded in entries and bytes, skipping `/_realm/` at
   `/`; `etcd`: pages at one revision; `boltdb`: one read transaction, copied out so a slow reader
   cannot stall writers; `gcs`, `s3`: one listing of the prefix, then a `Get`
-  of each entry, ten at a time (`getInOrder`); `bigcache`: one pass over the
+  of each entry, several at a time (`getInOrder`); `bigcache`: one pass over the
   cache). `file` lists a level at a time: a directory walk would read as
   many directories. Subtree reads use it (see Request flow). `cacheable` over
   a `Scanner` is one, but never passes the source's `Scan` on: it lists with
@@ -691,7 +691,8 @@ the cluster. `Txn` compares each checked key's `mod_revision` (a missing key
 compares as 0) and applies the ops, at most one per key (a later op wins), in
 key order; a change over etcd's `--max-txn-ops` or `--max-request-bytes`
 comes back as an error naming the limit and wrapping `storage.ErrTooLarge`,
-which the server answers with 413. `List` reads keys only, a page at a time, skipping the
+which the server answers with 413. So does a change on `postgres` that needs
+more locks, one per key, than the database has room for (`lockError`). `List` reads keys only, a page at a time, skipping the
 rest of a child's keys once it has seen the child. A watcher holds an etcd
 watch on the prefix from the revision after the last it reported, with
 `WithRequireLeader` (a member that loses its leader ends the watch rather
@@ -787,9 +788,9 @@ draining). `realm health` (`cmd/health.go`), the container image's
 `HEALTHCHECK`, asks the server on its own machine for `/healthz`.
 
 The outermost handler, `withLifecycle` (`http/lifecycle.go`), runs around
-everything else, tracing included. It sets per-request deadlines: the request
-must arrive within the request timeout and the response be taken within 20
-seconds more. `http.Server.ReadTimeout` and `WriteTimeout` stay unset, because
+everything else, tracing included. It sets per-request deadlines: a request's
+body must arrive within the request timeout, and the response be taken within
+`responseWriteGrace` more. `http.Server.ReadTimeout` and `WriteTimeout` stay unset, because
 they would also cut off watch streams; streams lift the read deadline once
 their request is read and bound each write instead. It also gives each request
 an ID (`X-Request-Id`, reused from a proxy when safe) and a logger carrying it,

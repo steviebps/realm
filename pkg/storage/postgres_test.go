@@ -9,9 +9,11 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/steviebps/realm/pkg/storage/pgtest"
 )
 
@@ -280,5 +282,27 @@ func TestPostgresScanPages(t *testing.T) {
 				t.Errorf("Scan = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// TestPostgresLockError checks what a change is refused with that needs more
+// locks than the database holds. It does not fill the lock table of a real
+// one, whose other clients would fail too.
+func TestPostgresLockError(t *testing.T) {
+	full := &pgconn.PgError{Code: "53200", Message: "out of shared memory"}
+	if err := lockError(full, 15000); !errors.Is(err, ErrTooLarge) || !errors.Is(err, full) || !strings.Contains(err.Error(), "15000") || !strings.Contains(err.Error(), "max_locks_per_transaction") {
+		t.Errorf("a full lock table: %v, want ErrTooLarge naming the locks and max_locks_per_transaction", err)
+	}
+	for _, tt := range []struct {
+		err   error
+		locks int
+	}{
+		{full, 3}, // others hold the locks, so trying again may work
+		{&pgconn.PgError{Code: "40P01"}, 15000},
+		{context.Canceled, 15000},
+	} {
+		if err := lockError(tt.err, tt.locks); err != tt.err {
+			t.Errorf("lockError(%v, %d) = %v, want it as it was", tt.err, tt.locks, err)
+		}
 	}
 }

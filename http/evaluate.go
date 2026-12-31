@@ -21,6 +21,10 @@ const evaluatePrefix = "/v1/evaluate/"
 // maxEvaluateBody bounds the size of an evaluation context.
 const maxEvaluateBody = 64 << 10
 
+// maxStreamedContext bounds the size of a stream's, which the server holds
+// decoded, in several times the memory, for as long as the stream is open.
+const maxStreamedContext = 8 << 10
+
 // evaluateRequest is the context flags are evaluated for.
 type evaluateRequest struct {
 	Key        string            `json:"key"`
@@ -74,8 +78,12 @@ func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 			return
 		}
 
+		limit := int64(maxEvaluateBody)
+		if isWatchRequest(r) {
+			limit = maxStreamedContext
+		}
 		var req evaluateRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxEvaluateBody)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 			if err := bodyError(err); errorStatus(err) != http.StatusBadRequest {
 				fail(err)
 			} else {

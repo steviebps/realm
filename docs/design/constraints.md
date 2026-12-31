@@ -146,7 +146,8 @@ A write below a chamber that cannot be parsed is refused (409, naming it):
 what that chamber seals and constrains cannot be known, and reads below it
 fail anyway.
 
-Only writes that change constraints or lift a seal pay for the scan. It happens before the
+Only writes that change constraints or lift a seal pay for the scan. One with
+more than `maxSubtreeChambers` chambers below it is refused (413). The scan happens before the
 write, outside its transaction (`storage.Update` may run its function more
 than once, and file backends hold a lock while it runs), so:
 

@@ -143,10 +143,10 @@ few round trips as the storage allows:
 | Storage | Reads a subtree with |
 |---|---|
 | Postgres, etcd, boltdb | one range read |
-| S3, GCS | one listing, then the chambers' reads, 10 at a time |
+| S3, GCS | one listing, then the chambers' reads, several at a time |
 | bigcache | one pass over the cache |
 | file | a listing per level and a read per chamber, by design: a walk of the directories would read as many, and listing follows symlinks where a walk does not |
-| cacheable | its source's listing of the keys, then each chamber from the cache, and those it misses from the source, 10 at a time; over file, a listing per level |
+| cacheable | its source's listing of the keys, then each chamber from the cache, and those it misses from the source, several at a time; over file, a listing per level |
 
 ## Resuming a stream
 

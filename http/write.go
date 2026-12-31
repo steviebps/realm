@@ -39,13 +39,16 @@ type chamberWriter struct {
 	// notify announces the storage keys one write changed, together: its
 	// chambers' and its webhooks' notes' (see announcer).
 	notify func(keys ...string)
+	// limit caps the chambers below the path of a write that reads them all
+	// (see HandlerConfig.MaxSubtreeChambers); 0 means no cap.
+	limit int
 }
 
 // newChamberWriter returns the chamberWriter of the server's chambers,
-// leaving the notes of hooks (nil for none) and announcing changes with
-// notify.
-func newChamberWriter(chambers *storage.Chambers, hooks *webhooks.Webhooks, notify func(keys ...string)) *chamberWriter {
-	return &chamberWriter{chambers: chambers, hooks: hooks, notify: notify}
+// leaving the notes of hooks (nil for none), announcing changes with notify,
+// and reading at most limit chambers below a write's path.
+func newChamberWriter(chambers *storage.Chambers, hooks *webhooks.Webhooks, notify func(keys ...string), limit int) *chamberWriter {
+	return &chamberWriter{chambers: chambers, hooks: hooks, notify: notify, limit: limit}
 }
 
 // writeRequest is one write of a chamber.
@@ -250,7 +253,7 @@ func (cw *chamberWriter) deleteTree(ctx context.Context, req writeRequest, notes
 	if root == "/" {
 		return writeResult{}, errDeleteEverything
 	}
-	paths, err := storage.ListTree(ctx, cw.chambers.Store(), root, 0)
+	paths, err := storage.ListTree(ctx, cw.chambers.Store(), root, cw.limit)
 	if err != nil {
 		return writeResult{}, err
 	}
@@ -360,7 +363,7 @@ func (cw *chamberWriter) prepare(ctx context.Context, req writeRequest) (*writeG
 	if err := g.check(before, next); err != nil {
 		return nil, err
 	}
-	if err := checkBelow(ctx, cw.chambers, lin, next, g.checkedBelow, g.lifted); err != nil {
+	if err := checkBelow(ctx, cw.chambers, lin, next, g.checkedBelow, g.lifted, cw.limit); err != nil {
 		return nil, err
 	}
 	return g, nil

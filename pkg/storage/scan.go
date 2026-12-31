@@ -101,13 +101,15 @@ func scanKeysOf(entries iter.Seq2[*StorageEntry, error]) iter.Seq2[string, error
 	}
 }
 
-// scanFetchWindow is how many reads getInOrder keeps in flight.
-const scanFetchWindow = 10
+// scanFetchWindow is how many reads getInOrder and Update keep in flight. It
+// decides how large a subtree gcs and s3 can serve within a request's
+// timeout, as they read each chamber on its own.
+const scanFetchWindow = 50
 
 // scanReadAhead is how far past the entry it yields next getInOrder reads.
 // Reads that finish early wait for the caller to take them, so a slow read
 // holds up the others only once they are this far ahead of it.
-const scanReadAhead = 8 * scanFetchWindow
+const scanReadAhead = 2 * scanFetchWindow
 
 // getInOrder yields the entry get reads at each of keys, in order. It keeps
 // scanFetchWindow reads in flight, starting each in key order as another

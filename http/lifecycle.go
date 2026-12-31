@@ -60,7 +60,12 @@ func withLifecycle(h http.Handler, logger *logging.TracedLogger, timeout time.Du
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rc := http.NewResponseController(w)
-		_ = rc.SetReadDeadline(start.Add(timeout))
+		// With no body to wait for, net/http is already reading, to notice the
+		// client leave. A deadline that passed would look the same to it, and
+		// it would cancel this request and all later ones on the connection.
+		if r.Body != http.NoBody {
+			_ = rc.SetReadDeadline(start.Add(timeout))
+		}
 		if isWatchRequest(r) {
 			// clear a deadline left by an earlier request on this connection
 			_ = rc.SetWriteDeadline(time.Time{})

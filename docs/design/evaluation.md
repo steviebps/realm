@@ -25,8 +25,10 @@ context with the same code the Go SDK uses (`Chamber.Evaluate`). The response ho
 {"data": {"flags": {"new-checkout": {"type": "boolean", "value": true}}}}
 ```
 
-`key` and `attributes` are both optional. The body is limited to 64 KiB. A
-chamber that does not exist returns `404`.
+`key` and `attributes` are both optional. The body is limited to 64 KiB, or
+8 KiB with `watch=true`, because the server holds a stream's context for as
+long as the stream is open; a larger one returns `413`. A chamber that does not
+exist returns `404`.
 
 Browsers evaluate on every page and poll, so an evaluation with an evaluate
 key is served from the reads the server's streams share, read once per

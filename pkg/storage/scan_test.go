@@ -293,9 +293,9 @@ func TestScanContract(t *testing.T) {
 
 // TestGetInOrder holds the reads behind bucket scans to their contract.
 func TestGetInOrder(t *testing.T) {
-	keys := make([]string, 25)
+	keys := make([]string, 2*scanFetchWindow+5)
 	for i := range keys {
-		keys[i] = fmt.Sprintf("/k%02d/", i)
+		keys[i] = fmt.Sprintf("/k%03d/", i)
 	}
 	ctx := context.Background()
 
