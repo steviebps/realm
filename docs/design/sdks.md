@@ -1,18 +1,16 @@
 # What every SDK does
 
-Status: proposed. Nothing here is built.
+Status: proposed.
 
-Two SDKs evaluate flags in the application's process: the Go SDK (`Realm`) and
-the TypeScript SDK's `ServerClient`. Java and Kotlin
-[are next](../GOALS.md#what-comes-first). This document is the contract they
-share beyond evaluation, and says how a difference between them is found when
+This is the contract, beyond evaluation, of every SDK that evaluates flags in
+the application's process, such as the Go SDK (`Realm`) and the TypeScript
+SDK's `ServerClient`. It also says how a difference between them is found when
 it is made.
 
-The cases in `sdk/conformance/` already hold both SDKs to evaluation, path
-templates, stream events, the timing of refreshes, and span attributes. On
-those, a comparison of the two found no difference. Nearly every difference it
-did find is where there are no cases: which calls an SDK has, what starting and
-stopping do, limits, and what it says when something fails.
+Other cases in `sdk/conformance/` hold the SDKs to evaluation, path templates,
+stream events, the timing of refreshes, and span attributes. This covers the
+rest: which calls an SDK has, what starting and stopping do, limits, and what
+it says when something fails.
 
 The `BrowserClient` asks the server to evaluate, so it is not held to this. It
 shares the `ServerClient`'s transport, and so its size limits and timeouts.
@@ -82,15 +80,15 @@ SDK's.
 
 ## What every SDK does alike
 
-"Today" says which SDK changes.
-
 ### Loading and stopping
 
-| Rule | Today |
-|---|---|
-| **A client must be told its path.** One made with neither a path nor a template is refused. A missing setting would otherwise read the root chamber without a word. | TypeScript reads `/` |
-| **A start that `stop` cuts short fails.** Nothing was loaded, so it does not report success. | TypeScript resolves |
-| **A client says whether it is ready:** whether a chamber, or a subtree, has ever arrived. It stays ready after `stop`. | Go cannot say |
+- **A client must be told its path.** One made with neither a path nor a
+  template is refused. A missing setting would otherwise read the root chamber
+  without a word.
+- **A start that `stop` cuts short fails.** Nothing was loaded, so it does not
+  report success.
+- **A client says whether it is ready:** whether a chamber, or a subtree, has
+  ever arrived. It stays ready after `stop`.
 
 ### Changes
 
@@ -99,17 +97,16 @@ An application can ask to be told when what it reads changes. It is told:
 - after the new values are served, never before
 - at the first load, and after each change to a flag. Changes that come close
   together may be told once.
-- not when the server sends again what the client holds, which it does at every
+- not when the server sends again what the client holds, as it can at a
   reconnect, and not when only the revision changed
 
-A slow listener never delays a refresh. Go has no such call today.
+A slow listener never delays a refresh.
 
 ### Pins
 
-A pin belongs to the client that made it. In Go today, a context pinned by one
-`Realm` is read by every other, so a process with two clients can serve one's
-flags as the other's. After this, a context can hold a pin for each. The
-`EvaluationContext` in it is still shared: it says who the request is for.
+A pin belongs to the client that made it, so a process with two clients never
+serves one's flags as the other's. A Go context can hold a pin for each. They
+share the context's `EvaluationContext`, which says who the request is for.
 
 ### When there is no value
 
@@ -122,19 +119,15 @@ of three reasons it was:
 | no such flag | `*ErrRuleNotFound` | `'notFound'` |
 | a flag of another type, or of a type the SDK does not know | `*ErrCouldNotConvertRule` | `'wrongType'` |
 
-TypeScript cannot tell them apart today.
-
 ### Limits and timeouts
 
-| Rule | Today |
-|---|---|
-| **A chamber is at most 16 MiB**, decompressed, whether read, streamed, or one view of a subtree. A larger one is refused, and the client keeps what it has. | TypeScript has no limit ([#354](https://github.com/steviebps/realm/issues/354)) |
-| **A request has 15 seconds** to be answered in full, and a stream has 15 seconds to send its headers. | Go: 15 and 75. TypeScript: 10 and 10 |
-| **A timeout that is not positive means the default**, as it does for the polling interval. | TypeScript waits forever at `0` |
-
-Fifteen seconds is the longer of the two request timeouts, so no load that
-works today starts to fail. The 75 seconds after which a silent stream is
-reopened are unchanged.
+- **A chamber is at most 16 MiB**, decompressed, whether read, streamed, or one
+  view of a subtree. A larger one is refused, and the client keeps what it has.
+- **A request has 15 seconds** to be answered in full.
+- **A stream has 15 seconds** to send its headers. One that is open and
+  receives nothing for 75 seconds is closed and reopened.
+- **A timeout that is not positive means the default**, as it does for the
+  polling interval.
 
 ### A view that cannot be read
 
@@ -142,18 +135,15 @@ One bad view never costs a subtree the others. An entry whose `rules` are
 missing, null, or not an object is a view that could not be built, on a read as
 on a stream: the client keeps the one it holds for that path. An entry with
 both `rules` and an `error` could not be built either. An entry without a
-`path` still refuses the whole read.
-
-Today, TypeScript refuses the whole read for unusable `rules` too, and ignores
-an `error` beside usable ones.
+`path` refuses the whole read.
 
 ### Reporting a failure
 
 A failure is reported when it starts, and again every five minutes while it
 lasts, so that a log's last hour shows an outage that began yesterday.
-TypeScript reports it once today. An SDK may report a different failure sooner.
+An SDK may report a different failure sooner.
 
-## The new calls
+## Ready, changes, and reasons in each language
 
 **Go**
 
@@ -170,8 +160,6 @@ func (rlm *Realm) Subscribe(fn func()) (unsubscribe func())
   `Stop`.
 - To tell an unchanged chamber, each view keeps a digest of its rules as they
   were received. It is computed when a view arrives, and never on a flag read.
-- `RequestContextKey` is removed: a pin's key is the client's own. Nothing in
-  this repository uses it but `Realm`.
 
 **TypeScript**
 
@@ -181,10 +169,8 @@ const { value, fallback } = realm.read('boolean', 'new-checkout', context, false
 ```
 
 - `pin()` returns the same call without the context. It counts and traces what
-  it serves as the getters do, which stay as they are.
-- It returns an object so that it can say more later. Whether the SDKs also
-  tell a caller the rule that served a value is
-  [#283](https://github.com/steviebps/realm/issues/283)'s, and stays open.
+  it serves as the getters do.
+- It returns an object so that it can say more later.
 
 ## Differences to keep
 
@@ -202,24 +188,6 @@ const { value, fallback } = realm.read('boolean', 'new-checkout', context, false
 - **Revisions above 2^53.** TypeScript reports none, since it cannot hold them
   exactly.
 
-## Left open
-
-The comparison found these too. Each gets an `open` entry in `api.json`, and an
-issue:
-
-| Missing from Go | Missing from TypeScript |
-|---|---|
-| every flag for a context (`allFlags`) | telemetry of refreshes (`realm.sdk.refreshes`) |
-| state for a page rendered on a server, and visitor IDs | a `User-Agent` that names the SDK |
-| a callback for failures (it has a logger) | a warning when a key is sent over plain HTTP |
-
-Neither SDK has these, so the comparison did not count them as differences:
-
-- **How old the values are**, which [the goals](../GOALS.md#what-realm-promises)
-  promise.
-- **Refusing `..` in a path.** Both serve `/b/` for `/a/../b/`, though a path
-  template with `..` is refused. #354 lists this for TypeScript alone.
-
 ## Adding to it
 
 - **A capability:** add its entry to `api.json`, and its cases to `client.json`
@@ -229,51 +197,17 @@ Neither SDK has these, so the comparison did not count them as differences:
   each file in `sdk/conformance/`. It is done when every case passes and every
   entry is filled in or has a reason.
 
-## What this changes for callers
-
-realm is before 1.0, so these go in a minor release, under "Behavior changes":
-
-- **TypeScript:** `new ServerClient({ address })` throws; pass `path: '/'`.
-  `start()` rejects when `stop()` cuts it short. `requestTimeout: 0` means 15
-  seconds. `onError` hears again of a failure that lasts. A chamber over 16 MiB
-  is refused.
-- **Go:** `RequestContextKey` is gone. A context pinned by one `Realm` no longer
-  pins another.
-
-These tests say the opposite today, and change:
-
-- `clients.test.ts`: "stops a stream started again before the first load
-  finished" expects the first start to resolve.
-- `subtree.test.ts`: "refuses an entry with neither rules nor an error".
-- TypeScript tests that make a `ServerClient` without a path, or that count on
-  a lasting failure being reported once.
-
-No case in `sdk/conformance/` changes.
-
-## Building it
-
-One pull request each. Each case is added with the change that makes it pass,
-and is red before it.
-
-1. **The two files**, their runners, and the rules' rows in `CLAUDE.md`. Its
-   cases are those both SDKs pass today. The gaps are `open` in `api.json`.
-2. **Timeouts**, which change both SDKs.
-3. **Go:** pins, `Ready`, and `Subscribe`.
-4. **TypeScript:** `read`, size limits, unreadable views, the path, starting
-   and stopping, and repeated failures.
-
 ## Alternatives considered
 
-- **Generate the SDKs from a description.** What differs is behavior over
-  time, such as what a stop does to a load, which a description of an API does
-  not hold. The generated calls would also fit no language well.
+- **Generate the SDKs from a description.** What an SDK does over time, such as
+  what a stop does to a load, is not in a description of an API. The generated
+  calls would also fit no language well.
 - **A test harness that drives each SDK over HTTP**, as some flag platforms
   have. Each SDK would need a small server of its own to be driven through,
-  and the cases would run on the real clock. Cases that wait minutes, as many
-  here do, need a virtual one.
-- **This document alone.** Prose did not find the differences listed here.
-  Several are documented, each in one SDK's guide.
-- **A list of capabilities without cases.** Both SDKs had pins, timeouts, and
-  subtree reads. They did different things.
+  and the cases would run on the real clock. Cases that wait minutes need a
+  virtual one.
+- **This document alone.** Nothing fails when an SDK departs from prose.
+- **A list of capabilities without cases.** Two SDKs can both have a call, and
+  have it do different things.
 - **The same names in every SDK.** Go's `Float64` and TypeScript's `number`
   each suit their language. `api.json` pairs them instead.
