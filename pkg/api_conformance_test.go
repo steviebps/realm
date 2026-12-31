@@ -1,12 +1,10 @@
 package realm
 
 import (
-	"bytes"
-	"encoding/json"
 	"go/ast"
+	"go/doc"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -19,15 +17,12 @@ import (
 
 // apiCapability is an entry of sdk/conformance/api.json, which describes it.
 type apiCapability struct {
-	Name       string   `json:"name"`
-	Does       string   `json:"does"`
-	Go         []string `json:"go"`
-	TypeScript []string `json:"typescript"`
-	Without    struct {
-		Go         *apiWithout `json:"go"`
-		TypeScript *apiWithout `json:"typescript"`
-	} `json:"without"`
-	Differs string `json:"differs"`
+	Name       string                 `json:"name"`
+	Does       string                 `json:"does"`
+	Go         []string               `json:"go"`
+	TypeScript []string               `json:"typescript"`
+	Without    map[string]*apiWithout `json:"without"`
+	Differs    string                 `json:"differs"`
 }
 
 type apiWithout struct {
@@ -59,19 +54,11 @@ func (w *apiWithout) check(names []string) string {
 // exports, and its entries to their form for both SDKs; the TypeScript SDK's
 // test (test/api-conformance.test.ts) holds it to that SDK's exports.
 func TestAPIConformance(t *testing.T) {
-	b, err := os.ReadFile("../sdk/conformance/api.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var file struct {
 		Description  string          `json:"description"`
 		Capabilities []apiCapability `json:"capabilities"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&file); err != nil {
-		t.Fatal(err)
-	}
+	readContract(t, "api.json", &file)
 
 	var names []string
 	seen := map[string]bool{}
@@ -80,11 +67,16 @@ func TestAPIConformance(t *testing.T) {
 			t.Errorf("capability %q needs a name of its own, and what it does", c.Name)
 		}
 		seen[c.Name] = true
-		if problem := c.Without.Go.check(c.Go); problem != "" {
-			t.Errorf("%s: go %s", c.Name, problem)
+		sdks := map[string][]string{"go": c.Go, "typescript": c.TypeScript}
+		for sdk, calls := range sdks {
+			if problem := c.Without[sdk].check(calls); problem != "" {
+				t.Errorf("%s: %s %s", c.Name, sdk, problem)
+			}
 		}
-		if problem := c.Without.TypeScript.check(c.TypeScript); problem != "" {
-			t.Errorf("%s: typescript %s", c.Name, problem)
+		for sdk := range c.Without {
+			if _, ok := sdks[sdk]; !ok {
+				t.Errorf("%s: without names %q, which is no SDK", c.Name, sdk)
+			}
 		}
 		names = append(names, c.Go...)
 	}
@@ -114,56 +106,44 @@ func sdkExports(t *testing.T) []string {
 		names = append(names, "HttpClientConfig."+f.Name)
 	}
 
-	files, err := filepath.Glob("*.go")
+	paths, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range files {
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, path := range paths {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		file, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, decl := range file.Decls {
-			switch d := decl.(type) {
-			case *ast.FuncDecl:
-				if d.Name.IsExported() && returnsOption(d) {
-					names = append(names, d.Name.Name)
-				}
-			case *ast.GenDecl:
-				names = append(names, errorNames(d)...)
+		files = append(files, file)
+	}
+	pkg, err := doc.NewFromFiles(fset, files, "github.com/steviebps/realm/pkg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errs []string
+	for _, v := range pkg.Vars {
+		errs = append(errs, v.Names...)
+	}
+	for _, typ := range pkg.Types {
+		errs = append(errs, typ.Name)
+		for _, v := range typ.Vars {
+			errs = append(errs, v.Names...)
+		}
+		if typ.Name == "RealmOption" {
+			for _, f := range typ.Funcs {
+				names = append(names, f.Name)
 			}
 		}
 	}
-	return names
-}
-
-func returnsOption(f *ast.FuncDecl) bool {
-	if f.Recv != nil || f.Type.Results == nil || len(f.Type.Results.List) != 1 {
-		return false
-	}
-	result, ok := f.Type.Results.List[0].Type.(*ast.Ident)
-	return ok && result.Name == "RealmOption"
-}
-
-// errorNames returns the variables and types d declares whose names start
-// with Err, as the errors of the getters do.
-func errorNames(d *ast.GenDecl) []string {
-	var names []string
-	for _, spec := range d.Specs {
-		var declared []*ast.Ident
-		switch s := spec.(type) {
-		case *ast.ValueSpec:
-			declared = s.Names
-		case *ast.TypeSpec:
-			declared = []*ast.Ident{s.Name}
-		}
-		for _, id := range declared {
-			if strings.HasPrefix(id.Name, "Err") {
-				names = append(names, id.Name)
-			}
+	for _, name := range errs {
+		if strings.HasPrefix(name, "Err") {
+			names = append(names, name)
 		}
 	}
 	return names

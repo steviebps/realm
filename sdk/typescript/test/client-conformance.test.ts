@@ -13,7 +13,7 @@ type Step =
   | { new: string; path?: string; pathTemplate?: string; pollingInterval?: number; refused?: boolean }
   | { start: string; fails?: boolean }
   | { stop: string }
-  | { pin: string; attributes?: Record<string, string> }
+  | { pin: string }
   | { read: string; flag?: string; pinned?: boolean; attributes?: Record<string, string>; serves: string }
   | { validUntil: string; is: string | null }
   | { reports: string; count: number }
@@ -32,6 +32,7 @@ const { cases } = JSON.parse(readFileSync(new URL('../../conformance/client.json
 
 describe('client conformance (sdk/conformance/client.json)', () => {
   const clients = new Map<string, { client: ServerClient; onError: ReturnType<typeof errorSpy> }>();
+  const get = (name: string) => defined(clients.get(name));
   afterEach(() => {
     for (const { client } of clients.values()) client.stop();
     clients.clear();
@@ -42,14 +43,10 @@ describe('client conformance (sdk/conformance/client.json)', () => {
     vi.useFakeTimers({ now: new Date('2000-01-01T00:00:00Z') });
     const pins = new Map<string, PinnedClient>();
     let requests = 0;
-    const served = new Map<string, number>();
     const fetch = fetchFrom((url, init) => {
       requests++;
-      const path = url.pathname.replace('/v1/chambers', '');
-      const n = served.get(path) ?? 0;
-      served.set(path, n + 1);
-      const responses = tc.server[path] ?? [];
-      return answer(responses[n] ?? defined(responses.at(-1)), init?.signal);
+      const responses = defined(tc.server[url.pathname.replace('/v1/chambers', '')]);
+      return answer(defined(responses.length > 1 ? responses.shift() : responses[0]), init?.signal);
     });
 
     for (const [i, step] of tc.steps.entries()) {
@@ -70,7 +67,7 @@ describe('client conformance (sdk/conformance/client.json)', () => {
         if (step.refused) expect(make, at).toThrow(TypeError);
         else clients.set(step.new, { client: make(), onError });
       } else if ('start' in step) {
-        const failed = await defined(clients.get(step.start))
+        const failed = await get(step.start)
           .client.start()
           .then(
             () => false,
@@ -78,21 +75,20 @@ describe('client conformance (sdk/conformance/client.json)', () => {
           );
         expect(failed, `${at}: start fails`).toBe(step.fails ?? false);
       } else if ('stop' in step) {
-        defined(clients.get(step.stop)).client.stop();
+        get(step.stop).client.stop();
       } else if ('pin' in step) {
-        const { attributes } = step;
-        pins.set(step.pin, defined(clients.get(step.pin)).client.pin({ attributes }));
+        pins.set(step.pin, get(step.pin).client.pin());
       } else if ('read' in step) {
         const { flag = 'msg', attributes } = step;
         const got = step.pinned
           ? defined(pins.get(step.read)).string(flag, 'default')
-          : defined(clients.get(step.read)).client.string(flag, { attributes }, 'default');
+          : get(step.read).client.string(flag, { attributes }, 'default');
         expect(got, `${at}: ${flag}`).toBe(step.serves);
       } else if ('validUntil' in step) {
         const want = step.is === null ? undefined : new Date(step.is);
         expect(defined(pins.get(step.validUntil)).validUntil(), at).toEqual(want);
       } else if ('reports' in step) {
-        expect(defined(clients.get(step.reports)).onError, at).toHaveBeenCalledTimes(step.count);
+        expect(get(step.reports).onError, at).toHaveBeenCalledTimes(step.count);
       } else if ('advance' in step) {
         await vi.advanceTimersByTimeAsync(step.advance);
       } else {

@@ -2,8 +2,8 @@ package realm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/steviebps/realm/client"
+	"github.com/steviebps/realm/utils"
 )
 
 // The cases of sdk/conformance/client.json, which describes them and which
@@ -39,13 +40,13 @@ type clientStep struct {
 
 	Stop string `json:"stop"`
 
-	Pin        string            `json:"pin"`
-	Attributes map[string]string `json:"attributes"`
+	Pin string `json:"pin"`
 
-	Read   string `json:"read"`
-	Flag   string `json:"flag"`
-	Pinned bool   `json:"pinned"`
-	Serves string `json:"serves"`
+	Read       string            `json:"read"`
+	Flag       string            `json:"flag"`
+	Pinned     bool              `json:"pinned"`
+	Attributes map[string]string `json:"attributes"`
+	Serves     string            `json:"serves"`
 
 	ValidUntil string    `json:"validUntil"`
 	Is         time.Time `json:"is"`
@@ -58,20 +59,11 @@ type clientStep struct {
 }
 
 func TestClientConformance(t *testing.T) {
-	b, err := os.ReadFile("../sdk/conformance/client.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var file struct {
 		Description string       `json:"description"`
 		Cases       []clientCase `json:"cases"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	// A step this runner does not know would otherwise pass unchecked.
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&file); err != nil {
-		t.Fatal(err)
-	}
+	readContract(t, "client.json", &file)
 	if len(file.Cases) == 0 {
 		t.Fatal("no cases")
 	}
@@ -79,6 +71,19 @@ func TestClientConformance(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { runClientCase(t, tc) })
 		})
+	}
+}
+
+// readContract reads a file of sdk/conformance into v, failing on a field v
+// does not have: a case that uses one would otherwise pass without it.
+func readContract(t *testing.T, name string, v any) {
+	t.Helper()
+	b, err := os.ReadFile("../sdk/conformance/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := utils.ReadRequiredInterfaceWith(bytes.NewReader(b), v); err != nil {
+		t.Fatalf("%s: %v", name, err)
 	}
 }
 
@@ -120,20 +125,13 @@ func runClientCase(t *testing.T, tc clientCase) {
 		case s.Stop != "":
 			get(s.Stop).Stop()
 		case s.Pin != "":
-			if s.Attributes == nil {
-				pinned = get(s.Pin).NewContext(pinned)
-			} else {
-				pinned = get(s.Pin).NewContextWithEvaluation(pinned, EvaluationContext{Attributes: s.Attributes})
-			}
+			pinned = get(s.Pin).NewContext(pinned)
 		case s.Read != "":
 			ctx := pinned
 			if !s.Pinned {
 				ctx = context.WithValue(context.Background(), EvaluationContextKey, EvaluationContext{Attributes: s.Attributes})
 			}
-			flag := s.Flag
-			if flag == "" {
-				flag = "msg"
-			}
+			flag := cmp.Or(s.Flag, "msg")
 			if got, err := get(s.Read).String(ctx, flag, "default"); got != s.Serves {
 				t.Errorf("step %d: %s is %q (%v), want %q", i+1, flag, got, err, s.Serves)
 			}
@@ -163,23 +161,18 @@ func newCaseRealm(srv http.RoundTripper, s clientStep, log *syncBuffer) (*Realm,
 	if err != nil {
 		return nil, err
 	}
-	options := []RealmOption{WithHttpClient(c), WithLogger(zerolog.New(log)), WithStreaming(s.PollingInterval == 0)}
-	if s.PollingInterval != 0 {
-		options = append(options, WithPollingInterval(ms(s.PollingInterval)))
-	}
-	if s.Path != "" {
-		options = append(options, WithPath(s.Path))
-	}
+	options := []RealmOption{WithHttpClient(c), WithLogger(zerolog.New(log)), WithPath(s.Path),
+		WithStreaming(s.PollingInterval == 0), WithPollingInterval(ms(s.PollingInterval))}
 	if s.PathTemplate != "" {
 		options = append(options, WithPathTemplate(s.PathTemplate))
 	}
 	return NewRealm(options...)
 }
 
-// reports counts the failures logged: the lines of a warning or an error.
+// reports counts the failures logged. A client that streams also warns when
+// it starts to poll, which this would count.
 func (b *syncBuffer) reports() int {
-	log := b.String()
-	return strings.Count(log, `"level":"warn"`) + strings.Count(log, `"level":"error"`)
+	return b.count(`"level":"warn"`) + b.count(`"level":"error"`)
 }
 
 // pathServer answers each path's requests with its responses, in order, and
