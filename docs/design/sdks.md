@@ -1,6 +1,8 @@
 # What every SDK does
 
-Status: proposed.
+Status: partly built. The two files and their tests are; the `open` entries of
+`api.json`, and [#365](https://github.com/steviebps/realm/issues/365), say what is
+left.
 
 This is the contract, beyond evaluation, of every SDK that evaluates flags in
 the application's process, such as the Go SDK (`Realm`) and the TypeScript
@@ -61,11 +63,14 @@ One entry for each capability:
 }
 ```
 
-An SDK without a capability says why under `without`, in one of two ways:
+An SDK with no call for a capability says why under `without`, in one of two
+ways:
 
-- `"never"`: a reason it will not have it. Go has no `trace` option, because it
+- `"never"`: the reason it will not have one. Go has no `trace` option, because it
   sets spans through the context it is given.
 - `"open"`: the issue that will settle it.
+
+`differs` records a difference between the SDKs that is to stay.
 
 A test in each SDK compares the file with what the SDK exports, both ways: a
 new method, option, or getter error that no entry names fails, and so does an

@@ -888,7 +888,12 @@ run against both implementations; add one whenever evaluation changes.
 [`sdk/conformance/subtree.json`](https://github.com/steviebps/realm/blob/master/sdk/conformance/subtree.json)
 does the same for path templates, and
 [`sdk/conformance/refresh.json`](https://github.com/steviebps/realm/blob/master/sdk/conformance/refresh.json)
-for when the clients read, stream, retry, and poll. Releases are described in
+for when the clients read, stream, retry, and poll, and
+[`sdk/conformance/client.json`](https://github.com/steviebps/realm/blob/master/sdk/conformance/client.json)
+for what starting, stopping, pinning, and reading do. A new method or option of
+the `ServerClient` needs an entry in
+[`sdk/conformance/api.json`](https://github.com/steviebps/realm/blob/master/sdk/conformance/api.json),
+which says what the other SDKs do about it. Releases are described in
 [RELEASING.md](https://github.com/steviebps/realm/blob/master/docs/RELEASING.md).
 
 ## License

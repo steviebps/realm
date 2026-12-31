@@ -1,0 +1,103 @@
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ServerClient, type PinnedClient } from '../src/index.js';
+import { defined } from './defined.js';
+import { errorSpy, fetchFrom } from './fake-realm.js';
+import { answer, type ScriptedResponse } from './scripted.js';
+
+// The cases of sdk/conformance/client.json, which describes them and which
+// the Go SDK runs too (pkg/client_conformance_test.go). They run on fake
+// timers, against the client's fetch option.
+
+type Step =
+  | { new: string; path?: string; pathTemplate?: string; pollingInterval?: number; refused?: boolean }
+  | { start: string; fails?: boolean }
+  | { stop: string }
+  | { pin: string; attributes?: Record<string, string> }
+  | { read: string; flag?: string; pinned?: boolean; attributes?: Record<string, string>; serves: string }
+  | { validUntil: string; is: string | null }
+  | { reports: string; count: number }
+  | { advance: number }
+  | { requests: number };
+
+interface ClientCase {
+  name: string;
+  server: Record<string, ScriptedResponse[]>;
+  steps: Step[];
+}
+
+const { cases } = JSON.parse(readFileSync(new URL('../../conformance/client.json', import.meta.url), 'utf8')) as {
+  cases: ClientCase[];
+};
+
+describe('client conformance (sdk/conformance/client.json)', () => {
+  const clients = new Map<string, { client: ServerClient; onError: ReturnType<typeof errorSpy> }>();
+  afterEach(() => {
+    for (const { client } of clients.values()) client.stop();
+    clients.clear();
+    vi.useRealTimers();
+  });
+
+  it.each(cases.map((c) => [c.name, c] as const))('%s', async (_, tc) => {
+    vi.useFakeTimers({ now: new Date('2000-01-01T00:00:00Z') });
+    const pins = new Map<string, PinnedClient>();
+    let requests = 0;
+    const served = new Map<string, number>();
+    const fetch = fetchFrom((url, init) => {
+      requests++;
+      const path = url.pathname.replace('/v1/chambers', '');
+      const n = served.get(path) ?? 0;
+      served.set(path, n + 1);
+      const responses = tc.server[path] ?? [];
+      return answer(responses[n] ?? defined(responses.at(-1)), init?.signal);
+    });
+
+    for (const [i, step] of tc.steps.entries()) {
+      const at = `step ${i + 1}`;
+      if ('new' in step) {
+        const { path, pathTemplate, pollingInterval } = step;
+        const onError = errorSpy();
+        const make = () =>
+          new ServerClient({
+            address: 'http://realm.test',
+            path,
+            pathTemplate,
+            streaming: pollingInterval === undefined,
+            pollingInterval,
+            onError,
+            fetch,
+          });
+        if (step.refused) expect(make, at).toThrow(TypeError);
+        else clients.set(step.new, { client: make(), onError });
+      } else if ('start' in step) {
+        const failed = await defined(clients.get(step.start))
+          .client.start()
+          .then(
+            () => false,
+            () => true,
+          );
+        expect(failed, `${at}: start fails`).toBe(step.fails ?? false);
+      } else if ('stop' in step) {
+        defined(clients.get(step.stop)).client.stop();
+      } else if ('pin' in step) {
+        const { attributes } = step;
+        pins.set(step.pin, defined(clients.get(step.pin)).client.pin({ attributes }));
+      } else if ('read' in step) {
+        const { flag = 'msg', attributes } = step;
+        const got = step.pinned
+          ? defined(pins.get(step.read)).string(flag, 'default')
+          : defined(clients.get(step.read)).client.string(flag, { attributes }, 'default');
+        expect(got, `${at}: ${flag}`).toBe(step.serves);
+      } else if ('validUntil' in step) {
+        const want = step.is === null ? undefined : new Date(step.is);
+        expect(defined(pins.get(step.validUntil)).validUntil(), at).toEqual(want);
+      } else if ('reports' in step) {
+        expect(defined(clients.get(step.reports)).onError, at).toHaveBeenCalledTimes(step.count);
+      } else if ('advance' in step) {
+        await vi.advanceTimersByTimeAsync(step.advance);
+      } else {
+        expect(requests, `${at}: requests`).toBe(step.requests);
+      }
+    }
+  });
+});

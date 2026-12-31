@@ -159,11 +159,11 @@ func (s *scriptedServer) RoundTrip(req *http.Request) (*http.Response, error) {
 			s.t.Errorf("before request %d, the client serves %q, want %q", i+1, got, want)
 		}
 	}
-	return s.answer(req, x.Respond), nil
+	return answer(req, x.Respond), nil
 }
 
 // answer makes the response r describes.
-func (s *scriptedServer) answer(req *http.Request, r refreshResponse) *http.Response {
+func answer(req *http.Request, r refreshResponse) *http.Response {
 	switch {
 	case r.Chamber != nil:
 		return respond(req, http.StatusOK, nil, fmt.Sprintf(`{"data":%s}`, chamberJSON(*r.Chamber)))
