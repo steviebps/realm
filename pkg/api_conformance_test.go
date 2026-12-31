@@ -26,8 +26,9 @@ type apiCapability struct {
 }
 
 type apiWithout struct {
-	Never string `json:"never"`
-	Open  string `json:"open"`
+	Always string `json:"always"`
+	Never  string `json:"never"`
+	Open   string `json:"open"`
 }
 
 var issueLink = regexp.MustCompile(`^https://github\.com/steviebps/realm/issues/\d+$`)
@@ -35,6 +36,14 @@ var issueLink = regexp.MustCompile(`^https://github\.com/steviebps/realm/issues/
 // check returns what is wrong with an SDK's part of an entry, or "": names
 // are its calls, and w is why it has none.
 func (w *apiWithout) check(names []string) string {
+	reasons := 0
+	if w != nil {
+		for _, reason := range []string{w.Always, w.Never, w.Open} {
+			if reason != "" {
+				reasons++
+			}
+		}
+	}
 	switch {
 	case len(names) > 0 && w != nil:
 		return "has names, and a reason to have none"
@@ -42,8 +51,8 @@ func (w *apiWithout) check(names []string) string {
 		return ""
 	case w == nil:
 		return "has neither names nor a reason under without"
-	case (w.Never == "") == (w.Open == ""):
-		return "needs one of never and open"
+	case reasons != 1:
+		return "needs one of always, never, and open"
 	case w.Open != "" && !issueLink.MatchString(w.Open):
 		return "open is not a link to an issue: " + w.Open
 	}

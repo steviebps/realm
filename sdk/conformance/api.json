@@ -1,5 +1,5 @@
 {
-  "description": "Every capability of the clients that evaluate flags in an application's process, and what each SDK calls it. Each SDK's tests compare its names with what the SDK exports, both ways: an export that no capability names fails, and so does a name that is no longer exported. A capability has a 'name', what it 'does', and the names each SDK gives it, under 'go' and 'typescript'. An SDK with no call for it says why under 'without': 'never' gives the reason it will not have one (that it always does it, say), and 'open' links the issue that will settle it. 'differs' records a difference between the SDKs that is to stay. For Go, the names cover the methods of Realm, the options of NewRealm, the fields of client.HttpClientConfig, and the errors of the getters; for TypeScript, the members of ServerClient, PinnedClient, and ServerClientOptions.",
+  "description": "Every capability of the clients that evaluate flags in an application's process, and what each SDK calls it. Each SDK's tests compare its names with what the SDK exports, both ways: an export that no capability names fails, and so does a name that is no longer exported. A capability has a 'name', what it 'does', and the names each SDK gives it, under 'go' and 'typescript'. An SDK with no call for it says why under 'without': 'always' means that it has the capability without a call, and says how; 'never' gives the reason it will not have the capability; and 'open' links the issue that will settle it. 'differs' records a difference between the SDKs that is to stay. For Go, the names cover the methods of Realm, the options of NewRealm, the fields of client.HttpClientConfig, and the errors of the getters; for TypeScript, the members of ServerClient, PinnedClient, and ServerClientOptions.",
   "capabilities": [
     {
       "name": "start",
@@ -184,7 +184,7 @@
       "does": "Counts the values served, by flag and rule.",
       "typescript": ["ServerClientOptions.meter"],
       "without": {
-        "go": {"never": "It always counts them, with OpenTelemetry's global meter provider. TypeScript depends on no OpenTelemetry package, so it is given a meter."}
+        "go": {"always": "With OpenTelemetry's global meter provider."}
       }
     },
     {
@@ -192,14 +192,14 @@
       "does": "Sets the values served on the active span.",
       "typescript": ["ServerClientOptions.trace"],
       "without": {
-        "go": {"never": "It always sets them, on the span in the context it is given. TypeScript depends on no OpenTelemetry package, so it is given the trace API."}
+        "go": {"always": "On the span in the context it is given."}
       }
     },
     {
       "name": "refresh counts",
       "does": "Counts how refreshes went.",
       "without": {
-        "go": {"never": "It always counts them, as realm.sdk.refreshes, with OpenTelemetry's global meter provider."},
+        "go": {"always": "As realm.sdk.refreshes, with OpenTelemetry's global meter provider."},
         "typescript": {"open": "https://github.com/steviebps/realm/issues/368"}
       }
     },
@@ -207,7 +207,7 @@
       "name": "SDK name",
       "does": "Names the SDK and its version to the server.",
       "without": {
-        "go": {"never": "Its HTTP client always sends a User-Agent."},
+        "go": {"always": "Its HTTP client sends a User-Agent."},
         "typescript": {"open": "https://github.com/steviebps/realm/issues/369"}
       }
     },
@@ -215,7 +215,7 @@
       "name": "unencrypted key warning",
       "does": "Warns when an API key is sent over plain HTTP.",
       "without": {
-        "go": {"never": "Its HTTP client always warns, in the log."},
+        "go": {"always": "Its HTTP client warns in the log."},
         "typescript": {"open": "https://github.com/steviebps/realm/issues/369"}
       }
     }

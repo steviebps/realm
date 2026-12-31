@@ -63,11 +63,12 @@ One entry for each capability:
 }
 ```
 
-An SDK with no call for a capability says why under `without`, in one of two
+An SDK with no call for a capability says why under `without`, in one of three
 ways:
 
-- `"never"`: the reason it will not have one. Go has no `trace` option, because it
-  sets spans through the context it is given.
+- `"always"`: it has the capability without a call, and how. Go has no `trace`
+  option, because it sets spans through the context it is given.
+- `"never"`: the reason it will not have the capability.
 - `"open"`: the issue that will settle it.
 
 `differs` records a difference between the SDKs that is to stay.
