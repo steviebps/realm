@@ -5,7 +5,7 @@ import { BrowserClient, type EvaluationContext, type StorageAdapter } from '../s
 import { defined } from './defined.js';
 
 /** A fetch that answers with what respond returns, without a network, and rejects when it throws. */
-export function fetchFrom(respond: (url: URL, init?: RequestInit) => Response): typeof fetch {
+export function fetchFrom(respond: (url: URL, init?: RequestInit) => Response | Promise<Response>): typeof fetch {
   return (input, init) =>
     new Promise((resolve) => resolve(respond(new URL(input instanceof Request ? input.url : input), init)));
 }

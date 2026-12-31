@@ -36,8 +36,9 @@ type HttpClientConfig struct {
 	// any) are used.
 	Address string
 	// Timeout bounds each request, the reading of its response's body
-	// included, except the watch streams, which have no bound. Zero or less
-	// means [DefaultClientTimeout].
+	// included, but not the watches ([HttpClient.Watch]); the Go SDK also
+	// waits this long for a watch's headers. Zero or less means
+	// [DefaultClientTimeout].
 	Timeout time.Duration
 	// Token is an API key sent as a bearer token. Servers with
 	// authentication enabled require one.
@@ -133,6 +134,12 @@ func NewHttpClient(c *HttpClientConfig) (*HttpClient, error) {
 		tracer:     tracer,
 		propagator: otel.GetTextMapPropagator(),
 	}, nil
+}
+
+// Timeout returns the config's Timeout, or [DefaultClientTimeout] when that
+// was not positive.
+func (c *HttpClient) Timeout() time.Duration {
+	return c.underlying.Timeout
 }
 
 // Watch opens a long-lived server-sent-events stream of the chamber at path.

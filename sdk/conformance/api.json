@@ -1,0 +1,223 @@
+{
+  "description": "Every capability of the clients that evaluate flags in an application's process, and what each SDK calls it. Each SDK's tests compare its names with what the SDK exports, both ways: an export that no capability names fails, and so does a name that is no longer exported. A capability has a 'name', what it 'does', and the names each SDK gives it, under 'go' and 'typescript'. An SDK with no call for it says why under 'without': 'always' means that it has the capability without a call, and says how; 'never' gives the reason it will not have the capability; and 'open' links the issue that will settle it. 'differs' records a difference between the SDKs that is to stay. For Go, the names cover the methods of Realm, the options of NewRealm, the fields of client.HttpClientConfig, and the errors of the getters; for TypeScript, the members of ServerClient, PinnedClient, and ServerClientOptions.",
+  "capabilities": [
+    {
+      "name": "start",
+      "does": "Loads the flags, then keeps them current.",
+      "go": ["Realm.Start"],
+      "typescript": ["ServerClient.start"]
+    },
+    {
+      "name": "stop",
+      "does": "Stops refreshing. The values held stay in use.",
+      "go": ["Realm.Stop"],
+      "typescript": ["ServerClient.stop"]
+    },
+    {
+      "name": "readiness",
+      "does": "Says whether a chamber, or a subtree, has ever arrived.",
+      "typescript": ["ServerClient.isReady"],
+      "without": {
+        "go": {"open": "https://github.com/steviebps/realm/issues/365"}
+      }
+    },
+    {
+      "name": "changes",
+      "does": "Tells the application when the values it reads may have changed.",
+      "typescript": ["ServerClient.subscribe"],
+      "without": {
+        "go": {"open": "https://github.com/steviebps/realm/issues/365"}
+      }
+    },
+    {
+      "name": "boolean flags",
+      "does": "Reads a boolean flag, or the caller's default.",
+      "go": ["Realm.Bool"],
+      "typescript": ["ServerClient.bool", "PinnedClient.bool"]
+    },
+    {
+      "name": "string flags",
+      "does": "Reads a string flag, or the caller's default.",
+      "go": ["Realm.String"],
+      "typescript": ["ServerClient.string", "PinnedClient.string"]
+    },
+    {
+      "name": "number flags",
+      "does": "Reads a number flag, or the caller's default.",
+      "go": ["Realm.Float64"],
+      "typescript": ["ServerClient.number", "PinnedClient.number"]
+    },
+    {
+      "name": "custom flags",
+      "does": "Reads a custom (JSON) flag, or the caller's default.",
+      "go": ["Realm.CustomValue"],
+      "typescript": ["ServerClient.json", "PinnedClient.json"]
+    },
+    {
+      "name": "reasons",
+      "does": "Says why a getter returned the caller's default.",
+      "go": ["ErrChamberEmpty", "ErrRuleNotFound", "ErrCouldNotConvertRule"],
+      "without": {
+        "typescript": {"open": "https://github.com/steviebps/realm/issues/365"}
+      }
+    },
+    {
+      "name": "every flag",
+      "does": "Reads every flag's value for a context at once.",
+      "typescript": ["ServerClient.allFlags", "PinnedClient.allFlags"],
+      "without": {
+        "go": {"open": "https://github.com/steviebps/realm/issues/366"}
+      }
+    },
+    {
+      "name": "page state",
+      "does": "Gives a page rendered on a server the values its browser starts from.",
+      "typescript": ["ServerClient.initialState"],
+      "without": {
+        "go": {"open": "https://github.com/steviebps/realm/issues/366"}
+      }
+    },
+    {
+      "name": "pins",
+      "does": "Holds one chamber for every read of a request.",
+      "go": ["Realm.NewContext", "Realm.NewContextWithEvaluation"],
+      "typescript": ["ServerClient.pin"]
+    },
+    {
+      "name": "validity",
+      "does": "Says when a schedule next changes the values of a pin.",
+      "go": ["Realm.ValidUntil"],
+      "typescript": ["PinnedClient.validUntil"],
+      "differs": "Go counts from the call and TypeScript from the pin: a Go context can live as long as the process, and must still see schedules start and end."
+    },
+    {
+      "name": "revision",
+      "does": "Says which version of the chamber is read.",
+      "go": ["Realm.Revision"],
+      "typescript": ["ServerClient.revision", "PinnedClient.revision"],
+      "differs": "TypeScript reports none above 2^53, which it cannot hold exactly."
+    },
+    {
+      "name": "chamber path",
+      "does": "Says which chamber a context reads.",
+      "go": ["Realm.ChamberPath"],
+      "typescript": ["ServerClient.chamberPath", "PinnedClient.chamberPath"]
+    },
+    {
+      "name": "path",
+      "does": "Names the one chamber to read.",
+      "go": ["WithPath"],
+      "typescript": ["ServerClientOptions.path"],
+      "differs": "Go reads a field whose name is in another case (Type for type), and TypeScript does not. The server never writes one."
+    },
+    {
+      "name": "path template",
+      "does": "Picks a chamber of a subtree for each context.",
+      "go": ["WithPathTemplate"],
+      "typescript": ["ServerClientOptions.pathTemplate"],
+      "differs": "Go reads a subtree of up to 1 GiB. TypeScript stops at about 512 MiB, the longest string its commonest engine can hold."
+    },
+    {
+      "name": "server",
+      "does": "Names the server to ask.",
+      "go": ["WithHttpClient", "HttpClientConfig.Address"],
+      "typescript": ["ServerClientOptions.address"]
+    },
+    {
+      "name": "API key",
+      "does": "Sends an API key with each request.",
+      "go": ["HttpClientConfig.Token"],
+      "typescript": ["ServerClientOptions.token"]
+    },
+    {
+      "name": "timeout",
+      "does": "Bounds each request.",
+      "go": ["HttpClientConfig.Timeout"],
+      "typescript": ["ServerClientOptions.requestTimeout"]
+    },
+    {
+      "name": "transport",
+      "does": "Makes the requests in the application's own way.",
+      "go": ["HttpClientConfig.Transport"],
+      "typescript": ["ServerClientOptions.fetch"]
+    },
+    {
+      "name": "streaming",
+      "does": "Chooses between a stream, the default, and polling alone.",
+      "go": ["WithStreaming"],
+      "typescript": ["ServerClientOptions.streaming"]
+    },
+    {
+      "name": "polling interval",
+      "does": "Sets the time between polls.",
+      "go": ["WithPollingInterval"],
+      "typescript": ["ServerClientOptions.pollingInterval"]
+    },
+    {
+      "name": "process attributes",
+      "does": "Sets attributes for every context that does not set them.",
+      "go": ["WithAttributes"],
+      "typescript": ["ServerClientOptions.attributes"]
+    },
+    {
+      "name": "application version",
+      "does": "Sets the version attribute.",
+      "go": ["WithVersion"],
+      "typescript": ["ServerClientOptions.version"]
+    },
+    {
+      "name": "failure reports",
+      "does": "Sends the failures it reports where the application chooses.",
+      "go": ["WithLogger"],
+      "typescript": ["ServerClientOptions.onError"]
+    },
+    {
+      "name": "failure callback",
+      "does": "Calls the application with each failure it reports.",
+      "typescript": ["ServerClientOptions.onError"],
+      "without": {
+        "go": {"open": "https://github.com/steviebps/realm/issues/367"}
+      }
+    },
+    {
+      "name": "evaluation counts",
+      "does": "Counts the values served, by flag and rule.",
+      "typescript": ["ServerClientOptions.meter"],
+      "without": {
+        "go": {"always": "With OpenTelemetry's global meter provider."}
+      }
+    },
+    {
+      "name": "evaluation spans",
+      "does": "Sets the values served on the active span.",
+      "typescript": ["ServerClientOptions.trace"],
+      "without": {
+        "go": {"always": "On the span in the context it is given."}
+      }
+    },
+    {
+      "name": "refresh counts",
+      "does": "Counts how refreshes went.",
+      "without": {
+        "go": {"always": "As realm.sdk.refreshes, with OpenTelemetry's global meter provider."},
+        "typescript": {"open": "https://github.com/steviebps/realm/issues/368"}
+      }
+    },
+    {
+      "name": "SDK name",
+      "does": "Names the SDK and its version to the server.",
+      "without": {
+        "go": {"always": "Its HTTP client sends a User-Agent."},
+        "typescript": {"open": "https://github.com/steviebps/realm/issues/369"}
+      }
+    },
+    {
+      "name": "unencrypted key warning",
+      "does": "Warns when an API key is sent over plain HTTP.",
+      "without": {
+        "go": {"always": "Its HTTP client warns in the log."},
+        "typescript": {"open": "https://github.com/steviebps/realm/issues/369"}
+      }
+    }
+  ]
+}
