@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -466,6 +467,25 @@ func TestPathsStorageRefusesAreBadRequests(t *testing.T) {
 		// history keys escape the path, so its history is merely empty
 		if res, out := do(t, http.MethodGet, srv.URL+"/v1/history/"+p, "", nil); res.StatusCode >= http.StatusInternalServerError {
 			t.Errorf("GET /v1/history/%s = %d %v", p, res.StatusCode, out.Errors)
+		}
+	}
+}
+
+// TestBodyLimit checks that a write takes a body of maxRequestBody bytes, and
+// refuses a larger one with a 413 that names the limit.
+func TestBodyLimit(t *testing.T) {
+	srv := newInheritableTestServer(t)
+	const chamber = `{"rules":{}}`
+	for _, tt := range []struct{ size, status int }{
+		{maxRequestBody, http.StatusCreated},
+		{maxRequestBody + 1, http.StatusRequestEntityTooLarge},
+	} {
+		resp, out := do(t, http.MethodPost, srv.URL+"/v1/chambers/a/", strings.Repeat(" ", tt.size-len(chamber))+chamber, nil)
+		if resp.StatusCode != tt.status {
+			t.Errorf("a body of %d bytes = %d %v, want %d", tt.size, resp.StatusCode, out.Errors, tt.status)
+		}
+		if tt.status != http.StatusCreated && !strings.Contains(strings.Join(out.Errors, ""), strconv.Itoa(maxRequestBody)) {
+			t.Errorf("errors = %q, want the limit", out.Errors)
 		}
 	}
 }

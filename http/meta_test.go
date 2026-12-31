@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/steviebps/realm/api"
 	"github.com/steviebps/realm/auth"
@@ -75,7 +76,9 @@ func TestChamberOptimisticConcurrency(t *testing.T) {
 				t.Fatalf("storage: %v", err)
 			}
 			t.Cleanup(func() { _ = stg.Close(context.Background()) })
-			testChamberOptimisticConcurrency(t, newInheritableTestServerOn(t, stg))
+			srv := newInheritableTestServerOn(t, stg)
+			testChamberOptimisticConcurrency(t, srv)
+			testRacingWritersOfOneVersion(t, srv)
 		})
 	}
 }
@@ -407,5 +410,72 @@ func TestRecordRevisionNeedsItsIndex(t *testing.T) {
 	ops, err := recordRevision(cur, "/a/", rev)
 	if err != nil || len(ops) != 2 {
 		t.Errorf("recordRevision = %d ops, %v; want the revision and the index", len(ops), err)
+	}
+}
+
+// testRacingWritersOfOneVersion checks that of several writers that all read
+// the same version of a chamber, one server lets exactly one change it.
+func testRacingWritersOfOneVersion(t *testing.T, srv *httptest.Server) {
+	const writers = 8
+	url := srv.URL + "/v1/chambers/raced/"
+	putChamber(t, srv.URL, "raced", `{"rules":{}}`)
+	resp, _ := do(t, http.MethodGet, url+"?inherit=false", "", nil)
+	etag := resp.Header.Get("ETag")
+
+	results := make(chan any, writers)
+	for i := range writers {
+		go func() {
+			req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(fmt.Sprintf(`{"rules":{"n":{"type":"number","value":%d}}}`, i))) // a valid method and URL
+			req.Header.Set("If-Match", etag)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				results <- err
+				return
+			}
+			resp.Body.Close()
+			results <- resp.StatusCode
+		}()
+	}
+	got := map[any]int{}
+	for range writers {
+		got[<-results]++
+	}
+	if got[http.StatusCreated] != 1 || got[http.StatusPreconditionFailed] != writers-1 {
+		t.Errorf("%d writers of one version got %v, want one 201 and the rest 412", writers, got)
+	}
+}
+
+// contendedStorage is storage on which another server always changes what a
+// transaction read before it lands.
+type contendedStorage struct{ storage.Storage }
+
+func (contendedStorage) Txn(context.Context, []storage.Check, []storage.Op) error {
+	return storage.ErrConflict
+}
+
+// TestContendedWritesConflict checks that a write that others keep getting
+// ahead of ends with a 409 that says to try again.
+func TestContendedWritesConflict(t *testing.T) {
+	for _, tt := range []struct{ method, query, body string }{
+		{http.MethodPost, "", `{"rules":{}}`},
+		{http.MethodDelete, "?recursive=true", ""},
+	} {
+		t.Run(tt.method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stg := contendedStorage{newBigCache(t)}
+				// the cache's cleanup goroutine must end before the bubble does
+				defer stg.Close(context.Background())
+				storeChambers(t, stg.Storage, map[string]string{"/app/": `{"rules":{}}`})
+				h, err := NewHandler(t.Context(), HandlerConfig{Chambers: storage.NewChambers(stg, true)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(tt.method, "/v1/chambers/app/"+tt.query, strings.NewReader(tt.body)))
+				if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "try again") {
+					t.Errorf("%d %s, want a 409 that says to try again", rec.Code, rec.Body)
+				}
+			})
+		})
 	}
 }

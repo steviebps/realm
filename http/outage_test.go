@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -156,4 +157,68 @@ func TestHangUpDuringASubtreeRead(t *testing.T) {
 			t.Error("the access log does not say why the read failed")
 		}
 	})
+}
+
+// TestReadinessNeedsStorage checks that a server whose storage fails, or takes
+// longer than readyTimeout, is not ready, and is ready again once it answers.
+func TestReadinessNeedsStorage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		raw := newBigCache(t)
+		// the cache's cleanup goroutine must end before the bubble does
+		defer raw.Close(context.Background())
+		failing := &countingStorage{Storage: raw}
+		stg := &hungStorage{Storage: failing, op: "Get"}
+		h, err := NewHandler(t.Context(), HandlerConfig{Chambers: storage.NewChambers(stg, true)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe := func(state string, want int, took time.Duration) {
+			t.Helper()
+			time.Sleep(readyCacheFor)
+			start := time.Now()
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+			if elapsed := time.Since(start); rec.Code != want || elapsed != took {
+				t.Errorf("storage %s: ready = %d after %v, want %d after %v", state, rec.Code, elapsed, want, took)
+			}
+		}
+		failing.fail.Store(true)
+		probe("fails", http.StatusServiceUnavailable, 0)
+		failing.fail.Store(false)
+		stg.hung.Store(true)
+		probe("hangs", http.StatusServiceUnavailable, readyTimeout)
+		stg.hung.Store(false)
+		probe("answers", http.StatusOK, 0)
+	})
+}
+
+// TestWriteFailsBeforeItsHistory checks what a write leaves that fails, on
+// storage without transactions, between its chamber and its history entry: the
+// chamber changed, an error, and a history that the next write continues.
+func TestWriteFailsBeforeItsHistory(t *testing.T) {
+	stg := &refusing{newBigCache(t), revisionKey("/app/", 2)}
+	srv := newInheritableTestServerOn(t, stg)
+	url := srv.URL + "/v1/chambers/app/"
+	recorded := func() (revisions []int) {
+		for _, rev := range history(t, http.DefaultClient, srv.URL+"/v1/history/app/", "") {
+			revisions = append(revisions, rev.Revision)
+		}
+		return revisions
+	}
+	putChamber(t, srv.URL, "app", fmt.Sprintf(flagBody, "false"))
+
+	if resp, _ := do(t, http.MethodPost, url, fmt.Sprintf(flagBody, "true"), nil); resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("a write whose history fails = %d, want 500", resp.StatusCode)
+	}
+	if _, out := do(t, http.MethodGet, url, "", nil); !strings.Contains(string(out.Data), "true") {
+		t.Errorf("the chamber is %s, want the change that landed", out.Data)
+	}
+	if got := recorded(); !slices.Equal(got, []int{1}) {
+		t.Errorf("revisions after the failed write = %v, want only 1", got)
+	}
+	stg.key = ""
+	putChamber(t, srv.URL, "app", fmt.Sprintf(flagBody, "true"))
+	if got := recorded(); !slices.Equal(got, []int{2, 1}) {
+		t.Errorf("revisions after writing it again = %v, want 2 and 1", got)
+	}
 }
