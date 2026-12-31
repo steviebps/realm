@@ -87,7 +87,7 @@ func withLifecycle(h http.Handler, logger *logging.TracedLogger, timeout time.Du
 			// whether the response was under way when the handler panicked
 			underway := rec.status != 0
 			if v != nil {
-				reqLogger.ErrorCtx(ctx).Str("panic", fmt.Sprint(v)).Str("stack", string(debug.Stack())).Msg("panic serving request")
+				logPanic(ctx, v)
 				if !underway {
 					writeError(ctx, rec, http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError))
 				}
@@ -101,6 +101,12 @@ func withLifecycle(h http.Handler, logger *logging.TracedLogger, timeout time.Du
 		}()
 		h.ServeHTTP(rec, r.WithContext(ctx))
 	})
+}
+
+// logPanic logs a recovered panic, v, with the stack it left: call it from the
+// deferred function that recovered.
+func logPanic(ctx context.Context, v any) {
+	logging.Ctx(ctx).ErrorCtx(ctx).Str("panic", fmt.Sprint(v)).Str("stack", string(debug.Stack())).Msg("panic serving request")
 }
 
 const maxRequestIDLength = 128
