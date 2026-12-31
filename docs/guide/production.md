@@ -83,7 +83,9 @@ As it starts, the server asks one member, and stops when that one is older.
   and each request at `--max-request-bytes` (1.5 MiB). Deleting a chamber
   together with the chambers below it takes two or three operations per
   chamber, so a large tree may need deleting in parts, or a higher limit.
-  A change over either limit is refused with 413, and nothing is written.
+  realm sends at most 2 MiB in one request, even when `--max-request-bytes`
+  is higher. A change over any of these is refused with 413, and nothing is
+  written.
 - If the cluster compacts away revisions a replica's watch still needed, every
   stream re-reads its chamber.
 - Turn on etcd's automatic compaction, for example with

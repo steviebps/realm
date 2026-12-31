@@ -25,6 +25,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 	"golang.org/x/mod/semver"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // EtcdStorage stores entries in an etcd cluster. It is Transactional and
@@ -514,14 +516,19 @@ func (s *EtcdStorage) Txn(ctx context.Context, checks []Check, ops []Op) error {
 	return nil
 }
 
-// etcdLimitError explains the errors with which etcd refuses a request that
-// exceeds the cluster's limits, wrapping ErrTooLarge.
+// etcdLimitError explains the errors with which etcd, or its client, refuses a
+// request that exceeds their limits, wrapping ErrTooLarge.
 func etcdLimitError(err error, ops int) error {
+	// The client refuses a request over its own limit before etcd can. Its
+	// error has only a code, which etcd shares with other refusals, such as
+	// of a full database, but gives those as an EtcdError.
+	var fromEtcd rpctypes.EtcdError
+	overClientLimit := status.Code(err) == codes.ResourceExhausted && !errors.As(err, &fromEtcd)
 	switch {
 	case errors.Is(err, rpctypes.ErrTooManyOps):
 		return fmt.Errorf("%w: it needs %d operations in one transaction, more than the etcd cluster allows (its --max-txn-ops, 128 by default): %w", ErrTooLarge, ops, err)
-	case errors.Is(err, rpctypes.ErrRequestTooLarge):
-		return fmt.Errorf("%w: it is more than the etcd cluster accepts in one request (its --max-request-bytes, 1.5 MiB by default): %w", ErrTooLarge, err)
+	case errors.Is(err, rpctypes.ErrRequestTooLarge), overClientLimit:
+		return fmt.Errorf("%w: it is more than one etcd request holds (the cluster's --max-request-bytes, 1.5 MiB by default, and 2 MiB at most): %w", ErrTooLarge, err)
 	}
 	return err
 }
