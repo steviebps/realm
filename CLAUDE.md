@@ -128,8 +128,8 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   never unescaped twice; check `storage.IsReservedPath` on the canonical form.
   A path a caller names (a request's, a key's, a grant's, the CLI's) is
   checked with `storage.ValidateChamberPath`, which refuses `..`,
-  whitespace, and a path past `MaxChamberLevels` or `MaxChamberPathBytes`;
-  backends check their keys with `ValidatePath`.
+  whitespace, control characters, invalid UTF-8, and a path past
+  `MaxChamberLevels` or `MaxChamberPathBytes`; backends check their keys with `ValidatePath`.
 - **Lineages are built in one place.** `storage.Chambers` reads a chamber
   and the ancestors it consults (`Lineage`, `LineageFrom`); the inherited
   view (`Merge`), `Ancestry` (seals and constraints above), and `Resolve` all

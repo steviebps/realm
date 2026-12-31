@@ -1,12 +1,20 @@
 package storage
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/synctest"
 
 	gcs "cloud.google.com/go/storage"
 	"google.golang.org/api/googleapi"
+	"google.golang.org/api/option"
 )
 
 // TestGCSErrorMapsNotFound checks that a missing object is reported as a
@@ -49,6 +57,44 @@ func TestGCSErrorMapsNotFound(t *testing.T) {
 // Each test writes under a fresh prefix and deletes what it wrote.
 func TestGCSStorageIntegration(t *testing.T) {
 	testBucketStorage(t, "gcs")
+}
+
+// TestGCSRetries checks that every operation outlasts a request that fails in
+// passing, and that a write sends its whole value again.
+func TestGCSRetries(t *testing.T) {
+	value := []byte(`{"big":"` + strings.Repeat("x", 300<<10) + `"}`)
+	for name, op := range map[string]func(context.Context, *GCSStorage) error{
+		"Put": func(ctx context.Context, s *GCSStorage) error {
+			return s.Put(ctx, StorageEntry{Key: "/a/", Value: value})
+		},
+		"Delete": func(ctx context.Context, s *GCSStorage) error { return s.Delete(ctx, "/a/") },
+		"Get":    func(ctx context.Context, s *GCSStorage) error { _, err := s.Get(ctx, "/a/"); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var requests int
+				srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body, _ := io.ReadAll(r.Body) // a body cut short fails the check below
+					if requests++; requests == 1 {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					if r.Method == http.MethodPost && !bytes.Contains(body, value) {
+						t.Errorf("sent %d bytes, without the value", len(body))
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{}`)
+				}))
+				client, err := gcs.NewClient(t.Context(), option.WithHTTPClient(srv.Client()), option.WithEndpoint("http://gcs.test/storage/v1/"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := op(t.Context(), newGCSStorage(client, map[string]string{"bucket": "b"})); err != nil || requests != 2 {
+					t.Errorf("= %v after %d requests, want no error after 2", err, requests)
+				}
+			})
+		})
+	}
 }
 
 func TestNewGCSStorageRequiresBucket(t *testing.T) {

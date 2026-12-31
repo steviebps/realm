@@ -238,6 +238,10 @@ func applyOps(ctx context.Context, s Storage, ops []Op) error {
 			err = s.Put(ctx, StorageEntry{Key: op.Key, Value: op.Value})
 		}
 		if err != nil {
+			if ctx.Err() != nil {
+				// the grace ran out, which err calls canceled, as if the caller had left
+				return fmt.Errorf("%w: the storage did not finish the change: %v", context.DeadlineExceeded, err)
+			}
 			return err
 		}
 	}

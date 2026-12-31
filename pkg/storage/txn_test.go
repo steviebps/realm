@@ -103,7 +103,7 @@ func TestValidateChamberPath(t *testing.T) {
 			t.Errorf("ValidateChamberPath(%q) = %v, want nil", p, err)
 		}
 	}
-	for _, p := range []string{"/a/../b/", " ", "/ /", "/a /", "/ a/", "/a b/", "/a\tb/", "/a\n", "/a\u00a0b/", "/a\u3000/"} {
+	for _, p := range []string{"/a/../b/", " ", "/ /", "/a /", "/ a/", "/a b/", "/a\tb/", "/a\n", "/a\u00a0b/", "/a\u3000/", "/a\x00b/", "/a\x1bb/", "/a\x7fb/", "/a\u0080b/", "/a\xffb/", "/caf\xc3/"} {
 		if err := ValidateChamberPath(p); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("ValidateChamberPath(%q) = %v, want an error wrapping ErrInvalidPath", p, err)
 		}
@@ -357,15 +357,15 @@ func TestUpdateGrace(t *testing.T) {
 		err  error
 	}{
 		{"it finishes within the grace period", (timeout + UpdateGrace/2) / 4, timeout + UpdateGrace/2, nil},
-		{"the storage hangs", time.Hour, timeout + UpdateGrace, context.Canceled},
+		{"the storage hangs", time.Hour, timeout + UpdateGrace, context.DeadlineExceeded},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()
 				start := time.Now()
-				if err := updateSeveral(ctx, &slowWrites{Storage: &mapStorage{}, delay: tt.delay}, "/a/"); !errors.Is(err, tt.err) {
-					t.Errorf("Update = %v, want %v", err, tt.err)
+				if err := updateSeveral(ctx, &slowWrites{Storage: &mapStorage{}, delay: tt.delay}, "/a/"); !errors.Is(err, tt.err) || errors.Is(err, context.Canceled) {
+					t.Errorf("Update = %v, want %v, and no sign of a caller that left", err, tt.err)
 				}
 				if took := time.Since(start); took != tt.took {
 					t.Errorf("Update took %v, want %v", took, tt.took)
