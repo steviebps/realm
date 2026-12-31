@@ -101,11 +101,11 @@ type contextKey struct {
 	name string
 }
 
-var (
-	// RequestContextKey is the context key to use with a WithValue function to associate a root chamber value with a context
-	// such that rule retrievals will be consistent throughout the client's request
-	RequestContextKey = &contextKey{"realm"}
+// pinKey is the context key of the view a Realm pinned, so that no other
+// Realm reads it. It holds one pointer, so looking a pin up does not allocate.
+type pinKey struct{ rlm *Realm }
 
+var (
 	// EvaluationContextKey is the context key used to associate an
 	// EvaluationContext with a context so that rule retrievals can apply
 	// per-subject targeting (such as percentage rollouts) consistently
@@ -357,7 +357,7 @@ func (rlm *Realm) Start() error {
 	if r := rlm.running; r != nil {
 		rlm.lifecycle.Unlock()
 		<-r.first
-		if rlm.hasSnapshot() {
+		if rlm.Ready() {
 			return nil
 		}
 		rlm.mu.Lock()
@@ -404,6 +404,28 @@ func (rlm *Realm) Stop() {
 	}
 }
 
+// Ready reports whether a chamber (or with WithPathTemplate, a subtree) has
+// ever arrived from the server. It stays true after Stop, since flag reads
+// keep serving what arrived.
+func (rlm *Realm) Ready() bool {
+	return rlm.snap.loaded()
+}
+
+// Subscribe calls fn after the flags realm serves change: at the first load,
+// and after each change to a flag of the chamber (or with WithPathTemplate, of
+// any chamber of the subtree), when flag reads already serve the new values.
+// It does not call fn for a chamber sent again unchanged, nor when a schedule
+// starts or ends (see ValidUntil). To miss no change, subscribe before reading
+// the values fn will replace.
+//
+// fn runs in a goroutine of the subscription's own, one call at a time, so it
+// may block, or call Stop or unsubscribe. Changes during a call lead to one
+// more. The subscription lasts through Stop and a later Start, until
+// unsubscribe is called, which does not wait for a call already under way.
+func (rlm *Realm) Subscribe(fn func()) (unsubscribe func()) {
+	return rlm.views.listeners.add(fn)
+}
+
 // noteFailure records the outcome of a load or a stream attempt: why it
 // failed, or nil when it delivered (see Start).
 func (rlm *Realm) noteFailure(err error) {
@@ -424,12 +446,6 @@ func (rlm *Realm) refreshedAt() time.Time {
 	return rlm.views.refreshedAt()
 }
 
-// hasSnapshot reports whether a load (or a stream) has delivered the
-// chamber, or the subtree.
-func (rlm *Realm) hasSnapshot() bool {
-	return rlm.snap.loaded()
-}
-
 // pick returns the view flag reads with ec use (see snapshot.pick).
 func (rlm *Realm) pick(ec EvaluationContext) *ChamberEntry {
 	return rlm.snap.pick(ec)
@@ -438,14 +454,6 @@ func (rlm *Realm) pick(ec EvaluationContext) *ChamberEntry {
 // pinned returns the view NewContext pins (see snapshot.pinned).
 func (rlm *Realm) pinned() *ChamberEntry {
 	return rlm.snap.pinned()
-}
-
-func chamberFromContext(ctx context.Context) *ChamberEntry {
-	c, ok := ctx.Value(RequestContextKey).(*ChamberEntry)
-	if !ok {
-		return nil
-	}
-	return c
 }
 
 // chamberFromContext returns the view pinned to ctx or, when it pins none,
@@ -460,17 +468,20 @@ func (rlm *Realm) chamberFromContext(ctx context.Context) *ChamberEntry {
 // and ctx's EvaluationContext.
 func (rlm *Realm) read(ctx context.Context) (*ChamberEntry, EvaluationContext) {
 	ec := evaluationFromContext(ctx)
-	if c := chamberFromContext(ctx); c != nil {
+	if c, _ := ctx.Value(pinKey{rlm}).(*ChamberEntry); c != nil {
 		return c, ec
 	}
 	return rlm.pick(ec), ec
 }
 
 // NewContext pins the current chamber snapshot to ctx, so every flag read
-// with the returned context sees the same chamber. With WithPathTemplate, it
-// pins the view of the template's root.
+// from this Realm with the returned context sees the same chamber. With
+// WithPathTemplate, it pins the view of the template's root.
+//
+// A context holds a pin for each Realm that made one, and no Realm reads
+// another's.
 func (rlm *Realm) NewContext(ctx context.Context) context.Context {
-	return context.WithValue(ctx, RequestContextKey, rlm.pinned())
+	return context.WithValue(ctx, pinKey{rlm}, rlm.pinned())
 }
 
 // ChamberPath returns the path of the chamber flag reads with ctx use: with
@@ -538,8 +549,11 @@ func (rlm *Realm) ValidUntil(ctx context.Context) time.Time {
 // With WithPathTemplate, it pins the view ec resolves to instead, so flag
 // reads with the returned context do not resolve the template again. Before
 // the first load there is none to pin, and each read resolves it.
+//
+// The EvaluationContext is the context's, for every Realm that reads with it;
+// the pin is this Realm's (see NewContext).
 func (rlm *Realm) NewContextWithEvaluation(ctx context.Context, ec EvaluationContext) context.Context {
-	ctx = context.WithValue(ctx, RequestContextKey, rlm.pick(ec))
+	ctx = context.WithValue(ctx, pinKey{rlm}, rlm.pick(ec))
 	return context.WithValue(ctx, EvaluationContextKey, ec)
 }
 

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -46,7 +45,7 @@ type subtreeView struct {
 	// path is the view's canonical path.
 	path string
 	// chamber is the view, or nil when it could not be built (see err).
-	chamber  *Chamber
+	chamber  *receivedChamber
 	revision uint64
 	// err says why the view could not be built.
 	err string
@@ -252,9 +251,9 @@ func (b *boundedReader) Read(p []byte) (int, error) {
 // the server's revision rev. It shares c's rules and realm's process-wide
 // attributes, which nothing changes afterwards, and counts the values it
 // serves.
-func (rlm *Realm) newView(path string, c *Chamber, rev uint64) *ChamberEntry {
+func (rlm *Realm) newView(path string, c *receivedChamber, rev uint64) *ChamberEntry {
 	return &ChamberEntry{rules: c.Rules, attributes: rlm.attributes, version: rlm.semver, revision: rev, path: path,
-		evaluations: &viewEvaluations{}}
+		digest: c.digest, evaluations: &viewEvaluations{}}
 }
 
 // noteUnsupported logs, once each, the flags of views that this SDK cannot
@@ -595,18 +594,18 @@ func (s *subtreeSync) synced(ev *syncedData, held *viewState) (changed bool, err
 	}
 	held.position = ""
 
-	known := len(held.views)
-	switch {
+	switch known := len(held.views); {
 	case !ev.Resumed:
 		s.lacking = unread || ev.Chambers != nil && len(sent) < *ev.Chambers
 		if s.lacking {
 			break
 		}
-		maps.DeleteFunc(held.views, func(path string, _ *ChamberEntry) bool {
-			_, ok := sent[path]
-			return !ok
-		})
-		changed = changed || len(held.views) != known
+		for path := range held.views {
+			if _, ok := sent[path]; !ok {
+				held.apply(viewChange{path: path, deleted: true})
+				changed = true
+			}
+		}
 	case ev.Chambers == nil:
 		return changed, errors.New("subtree stream: it resumed, but its synced event does not count the chambers; asking for every view again")
 	case *ev.Chambers != known:

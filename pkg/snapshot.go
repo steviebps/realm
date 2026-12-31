@@ -43,17 +43,23 @@ type viewSet struct {
 	version uint64
 	// refreshed is when the views last changed.
 	refreshed time.Time
+	// listeners are told when the flags the views serve change.
+	listeners listeners
 }
 
 // viewState is what a viewSet holds, for edit and editIf to change.
 type viewState struct {
 	// views holds the view of each path, and is nil until the first change. A
 	// path whose view the server could not build, and none was held of, has a
-	// nil one: its chamber is known of, but serves nothing.
+	// nil one: its chamber is known of, but serves nothing. Only apply and
+	// replace change what it holds, since they note a change of flags.
 	views map[string]*ChamberEntry
 	// position is how far through the server's changes the views of a subtree
 	// are complete (see api.PositionHeader), or empty when that is not known.
 	position string
+	// flagsChanged reports that the edit under way changed the flags served: a
+	// chamber sent again changes the views, but not its flags.
+	flagsChanged bool
 }
 
 // viewChange is what a chamber or deleted event of a subtree stream makes of
@@ -68,16 +74,50 @@ type viewChange struct {
 // apply makes the change c, and reports whether it changed the views, which
 // must not be nil.
 func (st *viewState) apply(c viewChange) bool {
-	_, known := st.views[c.path]
+	held, known := st.views[c.path]
 	switch {
 	case c.deleted:
+		st.flagsChanged = st.flagsChanged || held != nil
 		delete(st.views, c.path)
 		return known
 	case c.view == nil && known:
 		return false
 	}
+	st.flagsChanged = st.flagsChanged || !sameFlags(held, c.view)
 	st.views[c.path] = c.view
 	return true
+}
+
+// replace replaces every view.
+func (st *viewState) replace(views map[string]*ChamberEntry) {
+	st.flagsChanged = st.flagsChanged || !sameViews(st.views, views)
+	st.views = views
+}
+
+// sameFlags reports whether a and b, nil for no view, serve the same flags.
+func sameFlags(a, b *ChamberEntry) bool {
+	return a == b || a != nil && b != nil && a.digest == b.digest
+}
+
+// sameViews reports whether a and b serve the same flags at every path. A
+// path with a nil view serves what one that is missing does.
+func sameViews(a, b map[string]*ChamberEntry) bool {
+	unmatched := 0
+	for _, view := range a {
+		if view != nil {
+			unmatched++
+		}
+	}
+	for path, view := range b {
+		if view == nil {
+			continue
+		}
+		if !sameFlags(a[path], view) {
+			return false
+		}
+		unmatched--
+	}
+	return unmatched == 0
 }
 
 // currentPosition returns the views' position, or "" when they have none.
@@ -152,13 +192,19 @@ func (s *viewSet) editIf(version uint64, fn func(held *viewState) bool) bool {
 	return s.apply(fn)
 }
 
-// apply applies fn. s.mu must be held.
+// apply applies fn, and tells the listeners when the flags served changed.
+// s.mu must be held, so a listener reads the new views, however soon it does.
 func (s *viewSet) apply(fn func(held *viewState) bool) bool {
+	// the first views count as a change, even when they hold no flag
+	s.flagsChanged = s.views == nil
 	if !fn(&s.viewState) {
 		return false
 	}
 	s.version++
 	s.refreshed = time.Now()
+	if s.flagsChanged {
+		s.listeners.notify()
+	}
 	return true
 }
 
@@ -190,10 +236,10 @@ func (s *chamberSnapshot) fetch(ctx context.Context, version uint64) error {
 // unknown). With version, c was fetched while the snapshot was at *version,
 // and replaces nothing if the snapshot has changed since: a newer chamber
 // (from the stream, say) arrived while c was in flight.
-func (s *chamberSnapshot) set(ctx context.Context, c *Chamber, rev uint64, version *uint64) {
+func (s *chamberSnapshot) set(ctx context.Context, c *receivedChamber, rev uint64, version *uint64) {
 	entry := s.rlm.newView(s.path, c, rev)
 	replace := func(held *viewState) bool {
-		held.views = map[string]*ChamberEntry{s.path: entry}
+		held.replace(map[string]*ChamberEntry{s.path: entry})
 		return true
 	}
 	if version == nil {
@@ -252,7 +298,8 @@ func (s *subtreeSnapshot) setIf(ctx context.Context, read subtreeRead, version u
 				m[v.path] = held.views[v.path]
 			}
 		}
-		held.views, held.position = m, read.position
+		held.replace(m)
+		held.position = read.position
 		return true
 	})
 	if !applied {

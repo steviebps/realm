@@ -50,7 +50,7 @@ Cases the Go and TypeScript tests both run:
   an in-memory transport (`HttpClientConfig.Transport`),
   `sdk/typescript/test/refresh.test.ts` on fake timers)
 - `client.json` (what a client does as an application starts, stops, pins,
-  and reads it, against a server scripted with `refresh.json`'s responses;
+  subscribes to, and reads it, against a server scripted with `refresh.json`'s responses;
   `pkg/client_conformance_test.go`,
   `sdk/typescript/test/client-conformance.test.ts`)
 

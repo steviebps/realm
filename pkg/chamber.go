@@ -121,6 +121,9 @@ type ChamberEntry struct {
 	// path is the canonical path of the chamber the view belongs to; empty
 	// for a view not made by a Realm.
 	path string
+	// digest is the received chamber's (see receivedChamber); 0 for a view
+	// not made by a Realm.
+	digest uint64
 	// evaluations records the flags the view serves; nil for a view not
 	// made by a Realm, which records nothing.
 	evaluations *viewEvaluations

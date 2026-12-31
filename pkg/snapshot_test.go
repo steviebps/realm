@@ -22,7 +22,7 @@ func TestUnsupportedFlagsLoggedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decode := func(s string) *Chamber {
+	decode := func(s string) *receivedChamber {
 		t.Helper()
 		ch, err := decodeChamber([]byte(s))
 		if err != nil {
@@ -36,7 +36,7 @@ func TestUnsupportedFlagsLoggedOnce(t *testing.T) {
 
 	snap := rlm.snap.(*chamberSnapshot)
 	ctx := context.Background()
-	for _, ch := range []*Chamber{future, plain, future, both} {
+	for _, ch := range []*receivedChamber{future, plain, future, both} {
 		snap.set(ctx, ch, 0, nil)
 	}
 	warnings := strings.Count(logs.String(), "does not support")

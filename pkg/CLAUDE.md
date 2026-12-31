@@ -11,7 +11,9 @@ the model; these hold the SDK:
 - `snapshot.go`: the snapshot flag reads evaluate against (`chamberSnapshot`
   for `WithPath`, `subtreeSnapshot` for `WithPathTemplate`: the only place the
   two modes differ; both hold their views in a `viewSet`, which owns their
-  lock and version: change them only through its `edit` / `editIf`)
+  lock and version: change them only through its `edit` / `editIf`, and in
+  those through `apply` / `replace`, which note whether the flags changed)
+- `listeners.go`: the functions `Subscribe` calls, which `viewSet` notifies
 - `refresh.go`: refresh
 - `evaluations.go`: `realm.flag.evaluations` and the span attributes of
   getters (each `ChamberEntry` a Realm builds finds a flag's counters on its
@@ -80,7 +82,8 @@ model.
   WithPathTemplate, WithVersion, WithAttributes, WithPollingInterval,
   WithStreaming, WithLogger)`; `Start`/`Stop`;
   `Bool`/`String`/`Float64`/`CustomValue`; `NewContext` /
-  `NewContextWithEvaluation`; `Revision` / `ChamberPath`; `ValidUntil`, when
+  `NewContextWithEvaluation`, whose pins only the Realm that made them reads;
+  `Ready` / `Subscribe`; `Revision` / `ChamberPath`; `ValidUntil`, when
   a schedule of the chamber next starts or ends, for an application that
   caches what it builds). With
   `WithPathTemplate` it holds a view per path of the subtree at the

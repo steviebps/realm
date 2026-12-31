@@ -71,6 +71,9 @@ type, `Bool`, `String`, and `Float64` return your fallback, their last
 argument, and an error. For a full example with graceful shutdown, refer to
 [examples/go/main.go](../../examples/go/main.go).
 
+A context can hold the snapshots of more than one `Realm`. Call `NewContext` on
+each: a `Realm` reads only what it pinned itself.
+
 ## Set attributes for targeting
 
 Attributes come from two sources. If the two sources set the same attribute,
@@ -120,11 +123,34 @@ rlm, err := realm.NewRealm(
 )
 ```
 
+## React to a change
+
+A getter always serves the current value, so most services need nothing more.
+To rebuild something made from flags, such as a client or a log level, call
+`Subscribe`. It calls your function after the first load and after each change
+to a flag, once the getters serve the new values:
+
+```go
+unsubscribe := rlm.Subscribe(func() {
+	level, _ := rlm.String(context.Background(), "log-level", "info")
+	setLogLevel(level)
+})
+defer unsubscribe()
+```
+
+Your function runs on a goroutine of its own, one call at a time, so a slow one
+never delays a refresh. Changes that come during a call lead to one more. With
+`WithPathTemplate`, it is called for a change to any chamber of the subtree. It
+is not called when a schedule starts or ends: refer to
+[Cache what you build from flags](#cache-what-you-build-from-flags).
+
 ## When realm is unreachable
 
 The SDK never stops your service: when realm is unreachable it keeps serving
 the last flags it loaded (or your fallbacks), and retries with jittered backoff,
-honoring `Retry-After`. A refused key (401, 403) or a missing chamber (404) is
+honoring `Retry-After`. `Ready` reports whether a chamber has ever arrived,
+for a health check, say; it stays true when realm becomes unreachable later.
+A refused key (401, 403) or a missing chamber (404) is
 retried after minutes rather than seconds. It logs at `info` and above (set
 your own logger with `WithLogger`), with a `component=realm` field: the first
 failure and the recovery, and repeated failures at most every 5 minutes.
@@ -160,7 +186,8 @@ banner, _ := rlm.String(ctx, "banner", "")
 
 Before the first load, when flags return your fallbacks, it returns the
 current time, so that you don't keep them. It cannot know that someone will
-change a flag sooner. For that, use a [webhook](cached-pages.md).
+change a flag sooner. For that, use `Subscribe` for what this process keeps, or
+a [webhook](cached-pages.md) for a cache elsewhere.
 
 ## Read flags from a newer server
 

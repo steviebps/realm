@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -165,7 +166,7 @@ func (rlm *Realm) load(ctx context.Context) error {
 			rlm.noteFailure(err)
 			if log, n := rlm.loadFailures.Fail(time.Now()); log {
 				ev := rlm.logger.WarnCtx(ctx).Err(err).Str("path", rlm.readPath()).Int("failures", n)
-				if !rlm.hasSnapshot() {
+				if !rlm.Ready() {
 					ev.Msg("could not load flags; serving defaults until a load succeeds")
 				} else {
 					ev.Msg("could not refresh flags; serving the last ones loaded")
@@ -369,7 +370,7 @@ func (f *fallback) stop() {
 func (rlm *Realm) fallbackPoll(ctx context.Context) {
 	policy := newRetryPolicy(min(maxRetryBackoff, rlm.pollingInterval))
 	var wait time.Duration
-	if rlm.hasSnapshot() {
+	if rlm.Ready() {
 		wait = time.Until(rlm.refreshedAt().Add(min(streamDownAfter, rlm.pollingInterval)))
 	}
 	for retry.Sleep(ctx, wait) {
@@ -378,7 +379,7 @@ func (rlm *Realm) fallbackPoll(ctx context.Context) {
 		case err == nil:
 			policy.reset()
 			wait = jitter(rlm.pollingInterval)
-		case !rlm.hasSnapshot():
+		case !rlm.Ready():
 			wait = policy.delay(err)
 		default:
 			wait = max(jitter(rlm.pollingInterval), holdOff(err))
@@ -486,7 +487,7 @@ func parseRevision(s string) uint64 {
 
 // retrieveChamber fetches the chamber at path, with the server's revision of
 // it (0 when the server reports none).
-func (rlm *Realm) retrieveChamber(ctx context.Context, path string) (_ *Chamber, rev uint64, err error) {
+func (rlm *Realm) retrieveChamber(ctx context.Context, path string) (_ *receivedChamber, rev uint64, err error) {
 	ctx, span, end := rlm.traceRefresh(ctx, "retrieveChamber", path)
 	defer func() { end(err) }()
 
@@ -529,7 +530,7 @@ func (rlm *Realm) traceRefresh(ctx context.Context, name, path string) (context.
 // readChamberResponse reads a response envelope holding a chamber, of at
 // most maxChamberBytes, and the server's revision of it (0 when the server
 // reports none).
-func readChamberResponse(res *http.Response) (*Chamber, uint64, error) {
+func readChamberResponse(res *http.Response) (*receivedChamber, uint64, error) {
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxChamberBytes+1))
 	if err != nil {
 		return nil, 0, err
@@ -557,7 +558,7 @@ func readChamberResponse(res *http.Response) (*Chamber, uint64, error) {
 // value that is not an object, or an object without "rules", or whose
 // "rules" is null) is an error rather than an empty chamber, so a stray
 // payload never wipes out every flag.
-func decodeChamber(data []byte) (*Chamber, error) {
+func decodeChamber(data []byte) (*receivedChamber, error) {
 	var probe struct {
 		Rules json.RawMessage `json:"rules"`
 	}
@@ -567,11 +568,26 @@ func decodeChamber(data []byte) (*Chamber, error) {
 	return chamberFromRules(probe.Rules)
 }
 
-func chamberFromRules(rules json.RawMessage) (*Chamber, error) {
+// receivedChamber is a chamber the server sent.
+type receivedChamber struct {
+	Chamber
+	// digest identifies the JSON of its rules, whitespace aside, within this
+	// process: a chamber sent again has the same one. The server indents a
+	// read, and not a stream's events.
+	digest uint64
+}
+
+var digestSeed = maphash.MakeSeed()
+
+// chamberFromRules decodes rules, and compacts them in place.
+func chamberFromRules(rules json.RawMessage) (*receivedChamber, error) {
 	if rules == nil || bytes.Equal(rules, []byte("null")) {
 		return nil, errNotChamber
 	}
-	c := &Chamber{}
+	if err := rules.Compact(); err != nil {
+		return nil, err
+	}
+	c := &receivedChamber{digest: maphash.Bytes(digestSeed, rules)}
 	if err := json.Unmarshal(rules, &c.Rules); err != nil {
 		return nil, err
 	}

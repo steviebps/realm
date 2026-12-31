@@ -161,11 +161,13 @@ func (rlm *Realm) Ready() bool
 func (rlm *Realm) Subscribe(fn func()) (unsubscribe func())
 ```
 
-- Each subscription calls `fn` from a goroutine of its own, one call at a time.
+- Each subscription calls `fn` from a goroutine of its own, one call at a time,
+  which lasts only while there are calls to make.
   Changes during a call lead to one more. `fn` may therefore block, or call
   `Stop`.
-- To tell an unchanged chamber, each view keeps a digest of its rules as they
-  were received. It is computed when a view arrives, and never on a flag read.
+- To tell an unchanged chamber, each view keeps a digest of the JSON of its
+  rules, without the whitespace: the server indents a read, and not a stream's
+  events. It is computed when a view arrives, and never on a flag read.
 
 **TypeScript**
 
