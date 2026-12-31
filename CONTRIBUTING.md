@@ -23,10 +23,11 @@ make run            # start the server in dev mode on :8080
 ```
 
 `make run` uses `--dev` (in-memory bigcache storage, no config file). To run
-against real storage, write a config like `configs/realm.json` and start with:
+against real storage, start with the development config, which stores
+flags in `./.realm` and lets anyone who can reach the server change them:
 
 ```bash
-./realm server --config ./configs/realm.json
+./realm server --config ./configs/realm.dev.json
 ```
 
 Then use the CLI client against it:

@@ -69,6 +69,9 @@ func openTestBucket(t testing.TB, name string) Storage {
 // the test.
 func openBucket(t testing.TB, name string, conf map[string]string) Storage {
 	t.Helper()
+	if err := checkOptions(name, conf); err != nil {
+		t.Fatal(err)
+	}
 	s, err := StorageOptions[name](conf)
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)

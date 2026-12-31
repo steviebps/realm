@@ -10,7 +10,8 @@ run.
 
 1. Implement `storage.Storage`.
 2. Register it in `StorageOptions` (`pkg/storage/storage.go`), and in
-   `SourcableStorageOptions` if it can be a cache source.
+   `SourcableStorageOptions` if it can be a cache source. List every option
+   it reads in `optionNames` there: the server refuses any other.
 3. Add it to `backends` in `pkg/storage/backends_test.go`.
 4. A `Transactional` backend joins `transactionalBackends` in
    `pkg/storage/conformance_test.go`. One that several servers can share

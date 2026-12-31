@@ -13,6 +13,7 @@ linters:
     - forbidigo
     - nolintlint
     - revive
+    - gosec
   settings:
     # Only revive's rules on doc comments (CLAUDE.md, "Comment only what the
     # code cannot say").
@@ -23,6 +24,12 @@ linters:
             - disableStutteringCheck
             - checkPublicInterface
         - name: package-comments
+    gosec:
+      includes:
+        - G402 # unsafe TLS settings
+      config:
+        global:
+          nosec: true # ignore #nosec, which needs no reason: use //nolint:gosec
     nolintlint:
       require-explanation: true
       require-specific: true

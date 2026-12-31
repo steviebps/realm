@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -215,6 +216,8 @@ func (c *transactionalCacheable) Txn(ctx context.Context, checks []Check, ops []
 	return err
 }
 
+const defaultCache = "bigcache"
+
 // NewCacheableStorageWithConf creates the storage [StorageOptions] lists as
 // "cacheable": [NewCacheableStorage] over two backends, each a type of
 // [SourcableStorageOptions]. Options:
@@ -227,10 +230,7 @@ func (c *transactionalCacheable) Txn(ctx context.Context, checks []Check, ops []
 // [DefaultBigCacheLifeWindow]). boltdb cannot be both, as the two would open
 // the same database file.
 func NewCacheableStorageWithConf(conf map[string]string) (Storage, error) {
-	cache, ok := conf["cache"]
-	if !ok || cache == "" {
-		cache = "bigcache"
-	}
+	cache := cmp.Or(conf["cache"], defaultCache)
 	source := conf["source"]
 	if source == "" {
 		return nil, fmt.Errorf("'source' option for cacheable must be set")

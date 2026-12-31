@@ -163,6 +163,19 @@ func TestOpenAPIRoutes(t *testing.T) {
 	}
 }
 
+func TestRoutesAreNamed(t *testing.T) {
+	mux, _ := newContractServer(t)
+	for _, pattern := range mux.patterns {
+		path := pattern[strings.Index(pattern, "/"):]
+		if path == "/healthz" || path == "/readyz" {
+			continue // traced leaves the probes out
+		}
+		if routeOf(path) == "other" {
+			t.Errorf("routes has no name for %q", pattern)
+		}
+	}
+}
+
 // probeMethods are the methods TestOpenAPIMethods tries on each route. HEAD
 // is left out: Go's router serves it wherever it serves GET.
 var probeMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "QUERY", "LIST"}

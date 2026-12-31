@@ -15,13 +15,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
-// writeCert writes a self-signed certificate with the given serial number and
-// its key to dir, setting both files' modification time to mod.
-func writeCert(t *testing.T, dir string, serial int64, mod time.Time) (certFile, keyFile string) {
+// writeCert writes a self-signed certificate with the given serial number, for
+// hosts, and its key to dir, setting both files' modification time to mod.
+func writeCert(t *testing.T, dir string, serial int64, mod time.Time, hosts ...string) (certFile, keyFile string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -32,6 +33,7 @@ func writeCert(t *testing.T, dir string, serial int64, mod time.Time) (certFile,
 		Subject:      pkix.Name{CommonName: "realm.test"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     hosts,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -112,6 +114,26 @@ func TestCertReloader(t *testing.T) {
 	// a broken certificate stops startup
 	if _, err := newCertReloader(context.Background(), certFile, keyFile); err == nil {
 		t.Fatal("newCertReloader accepted a missing key")
+	}
+}
+
+func TestServerRefusesMisspelledConfig(t *testing.T) {
+	// maxStreams is invalid, so that a server that accepts the misspelling
+	// stops too, rather than hang the test
+	tests := []struct {
+		name, server, err string
+	}{
+		{"a field", `{"storage":"bigcache","maxStreams":-1,"inheritble":true}`, `unknown field "inheritble"`},
+		{"a field of auth", `{"storage":"bigcache","maxStreams":-1,"auth":{"secrte":"${REALM_SECRET}"}}`, `unknown field "secrte"`},
+		{"a storage option", `{"storage":"bigcache","maxStreams":-1,"options":{"life_windw":"1h"}}`, `no option "life_windw"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeConfig(t, filepath.Join(t.TempDir(), "realm.json"), `{"server":`+tt.server+`}`)
+			if err := runServer(testCmd(t, "--config", path)); err == nil || !strings.Contains(err.Error(), tt.err) {
+				t.Fatalf("runServer = %v, want an error saying %q", err, tt.err)
+			}
+		})
 	}
 }
 

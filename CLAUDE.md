@@ -26,7 +26,7 @@ binary is three things at once:
 
 - **Server** — stores flag definitions and serves them over HTTP at
   `/v1/chambers/…`, with an embedded React UI at `/ui/`.
-- **CLI** — `realm server` and `realm client {get,put,list,delete}`.
+- **CLI** — `realm server`, `realm health`, and `realm client {get,put,list,delete}`.
 - **Go SDK** — an importable library (`github.com/steviebps/realm/pkg`) that an
   application embeds to read flags, with a local snapshot kept current by
   streaming or polling.
@@ -61,7 +61,7 @@ examples, and tests; use generic terms (tenant, location, service).
 | Path | Role |
 |---|---|
 | `main.go` | Entry point → `cmd.Execute()` |
-| `cmd/` | Cobra CLI: `root.go`, `server.go`, `config.go`, `client*.go`, `generate.go` (`realm generate secret` / `admin-key` / `webhook-secret`) |
+| `cmd/` | Cobra CLI: `root.go`, `server.go`, `config.go`, `client*.go`, `health.go` (the image's health check), `generate.go` (`realm generate secret` / `admin-key` / `webhook-secret`) |
 | `pkg/` | Core domain + SDK (package `realm`): flags, targeting, constraints, chambers, and the `Realm` client with its snapshots and refresh. More: `pkg/CLAUDE.md` |
 | `pkg/storage/` | `Storage` interface + backends (`file`, `boltdb`, `bigcache`, `gcs`, `s3`, `postgres`, `etcd`) and the `cacheable` wrapper; `Chambers`, the one place chambers are read; `Update`, the one way to read-modify-write. More: `pkg/storage/CLAUDE.md` |
 | `internal/evaluations/` | The process-wide counters of `realm.flag.evaluations` (by flag and rule) that `pkg` and `http/evaluate.go` add to, observed when the meter provider collects; internal so SDK users cannot add to them. `evaluationstest/` collects them in tests |
@@ -103,7 +103,7 @@ make site-test    # lint, typecheck, build, and test the website
 make e2e          # build, then scripts/e2e.sh against a real server
 ```
 
-The server needs a config unless in dev mode: `realm server --config ./configs/realm.json`,
+The server needs a config unless in dev mode: `realm server --config ./configs/realm.dev.json`,
 `$REALM_CONFIG`, or a default location (`cmd/config.go` `findConfig`). The CLI
 reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
 
@@ -130,8 +130,9 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   `logicalPath`, `http/agent.go`; key and grant paths in `auth.scopePath`) and
   never unescaped twice; check `storage.IsReservedPath` on the canonical form.
   A path a caller names (a request's, a key's, a grant's, the CLI's) is
-  checked with `storage.ValidateChamberPath`, which refuses `..` and
-  whitespace; backends check their keys with `ValidatePath`.
+  checked with `storage.ValidateChamberPath`, which refuses `..`,
+  whitespace, and a path past `MaxChamberLevels` or `MaxChamberPathBytes`;
+  backends check their keys with `ValidatePath`.
 - **Lineages are built in one place.** `storage.Chambers` reads a chamber
   and the ancestors it consults (`Lineage`, `LineageFrom`); the inherited
   view (`Merge`), `Ancestry` (seals and constraints above), and `Resolve` all
@@ -261,6 +262,7 @@ user.
 | No bare `log`, `log/slog`, `fmt.Print*`, `print`, or `os.Stdout` / `os.Stderr` outside the loggers and `scripts/` | golangci-lint: depguard `logging`, forbidigo | `make lint` |
 | No assertion or mock library | golangci-lint: depguard `test-libraries` (a list: a library it does not name passes) | `make lint` |
 | Every exported Go name, interface method, and package has a doc comment that starts with the name (what it says is review's) | golangci-lint: revive `exported`, `package-comments` | `make lint` |
+| No Go `tls.Config` literal sets `InsecureSkipVerify`, or a `MinVersion` below TLS 1.2 (a field assigned later passes) | golangci-lint: gosec `G402` | `make lint` |
 | An exception to a check names the check and gives its reason, and one that excuses nothing is reported | nolintlint; sleepcheck; ESLint's `--report-unused-disable-directives` | `make lint`, `make sdk-test`, `make ui-test`, `make site-test` |
 | In `http/`, a failed request is answered by `respondErr`, and any other through `respond.go`, whose `handle…` functions take no status | golangci-lint: forbidigo, with the files that own a status in `.golangci.yml` and each other place under a `//nolint:forbidigo` with its reason | `make lint` |
 | In `http/`, storage changes only in `write.go` (chambers) and `meta.go` (`UpdateJSON` of metadata) | golangci-lint: forbidigo | `make lint` |
@@ -309,7 +311,8 @@ reason.
    why not. The review holds the change's tests to the Testing norms on
    time, waiting, and order.
 5. **Simplify** every change, of any size, with `/simplify`, after the
-   review's fixes.
+   review's fixes. Hold each comment the change adds to "Comment only what
+   the code cannot say", and delete those that fail it.
 6. **Verify**, after the review's fixes and the simplify pass:
    `make test-race` and `make lint` for a Go change, and
    `make stress PKG=… RUN=…` for each package whose tests it adds or edits;

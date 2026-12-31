@@ -27,6 +27,9 @@ func backends(t *testing.T) map[string]Storage {
 		confs["etcd"] = etcdtest.Options(t)
 	}
 	for name, conf := range confs {
+		if err := checkOptions(name, conf); err != nil {
+			t.Fatal(err)
+		}
 		s, err := StorageOptions[name](conf)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)

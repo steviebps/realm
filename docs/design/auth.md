@@ -169,9 +169,10 @@ chamber, and the compliance owner also changes the chambers beneath
   to start with such a grant; give the editor role on the paths instead.
 - **Paths are checked when the server starts,** as a key's path is checked
   when the key is created: realm adds missing slashes and drops empty and `.`
-  segments (`prod//tenants` is `/prod/tenants/`), and refuses `..`,
-  whitespace, and the reserved `/_realm/` prefix. It also refuses an empty path and an empty
-  list, which might mean every chamber or none: leave `paths` out to cover
+  segments (`prod//tenants` is `/prod/tenants/`), and refuses a path [no
+  chamber may have](../guide/flags.md#concepts) (with `..` or whitespace, too
+  deep, or too long) and the reserved `/_realm/` prefix. It also refuses an
+  empty path and an empty list, which might mean every chamber or none: leave `paths` out to cover
   every chamber, or write `"/"`. As everywhere in the config, it refuses
   unknown fields, so a misspelled `"path"` cannot quietly grant a role on
   every chamber.
