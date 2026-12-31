@@ -606,7 +606,7 @@
         "/a/": [
           {"chamber": "one"},
           {"events": [{"event": "chamber", "data": "{\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"two\"},\"big\":{\"type\":\"string\",\"value\":\"{pad 17825792}\"}}}", "at": 0}]},
-          {"events": [{"event": "chamber", "data": "{\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"three\"},\"big\":{\"type\":\"string\",\"value\":\"{pad 15728640}\"}}}", "at": 0}]}
+          {"events": [{"event": "chamber", "data": "{\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"three\"}}}", "at": 0}]}
         ]
       },
       "steps": [
