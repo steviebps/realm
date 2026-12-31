@@ -1,0 +1,261 @@
+{
+  "description": "What an SDK's client does as an application uses it, against a scripted server. Each case starts at 2000-01-01T00:00:00Z on the clock and takes its 'steps' in order. 'server' maps the path of a chamber (or, with a path template, of a subtree's root) to the responses its requests get, in order, whether they read or watch; the last one answers every request after it. A response is as refresh.json describes it, or 'hang': the request is never answered. Each step is one of these, and names the client it is about. 'new': make a client of 'path' or 'pathTemplate', which polls every 'pollingInterval' milliseconds, or streams without one, and whose requests time out after 'timeout' milliseconds, when given; 'refused' says the SDK must not make it. 'start': start the client, and wait for that to end; 'fails' says whether it reports a failure, and 'takes' how many milliseconds it must take (none, unless given). 'stop': stop it. 'pin': pin the chamber it holds. Clients pinned in one case are pinned for the same request. 'read': read the string flag 'flag' (msg, unless given) with 'default' as the caller's default, from the pin when 'pinned', and otherwise for a context with 'attributes'; 'serves' is the value it must return. 'validUntil': ask the client's pin how long its values hold; 'is' is the time it must give, and null means that no change is scheduled. 'reports': the client has reported 'count' failures since it was made. 'advance': let that many milliseconds pass. 'requests': the server has had that many requests, from every client.",
+  "cases": [
+    {
+      "name": "without a chamber, a getter returns the caller's default",
+      "server": {"/a/": [{"status": 503}, {"chamber": "a"}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"read": "a", "serves": "default"},
+        {"start": "a", "fails": true},
+        {"read": "a", "serves": "default"}
+      ]
+    },
+    {
+      "name": "a client whose start failed keeps trying, and serves the chamber once it arrives",
+      "server": {"/a/": [{"status": 503}, {"chamber": "a"}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"start": "a", "fails": true},
+        {"advance": 1000},
+        {"requests": 2},
+        {"read": "a", "serves": "a"}
+      ]
+    },
+    {
+      "name": "starting a started client reports how it stands, without another request",
+      "server": {"/a/": [{"status": 503}, {"chamber": "a"}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"start": "a", "fails": true},
+        {"start": "a", "fails": true},
+        {"requests": 1},
+        {"advance": 1000},
+        {"start": "a"},
+        {"requests": 2}
+      ]
+    },
+    {
+      "name": "a stopped client makes no requests, and serves what it holds",
+      "server": {"/a/": [{"chamber": "one"}, {"chamber": "two"}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 60000},
+        {"start": "a"},
+        {"stop": "a"},
+        {"advance": 3600000},
+        {"requests": 1},
+        {"read": "a", "serves": "one"}
+      ]
+    },
+    {
+      "name": "a stopped client can be started again",
+      "server": {"/a/": [{"chamber": "one"}, {"chamber": "two"}, {"chamber": "three"}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 60000},
+        {"start": "a"},
+        {"stop": "a"},
+        {"start": "a"},
+        {"read": "a", "serves": "two"},
+        {"advance": 66000},
+        {"read": "a", "serves": "three"}
+      ]
+    },
+    {
+      "name": "stopping a client that is not started does nothing",
+      "server": {"/a/": [{"chamber": "a"}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"stop": "a"},
+        {"start": "a"},
+        {"stop": "a"},
+        {"stop": "a"},
+        {"read": "a", "serves": "a"}
+      ]
+    },
+    {
+      "name": "a client with both a path and a template is refused",
+      "server": {},
+      "steps": [{"new": "a", "path": "/a/", "pathTemplate": "/a/{tenant}/", "refused": true}]
+    },
+    {
+      "name": "a getter returns the caller's default for a flag that is missing, or of another or an unknown type",
+      "server": {
+        "/a/": [{"body": "{\"data\":{\"rules\":{\"on\":{\"type\":\"boolean\",\"value\":true},\"later\":{\"type\":\"color\",\"value\":\"red\"}}}}"}]
+      },
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"start": "a"},
+        {"read": "a", "flag": "missing", "serves": "default"},
+        {"read": "a", "flag": "on", "serves": "default"},
+        {"read": "a", "flag": "later", "serves": "default"}
+      ]
+    },
+    {
+      "name": "a pin keeps its chamber while the client moves on",
+      "server": {"/a/": [{"chamber": "one"}, {"chamber": "two"}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 60000},
+        {"start": "a"},
+        {"pin": "a"},
+        {"advance": 66000},
+        {"read": "a", "pinned": true, "serves": "one"},
+        {"read": "a", "serves": "two"}
+      ]
+    },
+    {
+      "name": "a pin made before a chamber arrived reads the one the client holds",
+      "server": {"/a/": [{"chamber": "a"}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"pin": "a"},
+        {"read": "a", "pinned": true, "serves": "default"},
+        {"start": "a"},
+        {"read": "a", "pinned": true, "serves": "a"}
+      ]
+    },
+    {
+      "name": "a pin's values hold until a schedule next starts or ends",
+      "server": {
+        "/a/": [{"body": "{\"data\":{\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"a\",\"targeting\":[{\"value\":\"b\",\"schedule\":{\"start\":\"2000-01-01T00:01:00Z\",\"end\":\"2000-01-01T00:02:00Z\"}}]}}}}"}]
+      },
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"start": "a"},
+        {"pin": "a"},
+        {"validUntil": "a", "is": "2000-01-01T00:01:00Z"},
+        {"read": "a", "pinned": true, "serves": "a"},
+        {"advance": 60000},
+        {"read": "a", "pinned": true, "serves": "b"},
+        {"pin": "a"},
+        {"validUntil": "a", "is": "2000-01-01T00:02:00Z"},
+        {"advance": 60000},
+        {"pin": "a"},
+        {"validUntil": "a", "is": null}
+      ]
+    },
+    {
+      "name": "without a chamber, a pin's values hold no longer than now",
+      "server": {},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"pin": "a"},
+        {"validUntil": "a", "is": "2000-01-01T00:00:00Z"}
+      ]
+    },
+    {
+      "name": "a view a read says could not be built keeps the one held, and the others change",
+      "server": {
+        "/r/": [
+          {"body": "{\"data\":{\"chambers\":[{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root\"}}},{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x\"}}}]}}"},
+          {"body": "{\"data\":{\"chambers\":[{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root 2\"}}},{\"path\":\"/r/x/\",\"error\":\"could not be read\"}]}}"}
+        ]
+      },
+      "steps": [
+        {"new": "a", "pathTemplate": "/r/{tenant}/", "pollingInterval": 60000},
+        {"start": "a"},
+        {"read": "a", "attributes": {"tenant": "x"}, "serves": "x"},
+        {"advance": 66000},
+        {"read": "a", "attributes": {"tenant": "x"}, "serves": "x"},
+        {"read": "a", "attributes": {"tenant": "y"}, "serves": "root 2"}
+      ]
+    },
+    {
+      "name": "an entry without a path refuses the whole read",
+      "server": {
+        "/r/": [{"body": "{\"data\":{\"chambers\":[{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root\"}}},{\"rules\":{}}]}}"}]
+      },
+      "steps": [
+        {"new": "a", "pathTemplate": "/r/{tenant}/", "pollingInterval": 600000},
+        {"start": "a", "fails": true},
+        {"read": "a", "serves": "default"}
+      ]
+    },
+    {
+      "name": "a failure is reported when it starts, and not again at each retry",
+      "server": {"/a/": [{"chamber": "a"}, {"status": 503}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 60000},
+        {"start": "a"},
+        {"reports": "a", "count": 0},
+        {"advance": 66000},
+        {"reports": "a", "count": 1},
+        {"advance": 180000},
+        {"reports": "a", "count": 1}
+      ]
+    },
+    {
+      "name": "a read that is never answered is given up after 15 seconds",
+      "server": {"/a/": [{"hang": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"start": "a", "fails": true, "takes": 15000},
+        {"read": "a", "serves": "default"}
+      ]
+    },
+    {
+      "name": "a read whose answer never ends is given up after 15 seconds",
+      "server": {"/a/": [{"events": [], "silent": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"start": "a", "fails": true, "takes": 15000}
+      ]
+    },
+    {
+      "name": "a client's timeout bounds its reads",
+      "server": {"/a/": [{"hang": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000, "timeout": 2000},
+        {"start": "a", "fails": true, "takes": 2000}
+      ]
+    },
+    {
+      "name": "a timeout that is not positive means 15 seconds",
+      "server": {"/a/": [{"hang": true}], "/b/": [{"hang": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000, "timeout": 0},
+        {"start": "a", "fails": true, "takes": 15000},
+        {"stop": "a"},
+        {"new": "b", "path": "/b/", "pollingInterval": 600000, "timeout": -1},
+        {"start": "b", "fails": true, "takes": 15000}
+      ]
+    },
+    {
+      "name": "a stream that sends no headers is given up after 15 seconds, and tried again",
+      "server": {"/a/": [{"chamber": "a"}, {"hang": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/"},
+        {"start": "a"},
+        {"advance": 14999},
+        {"requests": 2},
+        {"advance": 1001},
+        {"requests": 3},
+        {"read": "a", "serves": "a"}
+      ]
+    },
+    {
+      "name": "a client's timeout bounds the wait for a stream's headers",
+      "server": {"/a/": [{"chamber": "a"}, {"hang": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "timeout": 2000},
+        {"start": "a"},
+        {"advance": 1999},
+        {"requests": 2},
+        {"advance": 1001},
+        {"requests": 3}
+      ]
+    },
+    {
+      "name": "a client's timeout does not bound a stream that is open",
+      "server": {"/a/": [{"chamber": "one"}, {"events": [{"event": "chamber", "chamber": "two", "at": 60000}]}]},
+      "steps": [
+        {"new": "a", "path": "/a/", "timeout": 2000},
+        {"start": "a"},
+        {"advance": 50000},
+        {"requests": 2},
+        {"read": "a", "serves": "one"},
+        {"advance": 10000},
+        {"read": "a", "serves": "two"}
+      ]
+    }
+  ]
+}

@@ -266,7 +266,8 @@ user.
 | The UI calls the API only through `request` | ESLint, `http/realm-ui/eslint.config.js` | `make ui-test` |
 | No non-null assertions in TypeScript | ESLint, both configs | `make sdk-test`, `make ui-test` |
 | Go types, `types.ts`, the wire schema, and `openapi.json` agree with each other and with the server | the suites `sdk/CLAUDE.md` names | `make test`, `make sdk-test`, `make ui-test`, `make e2e` |
-| The SDKs evaluate, resolve, and refresh alike | the cases of `sdk/conformance/`, run by both | `make test`, `make sdk-test` |
+| The SDKs evaluate, resolve, refresh, start, stop, and pin alike | the cases of `sdk/conformance/`, run by both | `make test`, `make sdk-test` |
+| A call added to one SDK's client says what the other SDKs do about it, in `sdk/conformance/api.json` | `TestAPIConformance`, `sdk/typescript/test/api-conformance.test.ts` | `make test`, `make sdk-test` |
 | Flag reads do not allocate | `testing.AllocsPerRun` tests in `pkg` and `internal/evaluations`; the `alloc-guard` agent for benchmarks | `make test` |
 | Go code is gofmt'd, and `go.mod` is tidy | golangci-lint's formatter; `go mod tidy -diff` | `make lint`; CI's `lint` job |
 | The README stays within 250 lines (whether a newcomer needs each is review's) | `TestReadmeLength`, `readme_test.go` | `make test` |

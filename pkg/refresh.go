@@ -2,6 +2,7 @@ package realm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -410,25 +411,22 @@ func (rlm *Realm) logStreamEnd(ctx context.Context, received bool, err error) {
 // first time. errNotStreaming means the server answered with the chamber (or
 // subtree) itself (it predates streaming), which has been applied.
 func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received bool, err error) {
-	// The connection is torn down when nothing arrives for streamIdleTimeout,
-	// including while waiting for the response headers.
-	parent := ctx
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	idle := time.AfterFunc(streamIdleTimeout, cancel)
-	defer idle.Stop()
-	idleErr := func(err error) error {
-		if parent.Err() == nil && ctx.Err() != nil {
-			return errStreamIdle
-		}
-		return err
-	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	ended := func(err error) error { return cmp.Or(context.Cause(ctx), err) }
+
+	// It bounds the reading of an answer that is not a stream too.
+	timeout := rlm.client.Timeout()
+	opening := time.AfterFunc(timeout, func() {
+		cancel(fmt.Errorf("the realm server did not respond within %v", timeout))
+	})
+	defer opening.Stop()
 
 	h := rlm.snap.stream()
 	version := rlm.snapshotVersion()
 	resp, err := h.open(ctx)
 	if err != nil {
-		return false, idleErr(err)
+		return false, ended(err)
 	}
 	defer resp.Body.Close()
 
@@ -440,11 +438,14 @@ func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received
 	}
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		if err := h.answered(ctx, resp, version); !errors.Is(err, errNotStreaming) {
-			return false, idleErr(err)
+			return false, ended(err)
 		}
 		return false, errNotStreaming
 	}
 
+	opening.Stop()
+	idle := time.AfterFunc(streamIdleTimeout, func() { cancel(errStreamIdle) })
+	defer idle.Stop()
 	err = readEvents(resp.Body, func() { idle.Reset(streamIdleTimeout) }, func(name, id string, data []byte) error {
 		ok, err := h.event(ctx, name, id, data)
 		if ok && !received {
@@ -456,7 +457,7 @@ func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received
 	if err == nil {
 		err = errStreamClosed
 	}
-	return received, idleErr(err)
+	return received, ended(err)
 }
 
 // applyEvent applies the chamber an event carries, at the server's revision
