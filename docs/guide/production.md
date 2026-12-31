@@ -82,8 +82,8 @@ As it starts, the server asks one member, and stops when that one is older.
 - etcd caps each transaction at `--max-txn-ops` operations (128 by default)
   and each request at `--max-request-bytes` (1.5 MiB). Deleting a chamber
   together with the chambers below it takes two or three operations per
-  chamber, so a large tree may need deleting in parts, or a higher limit. A
-  change over either limit is refused with 413, and nothing is written.
+  chamber, so a large tree may need deleting in parts, or a higher limit.
+  A change over either limit is refused with 413, and nothing is written.
 - If the cluster compacts away revisions a replica's watch still needed, every
   stream re-reads its chamber.
 - Turn on etcd's automatic compaction, for example with
@@ -221,6 +221,10 @@ Request bodies are limited to 4 MiB (evaluation contexts to 64 KiB, or 8 KiB for
 a stream). Request headers must arrive within 10 seconds, and the rest of a request within the
 10-second request timeout. A client has 60 seconds, from the start of its
 request, to take the response.
+
+When storage does not answer within the request timeout, the server returns 503
+with `Retry-After`. A write that gets one may have been made all the same: read
+the chamber, or send the write with `If-Match`, before you repeat it.
 
 realm does not limit how many streams or requests one client makes. Anyone with
 a published evaluate key can open evaluation streams until they hold all that

@@ -190,7 +190,6 @@ func openStream(ctx context.Context, w http.ResponseWriter, drain StreamDrain, s
 	}
 	signals, unsubscribe, ok := subscribe()
 	if !ok {
-		w.Header().Set("Retry-After", "5")
 		respondErr(ctx, w, withStatus(http.StatusServiceUnavailable, errors.New("too many open streams; try again later")))
 		return nil
 	}

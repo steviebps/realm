@@ -57,13 +57,18 @@ func bodyError(err error) error {
 	return withStatus(http.StatusBadRequest, err)
 }
 
+// storageTimeoutMessage is what the caller of a request that ran out of time
+// is told.
+const storageTimeoutMessage = "the storage did not answer in time; if this was a change, it may have been made"
+
 // errorStatus returns the status of the response to a request that failed
 // with err: the status err carries (withStatus), else the status of the
 // first of these it is: a refusal of the principal (403), a write's failed
 // precondition (412), a request that cannot be served as made (400), a
-// change made under it, or an access change the access log refuses (409), a missing chamber or record (404), a value
-// too large to store or read (413). Anything else, a chamber that cannot be
-// parsed included, is a server error (500). It is 200 when err is nil.
+// change made under it, or an access change the access log refuses (409), a
+// missing chamber or record (404), a value too large to store or read (413), a
+// deadline that passed (503). Anything else, a chamber that cannot be parsed
+// included, is a server error (500). It is 200 when err is nil.
 func errorStatus(err error) int {
 	var se *statusError
 	var fe *forbiddenError
@@ -92,6 +97,8 @@ func errorStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, storage.ErrTooLarge), errors.Is(err, storage.ErrSubtreeTooLarge):
 		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, context.DeadlineExceeded):
+		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
 	}
@@ -144,6 +151,8 @@ func errorMessage(p *auth.Principal, status int, err error) string {
 		return nf.Error()
 	case serverError, errors.Is(err, os.ErrNotExist):
 		return http.StatusText(status)
+	case errors.Is(err, context.DeadlineExceeded):
+		return storageTimeoutMessage
 	}
 	return err.Error()
 }
@@ -152,12 +161,17 @@ func errorMessage(p *auth.Principal, status int, err error) string {
 // response started: with errorStatus(err), and what the request's principal
 // may be told of err (errorMessage). It marks the request's span as failed,
 // counts the error, and notes err for the request's access log line, which
-// logs server errors in full (see noteFailure).
+// logs server errors in full (see noteFailure). A 503 carries Retry-After, the
+// caller's when it set one.
 func respondErr(ctx context.Context, w http.ResponseWriter, err error) {
 	status := errorStatus(err)
+	msg := errorMessage(auth.FromContext(ctx), status, err)
+	if h := w.Header(); status == http.StatusServiceUnavailable && h.Get("Retry-After") == "" {
+		h.Set("Retry-After", "5")
+	}
 	trace.SpanFromContext(ctx).SetStatus(codes.Error, err.Error())
 	noteFailure(ctx, status, err)
-	writeError(ctx, w, status, errorMessage(auth.FromContext(ctx), status, err))
+	writeError(ctx, w, status, msg)
 }
 
 // writeError writes an error response with status saying msg, and counts it.

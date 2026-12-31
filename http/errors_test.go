@@ -45,6 +45,7 @@ func TestErrorStatus(t *testing.T) {
 		{"a broken chamber", broken, http.StatusInternalServerError},
 		{"a broken chamber above a write", withStatus(http.StatusConflict, broken), http.StatusConflict},
 		{"an outage", errors.New("unreachable"), http.StatusInternalServerError},
+		{"storage too slow", fmt.Errorf("get: %w", context.DeadlineExceeded), http.StatusServiceUnavailable},
 		{"a body that came late", bodyError(fmt.Errorf("read: %w", os.ErrDeadlineExceeded)), http.StatusRequestTimeout},
 		{"a body too large", bodyError(&http.MaxBytesError{Limit: 10}), http.StatusRequestEntityTooLarge},
 		{"a body that is not JSON", bodyError(io.ErrUnexpectedEOF), http.StatusBadRequest},
@@ -74,6 +75,7 @@ func TestRespondErr(t *testing.T) {
 		{"a missing file says only so", auth.Anonymous, fmt.Errorf("open /var/x: %w", os.ErrNotExist), http.StatusNotFound, "Not Found"},
 		{"a server error hides its cause", auth.Anonymous, errors.New("dial tcp 10.0.0.1: refused"), http.StatusInternalServerError, "Internal Server Error"},
 		{"a 503 says when to retry", auth.Anonymous, withStatus(http.StatusServiceUnavailable, errors.New("try again later")), http.StatusServiceUnavailable, "try again later"},
+		{"storage too slow, without its cause", auth.Anonymous, fmt.Errorf("dial tcp 10.0.0.1: %w", context.DeadlineExceeded), http.StatusServiceUnavailable, storageTimeoutMessage},
 		{"a broken chamber, to one who may read it", auth.Anonymous, broken, http.StatusInternalServerError, broken.Error()},
 		{"a broken chamber, to one who may not", below, broken, http.StatusInternalServerError, "Internal Server Error"},
 		{"a write below a broken chamber, to one who may read it", auth.Anonymous, withStatus(http.StatusConflict, broken), http.StatusConflict, broken.Error()},
@@ -97,6 +99,9 @@ func TestRespondErr(t *testing.T) {
 			}
 			if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 				t.Errorf("Content-Type %q", ct)
+			}
+			if after := rec.Header().Get("Retry-After"); (after != "") != (tt.status == http.StatusServiceUnavailable) {
+				t.Errorf("Retry-After %q with status %d, want one with a 503 only", after, tt.status)
 			}
 		})
 	}
