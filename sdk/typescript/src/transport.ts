@@ -527,10 +527,8 @@ export class Transport {
           if (!isEventStream(res)) {
             // A server that predates streaming ignores ?watch=true and
             // answers with the data. Anything else (a proxy's sign-in page,
-            // say) is closed: an unread body holds its connection open, and
-            // a browser has only six per server over HTTP/1.1.
+            // say) is closed unread, as d is disposed.
             if (res.headers.get('Content-Type')?.includes('json')) answer = await readJSON(res, feed.maxBytes);
-            else res.body?.cancel().catch(() => {});
           }
         } catch (e) {
           throw d.expired() ? d.error() : e;
@@ -742,9 +740,10 @@ export function pollingInterval(interval: number | undefined, fallback: number):
   return typeof interval === 'number' && interval > 0 ? Math.max(interval, limits.minPollingInterval) : fallback;
 }
 
-// isEventStream reports whether res is an event stream, with a body to read it from.
+// isEventStream reports whether res is an event stream, with a body to read it
+// from: a web stream, which node-fetch's is not.
 function isEventStream(res: Response): res is Response & { body: NonNullable<Response['body']> } {
-  return !!res.body && !!res.headers.get('Content-Type')?.startsWith('text/event-stream');
+  return typeof res.body?.getReader === 'function' && !!res.headers.get('Content-Type')?.startsWith('text/event-stream');
 }
 
 // reported returns the revision (see parseRevision) and the position the
@@ -785,10 +784,7 @@ async function readText(res: Response, max: number): Promise<string | undefined>
     const { value, done } = await reader.read();
     if (done) return text + decoder.decode();
     size += value.byteLength;
-    if (size > max) {
-      reader.cancel().catch(() => {});
-      return undefined;
-    }
+    if (size > max) return undefined;
     text += decoder.decode(value, { stream: true });
   }
 }
@@ -824,7 +820,11 @@ interface Deadline {
   error(): RealmError;
   /** Stops the clock; the signal still follows its parent. */
   clear(): void;
-  /** Stops the clock and detaches from the parent signal. */
+  /**
+   * Stops the clock, detaches from the parent signal, and aborts: a response
+   * left unread holds its connection open, and a browser has only six per
+   * server over HTTP/1.1.
+   */
   dispose(): void;
 }
 
@@ -854,6 +854,7 @@ function deadline(ms: number, parent?: AbortSignal): Deadline {
     dispose() {
       clear();
       parent?.removeEventListener('abort', follow);
+      controller.abort();
     },
   };
 }

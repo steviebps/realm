@@ -713,22 +713,25 @@
       ]
     },
     {
-      "name": "a streamed view over 16 MiB ends the stream, and a poll brings the others' changes",
+      "name": "a streamed view over 16 MiB ends the stream, and the views held stay",
       "server": {
         "/r/": [
           {"body": "{\"data\":{\"chambers\":[{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root\"}}},{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x\"}}}]}}"},
           {"events": [{"event": "chamber", "data": "{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root 2\"}}}", "at": 0}, {"event": "chamber", "data": "{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x 2\"},\"big\":{\"type\":\"string\",\"value\":\"{pad 17825792}\"}}}", "at": 0}, {"event": "synced", "data": "{\"chambers\":2}", "at": 0}]},
-          {"events": [{"event": "chamber", "data": "{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root 2\"}}}", "at": 0}, {"event": "chamber", "data": "{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x 2\"},\"big\":{\"type\":\"string\",\"value\":\"{pad 17825792}\"}}}", "at": 0}, {"event": "synced", "data": "{\"chambers\":2}", "at": 0}]},
-          {"events": [{"event": "chamber", "data": "{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root 2\"}}}", "at": 0}, {"event": "chamber", "data": "{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x 2\"},\"big\":{\"type\":\"string\",\"value\":\"{pad 17825792}\"}}}", "at": 0}, {"event": "synced", "data": "{\"chambers\":2}", "at": 0}]},
-          {"body": "{\"data\":{\"chambers\":[{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root 3\"}}},{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x 2\"},\"big\":{\"type\":\"string\",\"value\":\"{pad 17825792}\"}}}]}}"}
+          {"events": [{"event": "chamber", "data": "{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root 3\"}}}", "at": 0}, {"event": "chamber", "data": "{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x 3\"}}}", "at": 0}, {"event": "synced", "data": "{\"chambers\":2}", "at": 0}]}
         ]
       },
       "steps": [
-        {"new": "a", "pathTemplate": "/r/{tenant}/", "pollingInterval": 60000},
+        {"new": "a", "pathTemplate": "/r/{tenant}/"},
         {"start": "a"},
-        {"advance": 180000},
+        {"advance": 400},
+        {"requests": 2},
+        {"read": "a", "serves": "root"},
+        {"read": "a", "attributes": {"tenant": "x"}, "serves": "x"},
+        {"advance": 1600},
+        {"requests": 3},
         {"read": "a", "serves": "root 3"},
-        {"read": "a", "attributes": {"tenant": "x"}, "serves": "x"}
+        {"read": "a", "attributes": {"tenant": "x"}, "serves": "x 3"}
       ]
     }
   ]

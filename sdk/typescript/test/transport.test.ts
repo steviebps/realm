@@ -125,8 +125,14 @@ describe('Transport.request', () => {
   });
 
   const response = '{"data":"ü"}'; // thirteen bytes
-  const request = (res: Response, maxBytes: number) =>
-    new Transport({ address: 'http://realm.test', fetch: fetchFrom(() => res) }).request(
+  const request = (res: Response, maxBytes: number, answered?: (signal: AbortSignal) => void) =>
+    new Transport({
+      address: 'http://realm.test',
+      fetch: fetchFrom((_url, init) => {
+        answered?.(defined(init?.signal ?? undefined));
+        return res;
+      }),
+    }).request(
       'chambers',
       { method: 'GET' },
       undefined,
@@ -137,13 +143,12 @@ describe('Transport.request', () => {
   it('refuses a response larger than maxBytes, without reading the rest', async () => {
     await expect(request(new Response(response), 13)).resolves.toMatchObject({ data: 'ü' });
 
-    const cancel = vi.fn();
+    let signal: AbortSignal | undefined;
     const endless = new ReadableStream<Uint8Array>({
       pull: (c) => c.enqueue(new TextEncoder().encode('{"data":')),
-      cancel,
     });
-    await expect(request(new Response(endless), 12)).rejects.toThrow('the response is larger than 12 bytes');
-    expect(cancel).toHaveBeenCalled();
+    await expect(request(new Response(endless), 12, (s) => (signal = s))).rejects.toThrow('the response is larger than 12 bytes');
+    expect(signal?.aborted).toBe(true);
   });
 
   it.each([

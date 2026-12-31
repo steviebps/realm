@@ -942,6 +942,27 @@ describe('refreshing', () => {
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'the server did not return an event stream' }));
   });
 
+  it('closes a stream whose body is not a web stream, as node-fetch answers', async () => {
+    const watches: AbortSignal[] = [];
+    const onError = errorSpy();
+    const client = new ServerClient({
+      address: 'http://realm.test',
+      path: '/',
+      onError,
+      fetch: fetchFrom((url, init) => {
+        if (!url.searchParams.has('watch')) return Response.json({ data: betaOn });
+        watches.push(defined(init?.signal ?? undefined));
+        const res = new Response(null, { headers: { 'Content-Type': 'text/event-stream' } });
+        return Object.defineProperty(res, 'body', { value: { pipe: () => {} } });
+      }),
+    });
+    cleanup.push(() => client.stop());
+    await client.start();
+    await vi.waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'the server did not return an event stream' }));
+    await vi.waitFor(() => expect(watches[0]?.aborted).toBe(true));
+  });
+
   it('reports a failure that repeats once, until a refresh succeeds', async () => {
     const realm = await setup();
     const onError = errorSpy();
