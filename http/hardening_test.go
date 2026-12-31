@@ -250,8 +250,8 @@ func TestStorageFailuresAreNotMissingChambers(t *testing.T) {
 }
 
 // TestRefusedPathsAreBadRequests checks that every route that takes a chamber
-// path refuses one with whitespace, too many levels, or too many bytes, saying
-// why, even where a chamber is stored.
+// path refuses one that [storage.ValidateChamberPath] does, saying why, even
+// where a chamber is stored.
 func TestRefusedPathsAreBadRequests(t *testing.T) {
 	const chamber = `{"rules":{}}`
 	stg := newBigCache(t)
@@ -260,6 +260,8 @@ func TestRefusedPathsAreBadRequests(t *testing.T) {
 	paths := []struct{ name, path, want string }{
 		{"whitespace", "/a%20b/", "invalid path: it cannot contain whitespace"},
 		{"only whitespace", "/%20", "invalid path: it cannot contain whitespace"},
+		{"a control character", "/a%00b/", "invalid path: it cannot contain control characters"},
+		{"invalid UTF-8", "/a%ffb/", "invalid path: it is not valid UTF-8"},
 		{"too deep", deep, "invalid path: it has 11 levels, more than the 10 allowed"},
 		{"too long", long, "invalid path: it is 513 bytes long, more than the 512 allowed"},
 	}

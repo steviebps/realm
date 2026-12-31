@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/steviebps/realm/utils"
 )
@@ -116,15 +117,22 @@ const (
 )
 
 // ValidateChamberPath ensures path, a chamber's as a caller names it, is one
-// ValidatePath allows, holds no whitespace, as Unicode defines it (names that
-// differ only in spaces read alike), and is within MaxChamberLevels and
-// MaxChamberPathBytes. Its error wraps ErrInvalidPath.
+// ValidatePath allows, is valid UTF-8, holds no whitespace, as Unicode defines
+// it (names that differ only in spaces read alike), nor control characters, and
+// is within MaxChamberLevels and MaxChamberPathBytes. Its error wraps
+// ErrInvalidPath.
 func ValidateChamberPath(path string) error {
 	if err := ValidatePath(path); err != nil {
 		return err
 	}
 	if strings.ContainsFunc(path, unicode.IsSpace) {
 		return fmt.Errorf("%w: it cannot contain whitespace", ErrInvalidPath)
+	}
+	if strings.ContainsFunc(path, unicode.IsControl) {
+		return fmt.Errorf("%w: it cannot contain control characters", ErrInvalidPath)
+	}
+	if !utf8.ValidString(path) {
+		return fmt.Errorf("%w: it is not valid UTF-8", ErrInvalidPath)
 	}
 	canonical := utils.CanonicalPath(path)
 	if n := strings.Count(canonical, "/") - 1; n > MaxChamberLevels {

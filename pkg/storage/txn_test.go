@@ -103,7 +103,7 @@ func TestValidateChamberPath(t *testing.T) {
 			t.Errorf("ValidateChamberPath(%q) = %v, want nil", p, err)
 		}
 	}
-	for _, p := range []string{"/a/../b/", " ", "/ /", "/a /", "/ a/", "/a b/", "/a\tb/", "/a\n", "/a\u00a0b/", "/a\u3000/"} {
+	for _, p := range []string{"/a/../b/", " ", "/ /", "/a /", "/ a/", "/a b/", "/a\tb/", "/a\n", "/a\u00a0b/", "/a\u3000/", "/a\x00b/", "/a\x1bb/", "/a\x7fb/", "/a\u0080b/", "/a\xffb/", "/caf\xc3/"} {
 		if err := ValidateChamberPath(p); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("ValidateChamberPath(%q) = %v, want an error wrapping ErrInvalidPath", p, err)
 		}
