@@ -386,6 +386,10 @@ mutex. Reads (`Bool`/`String`/`Float64`/`CustomValue`) pull the snapshot (and an
   does not return an event stream (detected via `Content-Type`).
 - **Polling (`WithStreaming(false)`)** — refetch on a ticker (`DefaultPollingInterval = 15m`).
 
+`Realm.Subscribe` tells an application when the flags it reads change. Each
+view keeps a digest of its rules, so a chamber sent again after a reconnect
+replaces the snapshot without telling anyone ([design](design/sdks.md#changes)).
+
 **Path templates.** Instead of one path, the SDK can take a template whose
 segments may be placeholders named after attributes
 (`WithPathTemplate("/prod/tenants/{tenantId}/{locationId}/")`, parsed in

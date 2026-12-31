@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,6 +51,14 @@ type clientStep struct {
 	Attributes map[string]string `json:"attributes"`
 	Serves     string            `json:"serves"`
 
+	Ready  string `json:"ready"`
+	Answer bool   `json:"answer"`
+
+	Subscribe   string   `json:"subscribe"`
+	Unsubscribe string   `json:"unsubscribe"`
+	Told        string   `json:"told"`
+	Served      []string `json:"served"`
+
 	ValidUntil string    `json:"validUntil"`
 	Is         time.Time `json:"is"`
 
@@ -89,16 +98,43 @@ func readContract(t *testing.T, name string, v any) {
 	}
 }
 
-// caseClient is a client a case made, and where it logs.
+// caseClient is a client a case made, where it logs, and its subscription.
 type caseClient struct {
 	*Realm
-	log *syncBuffer
+	log         *syncBuffer
+	unsubscribe func()
+
+	mu sync.Mutex
+	// served is what the listener read each time it was called.
+	served []string
+}
+
+// subscribe subscribes a listener that reads msg for a context with
+// attributes.
+func (c *caseClient) subscribe(attributes map[string]string) {
+	c.unsubscribe = c.Subscribe(func() {
+		got, _ := c.String(evaluating(attributes), "msg", "default")
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.served = append(c.served, got)
+	})
+}
+
+func (c *caseClient) told() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.served)
+}
+
+// evaluating returns a context that pins nothing and has attributes.
+func evaluating(attributes map[string]string) context.Context {
+	return context.WithValue(context.Background(), EvaluationContextKey, EvaluationContext{Attributes: attributes})
 }
 
 func runClientCase(t *testing.T, tc clientCase) {
 	srv := &pathServer{t: t, responses: tc.Server}
-	clients := map[string]caseClient{}
-	get := func(name string) caseClient {
+	clients := map[string]*caseClient{}
+	get := func(name string) *caseClient {
 		c, ok := clients[name]
 		if !ok {
 			t.Fatalf("the case has no client %q", name)
@@ -118,7 +154,7 @@ func runClientCase(t *testing.T, tc clientCase) {
 			}
 			if err == nil {
 				defer rlm.Stop()
-				clients[s.New] = caseClient{rlm, log}
+				clients[s.New] = &caseClient{Realm: rlm, log: log}
 			}
 		case s.Start != "":
 			began := time.Now()
@@ -135,11 +171,26 @@ func runClientCase(t *testing.T, tc clientCase) {
 		case s.Read != "":
 			ctx := pinned
 			if !s.Pinned {
-				ctx = context.WithValue(context.Background(), EvaluationContextKey, EvaluationContext{Attributes: s.Attributes})
+				ctx = evaluating(s.Attributes)
 			}
 			flag := cmp.Or(s.Flag, "msg")
 			if got, err := get(s.Read).String(ctx, flag, "default"); got != s.Serves {
 				t.Errorf("step %d: %s is %q (%v), want %q", i+1, flag, got, err, s.Serves)
+			}
+		case s.Ready != "":
+			if got := get(s.Ready).Ready(); got != s.Answer {
+				t.Errorf("step %d: Ready is %v, want %v", i+1, got, s.Answer)
+			}
+		case s.Subscribe != "":
+			c := get(s.Subscribe)
+			c.subscribe(s.Attributes)
+			defer c.unsubscribe()
+		case s.Unsubscribe != "":
+			get(s.Unsubscribe).unsubscribe()
+		case s.Told != "":
+			synctest.Wait()
+			if got := get(s.Told).told(); !slices.Equal(got, s.Served) {
+				t.Errorf("step %d: the listener read %q, want %q", i+1, got, s.Served)
 			}
 		case s.ValidUntil != "":
 			if got := get(s.ValidUntil).ValidUntil(pinned); !got.Equal(s.Is) {

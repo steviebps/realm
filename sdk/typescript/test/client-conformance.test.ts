@@ -15,6 +15,10 @@ type Step =
   | { stop: string }
   | { pin: string }
   | { read: string; flag?: string; pinned?: boolean; attributes?: Record<string, string>; serves: string }
+  | { ready: string; answer: boolean }
+  | { subscribe: string; attributes?: Record<string, string> }
+  | { unsubscribe: string }
+  | { told: string; served: string[] }
   | { validUntil: string; is: string | null }
   | { reports: string; count: number }
   | { advance: number }
@@ -31,7 +35,14 @@ const { cases } = JSON.parse(readFileSync(new URL('../../conformance/client.json
 };
 
 describe('client conformance (sdk/conformance/client.json)', () => {
-  const clients = new Map<string, { client: ServerClient; onError: ReturnType<typeof errorSpy> }>();
+  interface CaseClient {
+    client: ServerClient;
+    onError: ReturnType<typeof errorSpy>;
+    unsubscribe?: () => void;
+    // what the listener read each time it was called
+    served: string[];
+  }
+  const clients = new Map<string, CaseClient>();
   const get = (name: string) => defined(clients.get(name));
   afterEach(() => {
     for (const { client } of clients.values()) client.stop();
@@ -67,7 +78,7 @@ describe('client conformance (sdk/conformance/client.json)', () => {
             fetch,
           });
         if (step.refused) expect(make, at).toThrow(TypeError);
-        else clients.set(step.new, { client: make(), onError });
+        else clients.set(step.new, { client: make(), onError, served: [] });
       } else if ('start' in step) {
         const { fails = false, takes = 0 } = step;
         const began = Date.now();
@@ -85,6 +96,16 @@ describe('client conformance (sdk/conformance/client.json)', () => {
           ? defined(pins.get(step.read)).string(flag, 'default')
           : get(step.read).client.string(flag, { attributes }, 'default');
         expect(got, `${at}: ${flag}`).toBe(step.serves);
+      } else if ('ready' in step) {
+        expect(get(step.ready).client.isReady(), at).toBe(step.answer);
+      } else if ('subscribe' in step) {
+        const c = get(step.subscribe);
+        const { attributes } = step;
+        c.unsubscribe = c.client.subscribe(() => c.served.push(c.client.string('msg', { attributes }, 'default')));
+      } else if ('unsubscribe' in step) {
+        defined(get(step.unsubscribe).unsubscribe)();
+      } else if ('told' in step) {
+        expect(get(step.told).served, at).toEqual(step.served);
       } else if ('validUntil' in step) {
         const want = step.is === null ? undefined : new Date(step.is);
         expect(defined(pins.get(step.validUntil)).validUntil(), at).toEqual(want);

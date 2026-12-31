@@ -16,18 +16,14 @@
     {
       "name": "readiness",
       "does": "Says whether a chamber, or a subtree, has ever arrived.",
-      "typescript": ["ServerClient.isReady"],
-      "without": {
-        "go": {"open": "https://github.com/steviebps/realm/issues/365"}
-      }
+      "go": ["Realm.Ready"],
+      "typescript": ["ServerClient.isReady"]
     },
     {
       "name": "changes",
       "does": "Tells the application when the values it reads may have changed.",
-      "typescript": ["ServerClient.subscribe"],
-      "without": {
-        "go": {"open": "https://github.com/steviebps/realm/issues/365"}
-      }
+      "go": ["Realm.Subscribe"],
+      "typescript": ["ServerClient.subscribe"]
     },
     {
       "name": "boolean flags",

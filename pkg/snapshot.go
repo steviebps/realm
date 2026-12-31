@@ -43,6 +43,8 @@ type viewSet struct {
 	version uint64
 	// refreshed is when the views last changed.
 	refreshed time.Time
+	// listeners are told when the flags the views serve change.
+	listeners listeners
 }
 
 // viewState is what a viewSet holds, for edit and editIf to change.
@@ -54,6 +56,9 @@ type viewState struct {
 	// position is how far through the server's changes the views of a subtree
 	// are complete (see api.PositionHeader), or empty when that is not known.
 	position string
+	// flagsChanged reports that the flags served changed during an edit: a
+	// chamber sent again changes the views, but not its flags.
+	flagsChanged bool
 }
 
 // viewChange is what a chamber or deleted event of a subtree stream makes of
@@ -71,13 +76,41 @@ func (st *viewState) apply(c viewChange) bool {
 	_, known := st.views[c.path]
 	switch {
 	case c.deleted:
+		st.noteFlags(c.path, nil)
 		delete(st.views, c.path)
 		return known
 	case c.view == nil && known:
 		return false
 	}
+	st.noteFlags(c.path, c.view)
 	st.views[c.path] = c.view
 	return true
+}
+
+// replace replaces every view. The first views always count as a change of
+// flags, even when they hold none.
+func (st *viewState) replace(views map[string]*ChamberEntry) {
+	if st.views == nil {
+		st.flagsChanged = true
+	}
+	for path := range st.views {
+		st.noteFlags(path, views[path])
+	}
+	for path, view := range views {
+		st.noteFlags(path, view)
+	}
+	st.views = views
+}
+
+// noteFlags notes whether view, nil for none, serves other flags than the
+// view held for path. Call it before replacing that one.
+func (st *viewState) noteFlags(path string, view *ChamberEntry) {
+	held := st.views[path]
+	if held == nil || view == nil {
+		st.flagsChanged = st.flagsChanged || held != view
+		return
+	}
+	st.flagsChanged = st.flagsChanged || held.digest != view.digest
 }
 
 // currentPosition returns the views' position, or "" when they have none.
@@ -152,13 +185,18 @@ func (s *viewSet) editIf(version uint64, fn func(held *viewState) bool) bool {
 	return s.apply(fn)
 }
 
-// apply applies fn. s.mu must be held.
+// apply applies fn, and tells the listeners when the flags served changed.
+// s.mu must be held, so a listener reads the new views, however soon it does.
 func (s *viewSet) apply(fn func(held *viewState) bool) bool {
+	s.flagsChanged = false
 	if !fn(&s.viewState) {
 		return false
 	}
 	s.version++
 	s.refreshed = time.Now()
+	if s.flagsChanged {
+		s.listeners.notify()
+	}
 	return true
 }
 
@@ -190,10 +228,10 @@ func (s *chamberSnapshot) fetch(ctx context.Context, version uint64) error {
 // unknown). With version, c was fetched while the snapshot was at *version,
 // and replaces nothing if the snapshot has changed since: a newer chamber
 // (from the stream, say) arrived while c was in flight.
-func (s *chamberSnapshot) set(ctx context.Context, c *Chamber, rev uint64, version *uint64) {
+func (s *chamberSnapshot) set(ctx context.Context, c *receivedChamber, rev uint64, version *uint64) {
 	entry := s.rlm.newView(s.path, c, rev)
 	replace := func(held *viewState) bool {
-		held.views = map[string]*ChamberEntry{s.path: entry}
+		held.replace(map[string]*ChamberEntry{s.path: entry})
 		return true
 	}
 	if version == nil {
@@ -252,7 +290,8 @@ func (s *subtreeSnapshot) setIf(ctx context.Context, read subtreeRead, version u
 				m[v.path] = held.views[v.path]
 			}
 		}
-		held.views, held.position = m, read.position
+		held.replace(m)
+		held.position = read.position
 		return true
 	})
 	if !applied {

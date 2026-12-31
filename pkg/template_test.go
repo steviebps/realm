@@ -64,12 +64,12 @@ func templateRealm(t testing.TB, template string, paths []string, options ...Rea
 	if paths != nil {
 		views := make(map[string]*ChamberEntry, len(paths))
 		for i, p := range paths {
-			c := &Chamber{Rules: map[string]*Flag{
+			c := Chamber{Rules: map[string]*Flag{
 				"msg":  {Rule: &Rule{Type: "string", Value: p}},
 				"on":   {Rule: &Rule{Type: "boolean", Value: true}},
 				"rate": {Rule: &Rule{Type: "number", Value: float64(i)}},
 			}}
-			views[p] = rlm.newView(p, c, uint64(100+i))
+			views[p] = rlm.newView(p, &receivedChamber{Chamber: c}, uint64(100+i))
 		}
 		holdViews(rlm, views)
 	}
@@ -241,7 +241,7 @@ func TestSubtreeContexts(t *testing.T) {
 			t.Errorf("err = %v, want ErrChamberEmpty", err)
 		}
 		// the context pinned nothing, so it resolves once views arrive
-		holdViews(empty, map[string]*ChamberEntry{"/prod/tenants/t-1/": empty.newView("/prod/tenants/t-1/", &Chamber{Rules: map[string]*Flag{}}, 0)})
+		holdViews(empty, map[string]*ChamberEntry{"/prod/tenants/t-1/": empty.newView("/prod/tenants/t-1/", &receivedChamber{}, 0)})
 		if got := empty.ChamberPath(ctx); got != "/prod/tenants/t-1/" {
 			t.Errorf("after a load: ChamberPath = %q", got)
 		}
@@ -277,7 +277,7 @@ func TestValidUntil(t *testing.T) {
 			"/prod/tenants/t-1/": scheduled(time.Hour, 3*time.Hour),
 			"/prod/tenants/t-2/": scheduled(2*time.Hour, 4*time.Hour),
 		} {
-			views[path] = rlm.newView(path, c, 0)
+			views[path] = rlm.newView(path, &receivedChamber{Chamber: *c}, 0)
 		}
 		holdViews(rlm, views)
 		contexts := map[string]context.Context{"t-1": tenant("t-1"), "t-2": tenant("t-2"), "t-3": tenant("t-3")}
@@ -312,7 +312,7 @@ func TestSingleChamberPath(t *testing.T) {
 	if got := rlm.ChamberPath(context.Background()); got != "" {
 		t.Errorf("before a load: ChamberPath = %q, want none", got)
 	}
-	rlm.snap.(*chamberSnapshot).set(context.Background(), &Chamber{Rules: map[string]*Flag{}}, 0, nil)
+	rlm.snap.(*chamberSnapshot).set(context.Background(), &receivedChamber{}, 0, nil)
 	if got := rlm.ChamberPath(context.Background()); got != "/a/" {
 		t.Errorf("ChamberPath = %q, want the configured path", got)
 	}
