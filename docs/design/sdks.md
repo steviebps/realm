@@ -1,8 +1,7 @@
 # What every SDK does
 
-Status: partly built. The two files and their tests are; the `open` entries of
-`api.json`, and [#365](https://github.com/steviebps/realm/issues/365), say what is
-left.
+Status: built, but for the capabilities whose entry in `api.json` is `open`,
+each of which links its issue.
 
 This is the contract, beyond evaluation, of every SDK that evaluates flags in
 the application's process, such as the Go SDK (`Realm`) and the TypeScript

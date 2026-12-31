@@ -46,11 +46,7 @@ export interface Source {
 export class ChamberSource implements Source {
   readonly readPath: string;
   readonly #chamber = new Snapshot<Chamber>({ rules: {} }, asChamber);
-  readonly feed: Feed = eventFeed(
-    'chamber',
-    (data, revision) => this.#chamber.set(data, revision),
-    (raw, revision) => this.#chamber.setRaw(raw, revision),
-  );
+  readonly feed: Feed = eventFeed('chamber', (data, revision) => this.#chamber.set(data, revision));
 
   // The target pick last returned, reused while the chamber is unchanged.
   #target: Target | undefined;
@@ -59,8 +55,8 @@ export class ChamberSource implements Source {
    * path is the chamber's, as given to the client; it is made canonical.
    * onChamber is called with each chamber received.
    */
-  constructor(path: string | undefined, onChamber?: OnChamber) {
-    this.readPath = canonicalPath(path ?? '/');
+  constructor(path: string, onChamber?: OnChamber) {
+    this.readPath = canonicalPath(path);
     if (onChamber) this.#chamber.subscribe(() => onChamber(this.readPath, this.#chamber.value));
   }
 

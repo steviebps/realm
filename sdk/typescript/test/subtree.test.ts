@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RealmError, ServerClient, type EvaluationContext } from '../src/index.js';
 import { Subtree, type View } from '../src/subtree.js';
-import { endsStream, NotSubtreeError } from '../src/transport.js';
+import { endsStream, limits, NotSubtreeError } from '../src/transport.js';
 import { parseTemplate } from '../src/template.js';
 import { defined } from './defined.js';
 import { errorSpy, fetchFrom } from './fake-realm.js';
@@ -387,7 +387,6 @@ describe('ServerClient with a path template', () => {
     ['an entry without a path', { chambers: [{ path: '/prod/tenants/', rules: {} }, { rules: {} }] }, true],
     ['a subtree without its root', { chambers: [view('/prod/tenants/t-1/')] }, true],
     ['an empty subtree', { chambers: [] }, true],
-    ['an entry with neither rules nor an error', { chambers: [{ path: '/prod/tenants/' }] }, false],
   ])('refuses %s, keeping the last subtree', async (_name, answer, notSubtree) => {
     const refused = client(fakeRealm(() => answer).fetch, { onError: () => {} });
     const err = await refused.start().catch((e: unknown) => e);
@@ -405,6 +404,16 @@ describe('ServerClient with a path template', () => {
     expect(onError.mock.calls.at(-1)?.[0]).toBeInstanceOf(RealmError);
     expect(c.isReady()).toBe(true);
     expect(c.chamberPath(ctx('t-1'))).toBe('/prod/tenants/');
+  });
+
+  it('refuses a subtree read larger than its limit, which is not that of a chamber', async () => {
+    const { maxSubtreeBytes } = limits;
+    limits.maxSubtreeBytes = 100;
+    cleanup.push(() => (limits.maxSubtreeBytes = maxSubtreeBytes));
+    const refused = client(fakeRealm(() => ({ chambers: [view('/prod/tenants/'), view('/prod/tenants/t-1/')] })).fetch, {
+      onError: () => {},
+    });
+    await expect(refused.start()).rejects.toThrow('the response is larger than 100 bytes');
   });
 
   it('reads a path that is not canonical as its canonical form, as the Go SDK does', async () => {

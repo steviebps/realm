@@ -47,7 +47,7 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const address = `http://127.0.0.1:${server.address().port}`;
 
 try {
-  const local = new ServerClient({ address, streaming: false });
+  const local = new ServerClient({ address, path: '/', streaming: false });
   await local.start();
   assert.equal(local.bool('beta', { key: 'vip' }, false), true);
   local.stop();

@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { readEvents, type ServerSentEvent } from '../src/sse.js';
+import { maxChamberBytes } from '../src/transport.js';
 import { checkExchange, type Exchange, operations, seen } from './contract.js';
 import { defined } from './defined.js';
 
@@ -55,6 +56,7 @@ async function send(
         if (until?.(events)) abort.abort();
       },
       5000,
+      maxChamberBytes,
     ).catch((e: unknown) => {
       if (!abort.signal.aborted) throw e;
     });

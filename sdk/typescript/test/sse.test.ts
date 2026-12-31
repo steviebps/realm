@@ -11,9 +11,9 @@ function stream(chunks: string[]): ReadableStream<Uint8Array> {
   });
 }
 
-async function collect(chunks: string[]): Promise<ServerSentEvent[]> {
+async function collect(chunks: string[], max = 1000): Promise<ServerSentEvent[]> {
   const events: ServerSentEvent[] = [];
-  await readEvents(stream(chunks), (e) => events.push(e), 1000);
+  await readEvents(stream(chunks), (e) => events.push(e), 1000, max);
   return events;
 }
 
@@ -53,12 +53,32 @@ describe('readEvents', () => {
       },
     });
     const events: ServerSentEvent[] = [];
-    await readEvents(body, (e) => events.push(e), 1000);
+    await readEvents(body, (e) => events.push(e), 1000, 1000);
     expect(events).toEqual([{ event: 'message', data: 'üser' }]);
   });
 
   it('rejects when the stream goes quiet', async () => {
     const body = new ReadableStream<Uint8Array>({ start() {} });
-    await expect(readEvents(body, () => {}, 20)).rejects.toThrow(/no data/);
+    await expect(readEvents(body, () => {}, 20, 1000)).rejects.toThrow(/no data/);
+  });
+
+  it('refuses an event whose data is larger than max bytes', async () => {
+    expect(await collect(['data: 12345678\n\n'], 8)).toHaveLength(1);
+    // small events in one chunk are not one large event
+    expect(await collect(['data: 1234\n\ndata: 1234\n\ndata: 1234\n\n'], 8)).toHaveLength(3);
+    for (const large of [
+      'data: 123456789\n\n',
+      'data: üüüüü\n\n', // ten bytes, though five characters
+      'data: 1234\ndata: 12345\n\n',
+    ]) {
+      await expect(collect([large], 8), large).rejects.toThrow('larger than 8 bytes');
+    }
+  });
+
+  it('refuses a large event before all of it has arrived', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start: (c) => c.enqueue(new TextEncoder().encode('data: 1234\ndata: 123456789')),
+    });
+    await expect(readEvents(body, () => {}, 60_000, 8)).rejects.toThrow('larger than 8 bytes');
   });
 });

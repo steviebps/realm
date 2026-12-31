@@ -123,4 +123,37 @@ describe('Transport.request', () => {
     else expect(retryAfter).toBeGreaterThan(want - 2_000); // a date has whole seconds
     if (want !== undefined) expect(retryAfter).toBeLessThanOrEqual(want);
   });
+
+  const response = '{"data":"ü"}'; // thirteen bytes
+  const request = (res: Response, maxBytes: number) =>
+    new Transport({ address: 'http://realm.test', fetch: () => Promise.resolve(res) }).request(
+      'chambers',
+      { method: 'GET' },
+      undefined,
+      '',
+      maxBytes,
+    );
+
+  it('refuses a response larger than maxBytes, without reading the rest', async () => {
+    await expect(request(new Response(response), 13)).resolves.toMatchObject({ data: 'ü' });
+
+    const cancel = vi.fn();
+    const endless = new ReadableStream<Uint8Array>({
+      pull: (c) => c.enqueue(new TextEncoder().encode('{"data":')),
+      cancel,
+    });
+    await expect(request(new Response(endless), 12)).rejects.toThrow('the response is larger than 12 bytes');
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it('bounds the response of a fetch that does not stream it', async () => {
+    const whole = () => Object.defineProperty(new Response(response), 'body', { value: undefined });
+    await expect(request(whole(), 13)).resolves.toMatchObject({ data: 'ü' });
+    await expect(request(whole(), 12)).rejects.toThrow('the response is larger than 12 bytes');
+  });
+
+  it('reports an error response too large to read by its status', async () => {
+    const res = new Response(JSON.stringify({ errors: ['x'.repeat(65 * 1024)] }), { status: 503, statusText: 'Unavailable' });
+    await expect(request(res, 1024)).rejects.toMatchObject({ status: 503, message: '503 Unavailable' });
+  });
 });

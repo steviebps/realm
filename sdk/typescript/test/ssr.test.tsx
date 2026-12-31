@@ -101,6 +101,7 @@ describe('ServerClient.initialState', () => {
     const { server } = await setup();
     const withDefaults = new ServerClient({
       address: 'http://127.0.0.1:1',
+      path: '/prod/web/',
       attributes: { plan: 'pro' },
       version: '2.0.0',
     });

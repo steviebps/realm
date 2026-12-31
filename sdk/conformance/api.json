@@ -53,9 +53,7 @@
       "name": "reasons",
       "does": "Says why a getter returned the caller's default.",
       "go": ["ErrChamberEmpty", "ErrRuleNotFound", "ErrCouldNotConvertRule"],
-      "without": {
-        "typescript": {"open": "https://github.com/steviebps/realm/issues/365"}
-      }
+      "typescript": ["ServerClient.read", "PinnedClient.read"]
     },
     {
       "name": "every flag",

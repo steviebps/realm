@@ -48,8 +48,7 @@ that path returns) of the root and of every chamber below it:
   and so they do for a view whose rules hold a flag they cannot read (see
   `refused` in `sdk/conformance/evaluation.json`). Both SDKs report such
   views: the Go SDK logs them (rate-limited), and the TypeScript SDK reports
-  them to `onError` (once until every view is built again, and each such
-  stream event).
+  them to `onError` (see [Reporting a failure](sdks.md#reporting-a-failure)).
 - **Written as read.** The server writes entries as it reads them, without
   holding the whole subtree in memory. A failure partway through ends the
   body early, and the client sees JSON that does not parse, which it treats

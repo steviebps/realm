@@ -1,6 +1,13 @@
 export { BrowserClient, contextKeyOf, type BrowserClientOptions, type FlagSource } from './browser.js';
 export { indexedDbAdapter, localStorageAdapter, type IndexedDbAdapterOptions, type StorageAdapter } from './storage.js';
-export { serializeInitialState, ServerClient, type PinnedClient, type ServerClientOptions } from './server.js';
+export {
+  serializeInitialState,
+  ServerClient,
+  type FallbackReason,
+  type PinnedClient,
+  type Reading,
+  type ServerClientOptions,
+} from './server.js';
 export type { Meter, ObservableCounter, ObservableResult } from './metrics.js';
 export type { Span, Trace } from './spans.js';
 export { RealmError, type ClientOptions } from './transport.js';

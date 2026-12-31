@@ -457,7 +457,7 @@ export class BrowserClient {
     this.#stored = values?.raw;
     this.#show(values?.source, () =>
       values?.raw !== undefined
-        ? this.#evaluation.setRaw(values.raw, undefined, () => ({ flags: values.flags }))
+        ? this.#evaluation.setRaw(values.raw, undefined, { flags: values.flags })
         : this.#evaluation.set({ flags: values?.flags ?? {} }, values?.revision),
     );
   }
@@ -513,11 +513,7 @@ export class BrowserClient {
       'evaluate',
       // The server accepts only strings, as the key and attribute values.
       { method: 'POST', body: JSON.stringify(normalizeContext(this.#context)) },
-      eventFeed(
-        'flags',
-        (data, revision) => receive(() => this.#evaluation.set(data, revision)),
-        (raw, revision) => receive(() => this.#evaluation.setRaw(raw, revision)),
-      ),
+      eventFeed('flags', (data, revision) => receive(() => this.#evaluation.set(data, revision))),
       this.#options.streaming ?? true,
       pollingInterval(this.#options.pollingInterval, defaultPollingInterval),
       controller.signal,

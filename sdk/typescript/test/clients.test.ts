@@ -212,7 +212,7 @@ describe('ServerClient', () => {
 
   it('reconnects when the stream drops', async () => {
     const realm = await setup();
-    const client = new ServerClient({ address: realm.address, onError: () => {} });
+    const client = new ServerClient({ address: realm.address, path: '/', onError: () => {} });
     cleanup.push(() => client.stop());
     await client.start();
     await vi.waitFor(() => expect(realm.streams.size).toBe(1));
@@ -227,7 +227,7 @@ describe('ServerClient', () => {
   it('rejects start when the server refuses', async () => {
     const realm = await setup();
     realm.setStatus(403);
-    const client = new ServerClient({ address: realm.address, onError: () => {} });
+    const client = new ServerClient({ address: realm.address, path: '/', onError: () => {} });
     // a rejected start keeps retrying in the background until stopped
     cleanup.push(() => client.stop());
     const err = await client.start().catch((e: unknown) => e);
@@ -237,22 +237,51 @@ describe('ServerClient', () => {
 
   it('stops a stream started again before the first load finished', async () => {
     const realm = await setup();
-    const client = new ServerClient({ address: realm.address });
+    const client = new ServerClient({ address: realm.address, path: '/' });
     cleanup.push(() => client.stop());
     const first = client.start();
+    const waiting = client.start();
     client.stop();
-    await client.start();
-    await expect(first).resolves.toBeUndefined();
+    await Promise.all([
+      expect(first).rejects.toThrow('the client was stopped before its first load ended'),
+      expect(waiting).rejects.toThrow('the client was stopped before its first load ended'),
+      client.start(),
+    ]);
     await vi.waitFor(() => expect(realm.streams.size).toBe(1));
 
     client.stop();
     await vi.waitFor(() => expect(realm.streams.size).toBe(0));
   });
 
+  it('reads a flag of each type as its getter does', async () => {
+    const realm = await setup();
+    const quota = { limit: 5 };
+    realm.publish({
+      rules: {
+        on: { type: 'boolean', value: true },
+        msg: { type: 'string', value: 'hi' },
+        rate: { type: 'number', value: 2 },
+        quota: { type: 'custom', value: quota },
+      },
+    });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming: false });
+    cleanup.push(() => client.stop());
+    await client.start();
+
+    const pin = client.pin();
+    expect([client.read('boolean', 'on', {}, false), pin.read('boolean', 'on', false)]).toEqual([{ value: true }, { value: true }]);
+    expect([client.read('string', 'msg', {}, ''), pin.read('string', 'msg', '')]).toEqual([{ value: 'hi' }, { value: 'hi' }]);
+    expect([client.read('number', 'rate', {}, 0), pin.read('number', 'rate', 0)]).toEqual([{ value: 2 }, { value: 2 }]);
+    // a copy, as json returns
+    client.read('custom', 'quota', {}, { limit: 0 }).value.limit = 9;
+    pin.read('custom', 'quota', { limit: 0 }).value.limit = 9;
+    expect(client.json('quota', {}, { limit: 0 })).toEqual(quota);
+  });
+
   it('keeps retrying the stream after a failed first load', async () => {
     const realm = await setup();
     realm.setStatus(503);
-    const client = new ServerClient({ address: realm.address, onError: () => {} });
+    const client = new ServerClient({ address: realm.address, path: '/', onError: () => {} });
     cleanup.push(() => client.stop());
     await expect(client.start()).rejects.toMatchObject({ status: 503 });
 
@@ -265,7 +294,7 @@ describe('ServerClient', () => {
   it('keeps retrying the poll after a failed first load', async () => {
     const realm = await setup();
     realm.setStatus(503);
-    const client = new ServerClient({ address: realm.address, streaming: false, pollingInterval: 60_000, onError: () => {} });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming: false, pollingInterval: 60_000, onError: () => {} });
     cleanup.push(() => client.stop());
     await expect(client.start()).rejects.toMatchObject({ status: 503 });
 
@@ -278,7 +307,7 @@ describe('ServerClient', () => {
   it('returns the first load to a start called again while it is in flight', async () => {
     const realm = await setup();
     realm.publish(betaOn);
-    const client = new ServerClient({ address: realm.address });
+    const client = new ServerClient({ address: realm.address, path: '/' });
     cleanup.push(() => client.stop());
     const first = client.start();
     await client.start();
@@ -296,7 +325,7 @@ describe('ServerClient', () => {
     const realm = await setup();
     realm.setHang(true);
     const onError = errorSpy();
-    const client = new ServerClient({ address: realm.address, requestTimeout: 100, onError });
+    const client = new ServerClient({ address: realm.address, path: '/', requestTimeout: 100, onError });
     cleanup.push(() => client.stop());
     await expect(client.start()).rejects.toThrow('the realm server did not respond within 100 ms');
 
@@ -311,7 +340,7 @@ describe('ServerClient', () => {
 
   it('polls when streaming is off', async () => {
     const realm = await setup();
-    const client = new ServerClient({ address: realm.address, streaming: false, pollingInterval: 20 });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming: false, pollingInterval: 20 });
     cleanup.push(() => client.stop());
     await client.start();
     realm.publish(betaOn);
@@ -516,7 +545,7 @@ describe('BrowserClient', () => {
 describe('revision', () => {
   it('reports the ServerClient chamber revision, loaded and streamed', async () => {
     const realm = await setup();
-    const client = new ServerClient({ address: realm.address });
+    const client = new ServerClient({ address: realm.address, path: '/' });
     cleanup.push(() => client.stop());
     expect(client.revision()).toBeUndefined();
     realm.setRevision('41');
@@ -547,7 +576,7 @@ describe('revision', () => {
   it('reports the ServerClient revision when polling', async () => {
     const realm = await setup();
     realm.setRevision('7');
-    const client = new ServerClient({ address: realm.address, streaming: false });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming: false });
     cleanup.push(() => client.stop());
     await client.start();
     expect(client.revision()).toBe(7);
@@ -582,7 +611,7 @@ describe('a server answering without data', () => {
       const realm = await setup();
       realm.publish(betaOn);
       const onError = errorSpy();
-      const client = new ServerClient({ address: realm.address, streaming: false, pollingInterval: 10, onError });
+      const client = new ServerClient({ address: realm.address, path: '/', streaming: false, pollingInterval: 10, onError });
       cleanup.push(() => client.stop());
       await client.start();
 
@@ -607,7 +636,7 @@ describe('a server answering without data', () => {
     const realm = await setup();
     realm.publish(betaOn);
     const onError = errorSpy();
-    const client = new ServerClient({ address: realm.address, streaming, pollingInterval: 10, onError });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming, pollingInterval: 10, onError });
     cleanup.push(() => client.stop());
     await client.start();
     if (streaming) await vi.waitFor(() => expect(realm.streams.size).toBe(1));
@@ -624,7 +653,7 @@ describe('a server answering without data', () => {
   it('rejects a first load of a chamber that cannot be read', async () => {
     const realm = await setup();
     realm.publish(refused);
-    const client = new ServerClient({ address: realm.address, onError: () => {} });
+    const client = new ServerClient({ address: realm.address, path: '/', onError: () => {} });
     cleanup.push(() => client.stop());
     await expect(client.start()).rejects.toThrow('flag "bad"');
     expect(client.isReady()).toBe(false);
@@ -634,7 +663,7 @@ describe('a server answering without data', () => {
   it('rejects a first load without a chamber, and getters return their fallbacks', async () => {
     const realm = await setup();
     realm.intercept((_req, res) => answer(res, 200, '{}'));
-    const client = new ServerClient({ address: realm.address, onError: () => {} });
+    const client = new ServerClient({ address: realm.address, path: '/', onError: () => {} });
     cleanup.push(() => client.stop());
     await expect(client.start()).rejects.toThrow('the server did not return a chamber');
     expect(client.isReady()).toBe(false);
@@ -674,7 +703,7 @@ describe('refreshing', () => {
     const onError = vi.fn(() => {
       throw new Error('boom');
     });
-    const client = new ServerClient({ address: realm.address, streaming, pollingInterval: 10, onError });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming, pollingInterval: 10, onError });
     cleanup.push(() => client.stop());
     await expect(client.start()).rejects.toMatchObject({ status: 503 });
     await vi.waitFor(() => expect(onError).toHaveBeenCalled(), { timeout: 3000 });
@@ -693,7 +722,7 @@ describe('refreshing', () => {
     const realm = memoryRealm();
     realm.watch = () => Response.json({ errors: ['too many open streams; try again later'] }, { status: 503 });
     const onError = errorSpy();
-    const client = new ServerClient({ address: 'http://realm.test', fetch: realm.fetch, pollingInterval: 50, onError });
+    const client = new ServerClient({ address: 'http://realm.test', path: '/', fetch: realm.fetch, pollingInterval: 50, onError });
     cleanup.push(() => client.stop());
     await client.start();
 
@@ -731,7 +760,7 @@ describe('refreshing', () => {
     });
 
     realm.setStatus(503);
-    const client = new ServerClient({ address: realm.address, streaming, pollingInterval: 10 });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming, pollingInterval: 10 });
     cleanup.push(() => client.stop());
     // start rejects with the failure, and onError (console.warn by default) hears of it too
     await expect(client.start()).rejects.toMatchObject({ status: 503 });
@@ -752,7 +781,7 @@ describe('refreshing', () => {
     shortestWaits();
     const realm = await setup();
     const onError = errorSpy();
-    const client = new ServerClient({ address: realm.address, pollingInterval: 20, onError });
+    const client = new ServerClient({ address: realm.address, path: '/', pollingInterval: 20, onError });
     cleanup.push(() => client.stop());
     await client.start();
     await vi.waitFor(() => expect(realm.streams.size).toBe(1), { timeout: 5000 });
@@ -775,7 +804,7 @@ describe('refreshing', () => {
     // a sign-in page in front of the server: requests get no JSON, and the stream no event stream
     realm.intercept((_req, res) => answer(res, 200, '<html>sign in</html>', { 'Content-Type': 'text/html' }));
     const onError = errorSpy();
-    const client = new ServerClient({ address: realm.address, pollingInterval: 20, onError });
+    const client = new ServerClient({ address: realm.address, path: '/', pollingInterval: 20, onError });
     cleanup.push(() => client.stop());
     await expect(client.start()).rejects.toThrow('the server did not return JSON');
 
@@ -801,7 +830,7 @@ describe('refreshing', () => {
       warn.mockRestore();
       info.mockRestore();
     });
-    const client = new ServerClient({ address: realm.address, pollingInterval: 20 });
+    const client = new ServerClient({ address: realm.address, path: '/', pollingInterval: 20 });
     cleanup.push(() => client.stop());
     await client.start();
     await vi.waitFor(() => expect(realm.streams.size).toBe(1), { timeout: 5000 });
@@ -832,7 +861,7 @@ describe('refreshing', () => {
   it('waits as long as a 503 asks before reconnecting the stream', async () => {
     const realm = await setup();
     realm.intercept((req, res) => isWatch(req) && answer(res, 503, '{"errors":["busy"]}', { 'Retry-After': '2' }));
-    const client = new ServerClient({ address: realm.address, onError: () => {} });
+    const client = new ServerClient({ address: realm.address, path: '/', onError: () => {} });
     cleanup.push(() => client.stop());
     await client.start();
     await vi.waitFor(() => expect(realm.requests.filter(isWatch)).toHaveLength(2), { timeout: 5000 });
@@ -844,7 +873,7 @@ describe('refreshing', () => {
   it('keeps the stream open, and the last values, when an event cannot be used', async () => {
     const realm = await setup();
     const onError = errorSpy();
-    const client = new ServerClient({ address: realm.address, onError });
+    const client = new ServerClient({ address: realm.address, path: '/', onError });
     cleanup.push(() => client.stop());
     await client.start();
     await vi.waitFor(() => expect(realm.streams.size).toBe(1));
@@ -872,7 +901,7 @@ describe('refreshing', () => {
       res.end('event: chamber\ndata: not json\n\n');
       return true;
     });
-    const client = new ServerClient({ address: realm.address, onError: () => {} });
+    const client = new ServerClient({ address: realm.address, path: '/', onError: () => {} });
     cleanup.push(() => client.stop());
     await client.start();
     await vi.waitFor(() => expect(realm.requests.filter(isWatch)).toHaveLength(3), { timeout: 5000 });
@@ -896,7 +925,7 @@ describe('refreshing', () => {
     const onError = errorSpy();
     // the answer is read until the request timeout, as a server that does
     // not stream may be answering with the chamber
-    const client = new ServerClient({ address: realm.address, requestTimeout: 200, onError });
+    const client = new ServerClient({ address: realm.address, path: '/', requestTimeout: 200, onError });
     cleanup.push(() => client.stop());
     await client.start();
     await vi.waitFor(() => expect(realm.requests.filter(isWatch)).toHaveLength(2), { timeout: 3000 });
@@ -907,7 +936,7 @@ describe('refreshing', () => {
   it('reports a failure that repeats once, until a refresh succeeds', async () => {
     const realm = await setup();
     const onError = errorSpy();
-    const client = new ServerClient({ address: realm.address, streaming: false, pollingInterval: 10, onError });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming: false, pollingInterval: 10, onError });
     cleanup.push(() => client.stop());
     await client.start();
     const failures = () => onError.mock.calls.map(([e]) => (e as RealmError).status);
@@ -938,7 +967,7 @@ describe('refreshing', () => {
     cleanup.push(() => warn.mockRestore());
     cleanup.push(() => info.mockRestore());
     const realm = await setup();
-    const client = new ServerClient({ address: realm.address, streaming: false, pollingInterval: 10 });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming: false, pollingInterval: 10 });
     cleanup.push(() => client.stop());
     await client.start();
 
@@ -964,7 +993,7 @@ describe('refreshing', () => {
     realm.publish(betaOn);
     // a server that predates streaming answers a watch with the chamber
     realm.intercept((req, res) => isWatch(req) && answer(res, 200, JSON.stringify({ data: betaOn })));
-    const client = new ServerClient({ address: realm.address, pollingInterval: 10 });
+    const client = new ServerClient({ address: realm.address, path: '/', pollingInterval: 10 });
     cleanup.push(() => client.stop());
     await client.start();
     await vi.waitFor(() => expect(realm.requests.filter((r) => !isWatch(r)).length).toBeGreaterThan(1));
@@ -984,7 +1013,7 @@ describe('refreshing', () => {
   it.each([0, -1, Number.NaN])('polls on the default interval for one that is not positive (%s)', async (pollingInterval) => {
     fakeClock();
     const realm = memoryRealm();
-    const client = new ServerClient({ address: 'http://realm.test', fetch: realm.fetch, streaming: false, pollingInterval });
+    const client = new ServerClient({ address: 'http://realm.test', path: '/', fetch: realm.fetch, streaming: false, pollingInterval });
     cleanup.push(() => client.stop());
     await client.start();
     // 15 minutes, give or take a tenth
@@ -1042,7 +1071,7 @@ describe('contexts from JavaScript', () => {
       },
     });
     const attributes = { paid: true } as unknown as Record<string, string>;
-    const client = new ServerClient({ address: realm.address, streaming: false, attributes });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming: false, attributes });
     cleanup.push(() => client.stop());
     await client.start();
     expect(client.bool('beta', context(42, { build: 123 }), false)).toBe(true);
@@ -1068,7 +1097,7 @@ describe('json', () => {
   it('returns a copy from a ServerClient', async () => {
     const realm = await setup();
     realm.publish(quota);
-    const client = new ServerClient({ address: realm.address, streaming: false });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming: false });
     cleanup.push(() => client.stop());
     await client.start();
     const value = client.json('quota', undefined, { max: 0, tiers: [] as string[] });
@@ -1098,7 +1127,7 @@ describe('start', () => {
   it('reports ServerClient readiness, and a later start reflects the current state', async () => {
     const realm = await setup();
     realm.setStatus(503);
-    const client = new ServerClient({ address: realm.address, streaming: false, pollingInterval: 10, onError: () => {} });
+    const client = new ServerClient({ address: realm.address, path: '/', streaming: false, pollingInterval: 10, onError: () => {} });
     cleanup.push(() => client.stop());
     expect(client.isReady()).toBe(false);
     await expect(client.start()).rejects.toMatchObject({ status: 503 });

@@ -226,6 +226,21 @@ that time comes. A flag that someone changes sooner is not included: a
 website of that. This package exports the type of the webhook's body,
 `WebhookMessage`.
 
+To find out why a read returned your fallback, use `read`. It returns the
+value a getter would, and `fallback`, which is `undefined` when the value is
+the flag's:
+
+```ts
+const { value, fallback } = realm.read('boolean', 'new-checkout', context, false);
+if (fallback) log.warn(`new-checkout is off: ${fallback}`);
+```
+
+| `fallback` | Why |
+|---|---|
+| `'notLoaded'` | There is no chamber for the context: none has loaded, say. |
+| `'notFound'` | The chamber has no such flag. |
+| `'wrongType'` | The flag is of another type, or of one this version of the SDK doesn't know. |
+
 A flag of a type this version of the SDK doesn't know, or a rule with an
 operator it doesn't know, is reported once through `onError` (asking you to
 upgrade): the flag returns your fallback, and the rule never matches.
@@ -714,7 +729,9 @@ Both functions take the same options:
 serves values once the server is reachable. You don't need to restart it.
 Calling `start()` again waits for a load in flight, then resolves if values
 have arrived and otherwise rejects with the latest failure, without loading
-again; after `stop()`, `start()` starts the client again. The Go SDK's
+again; after `stop()`, `start()` starts the client again. A `stop()` during a
+`ServerClient`'s first load makes its `start()` reject, since nothing was
+loaded; a `BrowserClient`'s resolves. The Go SDK's
 `Start` behaves the same way. `isReady()` tells you whether the client has
 values from the server.
 
@@ -732,8 +749,8 @@ is reconnected. When a `ServerClient` with a `pathTemplate` reconnects, a
 server on Postgres or etcd sends it only the chambers that changed.
 
 **Failures.** When a refresh fails, the client keeps its last known values,
-calls `onError` (by default `console.warn`, once per distinct failure), and
-retries:
+calls `onError` (by default `console.warn`) when a failure starts, and again
+every five minutes while it lasts, and retries:
 
 - with exponential backoff from 1 to 30 seconds, with jitter, so clients that
   fail together don't retry together;
@@ -750,10 +767,11 @@ that isn't a version, or a schedule that ends before it starts: the client
 keeps its last chamber and reports a `RealmError` naming the flag. With
 `pathTemplate`, only that chamber's view is refused, and its path keeps the
 view the client held; it is reported to `onError`, as is a view the server
-could not build (once, until every view is built again). Both SDKs refuse the
+could not build or sent without rules. Both SDKs refuse the
 same chambers, and accept what a newer server may send: a flag of an unknown
 type, or a clause with an unknown operator, is read but never served or
-matched. Field names must be spelled as documented (`type`, not `Type`):
+matched. A chamber over 16 MiB (decompressed) is refused too, as is a subtree over
+512 MiB, about the longest string Node.js can hold. Field names must be spelled as documented (`type`, not `Type`):
 unlike the Go SDK, this SDK doesn't match them in another case, which only a
 chamber built by hand, not one from a realm server, can tell.
 
@@ -781,11 +799,11 @@ Both clients take these options:
 |---|---|---|
 | `address` | required | The realm server, such as `https://realm.example.com`. |
 | `token` | none | An API key, sent as a bearer token. |
-| `path` | `/` | The chamber to read. Flags inherited from parent chambers are included. |
+| `path` | required (`ServerClient`, unless `pathTemplate` is given), `/` (`BrowserClient`) | The chamber to read. Flags inherited from parent chambers are included. |
 | `streaming` | `true` | Receive changes over a server-sent event stream; `false` polls instead. |
 | `pollingInterval` | 15 min (server), 5 min (browser) | Milliseconds between polls when not streaming, or while the stream keeps failing. Each wait varies by up to a tenth either way. A value that isn't positive means the default; one under a second is raised to a second, as in the Go SDK. |
 | `requestTimeout` | 15 s | Milliseconds to wait for a response (or a stream's headers) before retrying; zero or less means the default. |
-| `onError` | `console.warn` | Called when a refresh fails, the first load included (`start` rejects with it too). A failure that repeats the latest one of the stream or of the polling is reported once, whichever hit it; each is forgotten once that refresh works again, and both once the stream delivers. The default notes with `console.info` when neither is failing any more. An `onError` that throws is logged with `console.error`. |
+| `onError` | `console.warn` | Called when a refresh fails, the first load included (`start` rejects with it too). A failure that repeats the latest one of the stream or of the polling is reported again every five minutes while it lasts, whichever hit it; each is forgotten once that refresh works again, and both once the stream delivers. The default notes with `console.info` when neither is failing any more. An `onError` that throws is logged with `console.error`. |
 | `fetch` | global `fetch` | A custom `fetch` implementation. |
 
 `ServerClient` only:
@@ -818,12 +836,13 @@ Both clients take these options:
 | `string(flag, context, fallback)` | A string flag's value. |
 | `number(flag, context, fallback)` | A number flag's value. |
 | `json<T>(flag, context, fallback)` | A custom (JSON) flag's value, as a copy. |
+| `read(type, flag, context, fallback)` | The value of a flag of `type` (`'boolean'`, `'string'`, `'number'`, or `'custom'`), and why it is the fallback, if it is: `{ value, fallback }`. |
 | `allFlags(context)` | Every flag's value for `context`. |
 | `initialState(context)` | `{ context, flags, path, revision }` for a page rendered on the server. See [Server rendering](#server-rendering). |
 | `subscribe(listener)` | Calls `listener` when the data changes; returns a function that unsubscribes. |
 | `revision(context?)` | The server's revision of the chamber (the context's chamber, with `pathTemplate`). |
 | `chamberPath(context?)` | The chamber a context is evaluated against. |
-| `pin(context?)` | Reads for `context` against one chamber, picked once: `bool`, `string`, `number`, `json`, `allFlags`, `revision`, and `chamberPath`, without the context, and `validUntil`: when a schedule in that chamber next starts or ends. |
+| `pin(context?)` | Reads for `context` against one chamber, picked once: `bool`, `string`, `number`, `json`, `read`, `allFlags`, `revision`, and `chamberPath`, without the context, and `validUntil`: when a schedule in that chamber next starts or ends. |
 
 ### `BrowserClient`
 

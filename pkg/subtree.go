@@ -52,7 +52,7 @@ type subtreeView struct {
 }
 
 // decode decodes e, which must name a path. A view without rules, or with
-// rules that cannot be read, is one that could not be built.
+// rules that are too large or cannot be read, is one that could not be built.
 func (e *subtreeEntry) decode() (subtreeView, error) {
 	if e.Path == "" {
 		return subtreeView{}, fmt.Errorf(`%w: an entry has no "path"`, errNotSubtree)
@@ -63,6 +63,8 @@ func (e *subtreeEntry) decode() (subtreeView, error) {
 		v.err = e.Error
 	case e.Rules == nil:
 		v.err = `the entry holds neither "rules" nor "error"`
+	case len(e.Rules) > maxChamberBytes:
+		v.err = fmt.Sprintf("its rules are larger than %d bytes", maxChamberBytes)
 	default:
 		c, err := chamberFromRules(e.Rules)
 		if err != nil {
