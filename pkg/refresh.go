@@ -579,19 +579,18 @@ type receivedChamber struct {
 
 var digestSeed = maphash.MakeSeed()
 
+// chamberFromRules decodes rules, and compacts them in place.
 func chamberFromRules(rules json.RawMessage) (*receivedChamber, error) {
 	if rules == nil || bytes.Equal(rules, []byte("null")) {
 		return nil, errNotChamber
 	}
-	c := &receivedChamber{}
+	if err := rules.Compact(); err != nil {
+		return nil, err
+	}
+	c := &receivedChamber{digest: maphash.Bytes(digestSeed, rules)}
 	if err := json.Unmarshal(rules, &c.Rules); err != nil {
 		return nil, err
 	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, rules); err != nil {
-		return nil, err
-	}
-	c.digest = maphash.Bytes(digestSeed, compact.Bytes())
 	return c, nil
 }
 

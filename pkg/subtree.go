@@ -583,7 +583,7 @@ func (s *subtreeSync) synced(ev *syncedData, held *viewState) (changed bool, err
 	if !s.live {
 		s.live, changed = true, true
 		if held.views == nil {
-			held.replace(make(map[string]*ChamberEntry, len(s.staged)))
+			held.views = make(map[string]*ChamberEntry, len(s.staged))
 		}
 		for _, changes := range s.staged {
 			for _, c := range changes {
@@ -594,8 +594,7 @@ func (s *subtreeSync) synced(ev *syncedData, held *viewState) (changed bool, err
 	}
 	held.position = ""
 
-	known := len(held.views)
-	switch {
+	switch known := len(held.views); {
 	case !ev.Resumed:
 		s.lacking = unread || ev.Chambers != nil && len(sent) < *ev.Chambers
 		if s.lacking {
@@ -604,9 +603,9 @@ func (s *subtreeSync) synced(ev *syncedData, held *viewState) (changed bool, err
 		for path := range held.views {
 			if _, ok := sent[path]; !ok {
 				held.apply(viewChange{path: path, deleted: true})
+				changed = true
 			}
 		}
-		changed = changed || len(held.views) != known
 	case ev.Chambers == nil:
 		return changed, errors.New("subtree stream: it resumed, but its synced event does not count the chambers; asking for every view again")
 	case *ev.Chambers != known:

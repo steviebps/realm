@@ -1,13 +1,9 @@
 package realm
 
 import (
-	"net/http"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/rs/zerolog"
-	"github.com/steviebps/realm/client"
 )
 
 // listenedRealm returns a started Realm whose chamber changes at each poll,
@@ -20,11 +16,7 @@ func listenedRealm(t *testing.T) (*Realm, *pathServer) {
 		responses[i].Chamber = &msg
 	}
 	srv := &pathServer{t: t, responses: map[string][]refreshResponse{"/a/": responses}}
-	c, err := client.NewHttpClient(&client.HttpClientConfig{Address: "http://realm.test", Transport: http.RoundTripper(srv)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rlm, err := NewRealm(WithHttpClient(c), WithPath("/a/"), WithLogger(zerolog.Nop()), WithStreaming(false), WithPollingInterval(time.Minute))
+	rlm, err := newCaseRealm(srv, clientStep{Path: "/a/", PollingInterval: time.Minute.Milliseconds()}, &syncBuffer{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +43,8 @@ func TestSlowListener(t *testing.T) {
 		})
 		defer unsubscribe()
 		others := 0
-		defer rlm.Subscribe(func() { others++ })()
+		// never unsubscribed: synctest fails if that leaves a goroutine behind
+		rlm.Subscribe(func() { others++ })
 
 		polls()
 		if got := srv.made(); got < 3 {

@@ -38,7 +38,7 @@ func subtreeOf(rlm *Realm) *subtreeSnapshot {
 
 // holdViews replaces the views rlm holds with views.
 func holdViews(rlm *Realm, views map[string]*ChamberEntry) {
-	rlm.views.edit(func(held *viewState) bool { held.views = views; return true })
+	rlm.views.edit(func(held *viewState) bool { held.replace(views); return true })
 }
 
 // heldViews returns the views rlm holds, a nil one for each path the server

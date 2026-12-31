@@ -51,12 +51,13 @@ type viewSet struct {
 type viewState struct {
 	// views holds the view of each path, and is nil until the first change. A
 	// path whose view the server could not build, and none was held of, has a
-	// nil one: its chamber is known of, but serves nothing.
+	// nil one: its chamber is known of, but serves nothing. Only apply and
+	// replace change what it holds, since they note a change of flags.
 	views map[string]*ChamberEntry
 	// position is how far through the server's changes the views of a subtree
 	// are complete (see api.PositionHeader), or empty when that is not known.
 	position string
-	// flagsChanged reports that the flags served changed during an edit: a
+	// flagsChanged reports that the edit under way changed the flags served: a
 	// chamber sent again changes the views, but not its flags.
 	flagsChanged bool
 }
@@ -73,44 +74,50 @@ type viewChange struct {
 // apply makes the change c, and reports whether it changed the views, which
 // must not be nil.
 func (st *viewState) apply(c viewChange) bool {
-	_, known := st.views[c.path]
+	held, known := st.views[c.path]
 	switch {
 	case c.deleted:
-		st.noteFlags(c.path, nil)
+		st.flagsChanged = st.flagsChanged || held != nil
 		delete(st.views, c.path)
 		return known
 	case c.view == nil && known:
 		return false
 	}
-	st.noteFlags(c.path, c.view)
+	st.flagsChanged = st.flagsChanged || !sameFlags(held, c.view)
 	st.views[c.path] = c.view
 	return true
 }
 
-// replace replaces every view. The first views always count as a change of
-// flags, even when they hold none.
+// replace replaces every view.
 func (st *viewState) replace(views map[string]*ChamberEntry) {
-	if st.views == nil {
-		st.flagsChanged = true
-	}
-	for path := range st.views {
-		st.noteFlags(path, views[path])
-	}
-	for path, view := range views {
-		st.noteFlags(path, view)
-	}
+	st.flagsChanged = st.flagsChanged || !sameViews(st.views, views)
 	st.views = views
 }
 
-// noteFlags notes whether view, nil for none, serves other flags than the
-// view held for path. Call it before replacing that one.
-func (st *viewState) noteFlags(path string, view *ChamberEntry) {
-	held := st.views[path]
-	if held == nil || view == nil {
-		st.flagsChanged = st.flagsChanged || held != view
-		return
+// sameFlags reports whether a and b, nil for no view, serve the same flags.
+func sameFlags(a, b *ChamberEntry) bool {
+	return a == b || a != nil && b != nil && a.digest == b.digest
+}
+
+// sameViews reports whether a and b serve the same flags at every path. A
+// path with a nil view serves what one that is missing does.
+func sameViews(a, b map[string]*ChamberEntry) bool {
+	unmatched := 0
+	for _, view := range a {
+		if view != nil {
+			unmatched++
+		}
 	}
-	st.flagsChanged = st.flagsChanged || held.digest != view.digest
+	for path, view := range b {
+		if view == nil {
+			continue
+		}
+		if !sameFlags(a[path], view) {
+			return false
+		}
+		unmatched--
+	}
+	return unmatched == 0
 }
 
 // currentPosition returns the views' position, or "" when they have none.
@@ -188,7 +195,8 @@ func (s *viewSet) editIf(version uint64, fn func(held *viewState) bool) bool {
 // apply applies fn, and tells the listeners when the flags served changed.
 // s.mu must be held, so a listener reads the new views, however soon it does.
 func (s *viewSet) apply(fn func(held *viewState) bool) bool {
-	s.flagsChanged = false
+	// the first views count as a change, even when they hold no flag
+	s.flagsChanged = s.views == nil
 	if !fn(&s.viewState) {
 		return false
 	}

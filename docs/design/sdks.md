@@ -161,7 +161,8 @@ func (rlm *Realm) Ready() bool
 func (rlm *Realm) Subscribe(fn func()) (unsubscribe func())
 ```
 
-- Each subscription calls `fn` from a goroutine of its own, one call at a time.
+- Each subscription calls `fn` from a goroutine of its own, one call at a time,
+  which lasts only while there are calls to make.
   Changes during a call lead to one more. `fn` may therefore block, or call
   `Stop`.
 - To tell an unchanged chamber, each view keeps a digest of the JSON of its

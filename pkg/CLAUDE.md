@@ -11,7 +11,8 @@ the model; these hold the SDK:
 - `snapshot.go`: the snapshot flag reads evaluate against (`chamberSnapshot`
   for `WithPath`, `subtreeSnapshot` for `WithPathTemplate`: the only place the
   two modes differ; both hold their views in a `viewSet`, which owns their
-  lock and version: change them only through its `edit` / `editIf`)
+  lock and version: change them only through its `edit` / `editIf`, and in
+  those through `apply` / `replace`, which note whether the flags changed)
 - `listeners.go`: the functions `Subscribe` calls, which `viewSet` notifies
 - `refresh.go`: refresh
 - `evaluations.go`: `realm.flag.evaluations` and the span attributes of
