@@ -202,7 +202,7 @@
             }
           },
           "503": {
-            "description": "The server holds as many streams as it serves; or, for a subtree stream with `since`, it has yet to hear of changes the storage holds, so that what it would send could be older than what the client has. Try again later.",
+            "description": "The storage did not answer in time. Or the server holds as many streams as it serves; or, for a subtree stream with `since`, it has yet to hear of changes the storage holds, so that what it would send could be older than what the client has. Try again later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -277,6 +277,9 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -342,6 +345,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -416,6 +422,9 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -466,6 +475,9 @@
             },
             "500": {
               "$ref": "#/components/responses/ServerError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
             }
           }
         }
@@ -558,7 +570,7 @@
             }
           },
           "503": {
-            "$ref": "#/components/responses/TooManyStreams"
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -638,6 +650,9 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
@@ -680,6 +695,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -731,6 +749,9 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
@@ -777,6 +798,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       },
@@ -837,6 +861,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       },
@@ -865,6 +892,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       },
@@ -909,6 +939,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -1188,6 +1221,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       },
@@ -1248,6 +1284,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -1289,6 +1328,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -1332,6 +1374,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       },
@@ -1392,6 +1437,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -1433,6 +1481,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -1496,6 +1547,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -1539,6 +1593,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -1582,6 +1639,9 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -2363,7 +2423,7 @@
             ]
           },
           "path": {
-            "description": "The path the key's access is limited to: `/` when empty. It has at most 10 levels and 512 bytes, and cannot contain whitespace.",
+            "description": "The path the key's access is limited to: `/` when empty. It has at most 10 levels and 512 bytes, and cannot contain whitespace, control characters, or invalid UTF-8.",
             "type": "string"
           },
           "catalog": {
@@ -2907,7 +2967,7 @@
             }
           },
           "paths": {
-            "description": "Limits the grant to the chambers at and beneath these paths; `/` covers every chamber, as leaving it out does. Not empty when present; each path has at most 10 levels and 512 bytes, and cannot contain whitespace.",
+            "description": "Limits the grant to the chambers at and beneath these paths; `/` covers every chamber, as leaving it out does. Not empty when present; each path has at most 10 levels and 512 bytes, and cannot contain whitespace, control characters, or invalid UTF-8.",
             "type": "array",
             "items": {
               "type": "string"
@@ -3062,7 +3122,7 @@
         "name": "path",
         "in": "path",
         "required": true,
-        "description": "A chamber path, without its leading `/`: segments separated by `/`, such as `prod/web/` (empty for the root chamber, `/`). Slashes may be sent as they are or as `%2F`; a trailing slash is optional. Paths under `_realm/` are reserved, and `..`, whitespace, more than 10 levels (`prod/web/` has two), and more than 512 bytes, slashes included, are refused.",
+        "description": "A chamber path, without its leading `/`: segments separated by `/`, such as `prod/web/` (empty for the root chamber, `/`). Slashes may be sent as they are or as `%2F`; a trailing slash is optional. Paths under `_realm/` are reserved, and `..`, whitespace, control characters, invalid UTF-8, more than 10 levels (`prod/web/` has two), and more than 512 bytes, slashes included, are refused.",
         "schema": {
           "type": "string"
         }
@@ -3283,8 +3343,8 @@
           }
         }
       },
-      "TooManyStreams": {
-        "description": "The server holds as many streams as it serves: try again later.",
+      "Unavailable": {
+        "description": "The storage did not answer in time, and a change may have been made all the same; or, for a stream, the server holds as many as it serves. Try again later.",
         "content": {
           "application/json": {
             "schema": {

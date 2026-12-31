@@ -12,6 +12,8 @@ import (
 	"github.com/steviebps/realm/pkg/storage/etcdtest"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func newEtcd(t *testing.T, conf map[string]string) *EtcdStorage {
@@ -157,6 +159,42 @@ func TestEtcdTxnTooLarge(t *testing.T) {
 	}
 	if _, err := s.Get(context.Background(), "/k0/"); !isNotFound(err) {
 		t.Errorf("Get(/k0/) = %v, want NotFoundError", err)
+	}
+}
+
+// TestEtcdRequestTooLarge checks that a change over what the client may send
+// is refused as one over the cluster's own limit is.
+func TestEtcdRequestTooLarge(t *testing.T) {
+	s := newEtcd(t, etcdtest.Options(t))
+	for _, size := range []int{1600 << 10, 2100 << 10} {
+		e := StorageEntry{Key: "/a/", Value: []byte(`"` + strings.Repeat("x", size) + `"`)}
+		for name, err := range map[string]error{
+			"Put": s.Put(t.Context(), e),
+			"Txn": s.Txn(t.Context(), nil, []Op{put(e.Key, string(e.Value))}),
+		} {
+			if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), "--max-request-bytes") {
+				t.Errorf("%s of %d KiB = %v, want ErrTooLarge naming --max-request-bytes", name, size>>10, err)
+			}
+		}
+	}
+}
+
+// TestEtcdLimitError checks which errors of etcd's say that a change is too
+// large: a full database has the same gRPC code as a request over the limit.
+func TestEtcdLimitError(t *testing.T) {
+	for _, tt := range []struct {
+		err      error
+		tooLarge bool
+	}{
+		{status.Error(codes.ResourceExhausted, "trying to send message larger than max (2150436 vs. 2097152)"), true},
+		{rpctypes.ErrRequestTooLarge, true},
+		{rpctypes.ErrNoSpace, false},
+		{rpctypes.ErrTooManyRequests, false},
+		{context.DeadlineExceeded, false},
+	} {
+		if err := etcdLimitError(tt.err, 1); errors.Is(err, ErrTooLarge) != tt.tooLarge || !errors.Is(err, tt.err) {
+			t.Errorf("etcdLimitError(%v) = %v, want ErrTooLarge: %v", tt.err, err, tt.tooLarge)
+		}
 	}
 }
 

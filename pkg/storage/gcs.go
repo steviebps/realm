@@ -58,12 +58,19 @@ func NewGCSStorage(conf map[string]string) (Storage, error) {
 		return nil, fmt.Errorf("could not create the GCS client: %w", err)
 	}
 
+	return newGCSStorage(client, conf), nil
+}
+
+func newGCSStorage(client *gcs.Client, conf map[string]string) *GCSStorage {
 	return &GCSStorage{
 		bucketLayout: newBucketLayout(conf["prefix"]),
 		client:       client,
-		bucket:       client.Bucket(conf["bucket"]),
-		tracer:       otel.Tracer("github.com/steviebps/realm"),
-	}, nil
+		// By default the client retries only reads, as a write it sends again
+		// could replace another writer's. Here there is none: one server
+		// writes to a bucket, and Update holds the key's lock meanwhile.
+		bucket: client.Bucket(conf["bucket"]).Retryer(gcs.WithPolicy(gcs.RetryAlways)),
+		tracer: otel.Tracer("github.com/steviebps/realm"),
+	}
 }
 
 // Get implements [Storage].
@@ -112,11 +119,11 @@ func (s *GCSStorage) Put(ctx context.Context, e StorageEntry) error {
 	md5Array := md5.Sum(e.Value)
 	w.MD5 = md5Array[:]
 	w.ContentType = "application/json"
-	// Entries are small: upload each in one request, without the 16 MiB
-	// buffer a Writer otherwise allocates to resume chunked uploads. That
-	// buffer also serves retries, which writes without preconditions never
-	// get.
-	w.ChunkSize = 0
+	// The client buffers a chunk, 16 MiB by default, to send it again when the
+	// request fails. A chunk larger than the entry holds it all, so that it
+	// goes in one request; one of its exact size would start a resumable
+	// upload of several.
+	w.ChunkSize = len(e.Value) + 1
 
 	if _, err := w.Write(e.Value); err != nil {
 		recordError(span, err)
