@@ -30,20 +30,18 @@ export async function readEvents(
   let buffer = '';
   let event = '';
   let id: string | undefined;
-  let data: string[] = [];
-  // The length of data's lines.
-  let held = 0;
+  let data: string | undefined;
 
   const refuse = () => new Error(`the server sent an event larger than ${max} bytes`);
   const line = (l: string) => {
     if (l === '') {
-      const text = data.join('\n');
-      if (tooLarge(text, max)) throw refuse();
-      if (data.length > 0) onEvent({ event: event || 'message', data: text, id });
+      if (data !== undefined) {
+        if (tooLarge(data, max)) throw refuse();
+        onEvent({ event: event || 'message', data, id });
+      }
       event = '';
       id = undefined;
-      data = [];
-      held = 0;
+      data = undefined;
       return;
     }
     if (l[0] === ':') return; // comment, such as a heartbeat
@@ -52,10 +50,8 @@ export async function readEvents(
     let value = colon === -1 ? '' : l.slice(colon + 1);
     if (value[0] === ' ') value = value.slice(1);
     if (field === 'event') event = value;
-    else if (field === 'data') {
-      data.push(value);
-      held += value.length;
-    } else if (field === 'id') id = value;
+    else if (field === 'data') data = data === undefined ? value : `${data}\n${value}`;
+    else if (field === 'id') id = value;
   };
 
   try {
@@ -71,7 +67,7 @@ export async function readEvents(
         buffer = buffer.slice(m.index + m[0].length);
       }
       // refused before it has all arrived, so that what is held stays bounded
-      if (held + buffer.length > max) throw refuse();
+      if ((data?.length ?? 0) + buffer.length > max) throw refuse();
     }
   } finally {
     reader.cancel().catch(() => {});

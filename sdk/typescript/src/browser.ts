@@ -189,7 +189,8 @@ export class BrowserClient {
    * failure.
    */
   async start(): Promise<void> {
-    if (this.#running) return this.#running.following.current();
+    const running = this.#running;
+    if (running) return unlessAborted(running.following.current(), running.controller.signal);
     return this.#connect();
   }
 
@@ -519,12 +520,17 @@ export class BrowserClient {
       controller.signal,
     );
     this.#running = { controller, following };
-    return following.started.catch((e: unknown) => {
-      // identify or stop aborted this evaluation and may have started another.
-      if (controller.signal.aborted) return;
-      // Stored or bootstrap values for the context stay in use.
-      throw e;
-    });
+    return unlessAborted(following.started, controller.signal);
+  }
+}
+
+// unlessAborted settles as evaluation does, but resolves when it fails once
+// signal has aborted: identify or stop ended it, and may have started another.
+async function unlessAborted(evaluation: Promise<void>, signal: AbortSignal): Promise<void> {
+  try {
+    await evaluation;
+  } catch (e) {
+    if (!signal.aborted) throw e;
   }
 }
 

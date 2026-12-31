@@ -16,7 +16,7 @@ import { Spans, type Trace } from './spans.js';
 import { ChamberSource, SubtreeSource, type Source, type Target } from './source.js';
 import type { Unbuilt } from './subtree.js';
 import { parseTemplate } from './template.js';
-import { pollingInterval, RealmError, Reported, Transport, type ClientOptions, type Following } from './transport.js';
+import { LastingFailure, pollingInterval, RealmError, Transport, type ClientOptions, type Following } from './transport.js';
 import type { Chamber, EvaluatedFlags, EvaluationContext, FlagType, InitialState } from './types.js';
 
 /** Options for a ServerClient. */
@@ -152,7 +152,7 @@ export class ServerClient {
   readonly #unsupported = new Set<string>();
   // The views of the subtree the last read could not build (see
   // #noteUnbuilt); undefined when it built every one.
-  #unbuilt: Reported | undefined;
+  #unbuilt: LastingFailure | undefined;
 
   constructor(options: ServerClientOptions) {
     this.#options = options;
@@ -186,17 +186,9 @@ export class ServerClient {
    * rejects with the latest failure.
    */
   async start(): Promise<void> {
-    const running = this.#running;
-    const { controller, following } = running ?? this.#follow();
-    try {
-      await (running ? following.current() : following.started);
-    } catch (e) {
-      if (!controller.signal.aborted) throw e;
-    }
-    if (!following.loaded()) throw new RealmError('the client was stopped before its first load ended');
+    return (this.#running ?? this.#follow()).following.current();
   }
 
-  // follow starts the background refresh.
   #follow(): { controller: AbortController; following: Following } {
     const controller = new AbortController();
     const following = this.#transport.follow(
@@ -451,8 +443,8 @@ export class ServerClient {
       this.#unbuilt = undefined;
       return;
     }
-    if (this.#unbuilt?.key !== key) this.#unbuilt = new Reported(key);
-    else if (!this.#unbuilt.again()) return;
+    if (this.#unbuilt?.key !== key) this.#unbuilt = new LastingFailure(key);
+    if (!this.#unbuilt.due()) return;
     const others = unbuilt.length > 1 ? ` and ${unbuilt.length - 1} more` : '';
     this.#transport.report(
       new RealmError(

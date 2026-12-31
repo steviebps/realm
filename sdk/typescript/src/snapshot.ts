@@ -57,20 +57,19 @@ export class Snapshot<T> {
   }
 
   /**
-   * Replaces the value with data, whose JSON text is raw, at revision, unless
-   * raw is unchanged: then only the revision is replaced, and listeners are
-   * not told. It reports whether the value changed, and throws, keeping the
-   * value and revision, when data fails the check.
+   * Replaces the value with value, which it does not check and whose JSON text
+   * is raw, at revision, unless raw is unchanged: then only the revision is
+   * replaced, and listeners are not told. It reports whether the value changed.
    *
    * raw must be what JSON.stringify writes: the text of the same data written
    * another way (the server escapes `<`, say) would count as a change.
    */
-  setRaw(raw: string, revision: number | undefined, data: unknown): boolean {
+  setRaw(raw: string, revision: number | undefined, value: T): boolean {
     if (raw === this.#raw) {
       this.#revision = revision;
       return false;
     }
-    this.value = this.#check(data);
+    this.value = value;
     this.#raw = raw;
     this.#revision = revision;
     this.notify();
@@ -78,8 +77,8 @@ export class Snapshot<T> {
   }
 
   /**
-   * Replaces the value with data, at revision, as setRaw does. It throws, keeping the value and revision, when the data fails
-   * the check.
+   * Replaces the value with data, at revision, as setRaw does. It throws,
+   * keeping the value and revision, when data fails the check.
    */
   set(data: unknown, revision?: number): boolean {
     const value = this.#check(data);

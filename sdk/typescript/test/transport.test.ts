@@ -10,7 +10,7 @@ import {
   Transport,
 } from '../src/transport.js';
 import { defined } from './defined.js';
-import { fakeRealm } from './fake-realm.js';
+import { fakeRealm, fetchFrom } from './fake-realm.js';
 
 let cleanup: (() => unknown)[] = [];
 afterEach(async () => {
@@ -126,7 +126,7 @@ describe('Transport.request', () => {
 
   const response = '{"data":"ü"}'; // thirteen bytes
   const request = (res: Response, maxBytes: number) =>
-    new Transport({ address: 'http://realm.test', fetch: () => Promise.resolve(res) }).request(
+    new Transport({ address: 'http://realm.test', fetch: fetchFrom(() => res) }).request(
       'chambers',
       { method: 'GET' },
       undefined,

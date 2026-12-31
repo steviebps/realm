@@ -134,9 +134,8 @@ export class Subtree implements Feed {
     const unbuilt: Unbuilt[] = [];
     for (const item of data.chambers) {
       const path = entryPath(item);
-      if (path === undefined) throw notSubtree('an entry has no "path"');
-      const revision = isRecord(item) ? revisionOf(item.revision) : undefined;
-      const view = entryView(item, path, revision);
+      if (path === undefined || !isRecord(item)) throw notSubtree('an entry has no "path"');
+      const view = entryView(item, path, revisionOf(item.revision));
       if (typeof view === 'string') unbuilt.push({ path, error: view });
       paths.add(path);
       changes.push({ path, view: typeof view === 'string' ? undefined : view });
@@ -203,11 +202,11 @@ export class Subtree implements Feed {
   // It throws when the data is not JSON or has no path, noting that a path
   // went unread; a NotSubtreeError, for an event without a path, ends the
   // stream: the server does not stream subtrees.
-  #read(raw: string): { path: string; data: unknown } {
+  #read(raw: string): { path: string; data: Record<string, unknown> } {
     try {
       const data: unknown = JSON.parse(raw);
       const path = entryPath(data);
-      if (path === undefined) throw notSubtree('an event has no "path"');
+      if (path === undefined || !isRecord(data)) throw notSubtree('an event has no "path"');
       return { path, data };
     } catch (e) {
       this.#unread = true;
@@ -359,8 +358,7 @@ function entryPath(entry: unknown): string | undefined {
 // why it could not be built: the server could not build it (the entry has an
 // `error`, whatever its rules), it has no rules, they are too large, or they
 // hold a flag the Go SDK would refuse to read (see checkChamber).
-function entryView(entry: unknown, path: string, revision: number | undefined): View | string {
-  if (!isRecord(entry)) return 'it is not an object';
+function entryView(entry: Record<string, unknown>, path: string, revision: number | undefined): View | string {
   if (typeof entry.error === 'string' && entry.error !== '') return `the server could not build it: ${entry.error}`;
   if (!isRecord(entry.rules)) return 'it has no "rules"';
   const raw = JSON.stringify(entry.rules);

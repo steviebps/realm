@@ -61,10 +61,10 @@ export interface Feed {
    */
   readonly since?: string;
   /**
-   * The most bytes, decompressed, a request's response may have; that of one
-   * chamber unless set. An event is always held to that of one chamber.
+   * The most bytes, decompressed, a request's response may have. An event is
+   * always held to maxChamberBytes.
    */
-  readonly maxBytes?: number;
+  readonly maxBytes: number;
   /**
    * Receives already-parsed data, from a request, with the server's revision
    * (see parseRevision) and position of it, if the server reported them.
@@ -96,6 +96,7 @@ export function eventFeed(
   set: (data: unknown, revision: number | undefined) => void,
 ): Feed {
   return {
+    maxBytes: maxChamberBytes,
     set,
     event(name, raw, revision) {
       if (name !== event) return false;
@@ -136,8 +137,6 @@ export interface Following {
    * otherwise rejected with the latest failure.
    */
   current(): Promise<void>;
-  /** Whether any data has reached the sink. */
-  loaded(): boolean;
 }
 
 /** An error from the realm server, with its HTTP status. */
@@ -214,21 +213,24 @@ interface FollowState {
 }
 
 /**
- * A failure that was just reported, which says when to report it again while
- * it lasts. key tells it from another failure.
+ * A failure that says when to report it while it lasts. key tells it from
+ * another failure.
  */
-export class Reported {
+export class LastingFailure {
   readonly key: string;
-  #at = Date.now();
+  #reported = -Infinity;
 
   constructor(key: string) {
     this.key = key;
   }
 
-  /** Whether the failure, which has come again, is to be reported again now. */
-  again(): boolean {
-    if (Date.now() - this.#at < repeatInterval) return false;
-    this.#at = Date.now();
+  /**
+   * Whether to report the failure, which has just happened (again): the first
+   * time, and every five minutes after. It counts as reported when true.
+   */
+  due(): boolean {
+    if (Date.now() - this.#reported < repeatInterval) return false;
+    this.#reported = Date.now();
     return true;
   }
 }
@@ -316,7 +318,7 @@ export class Transport {
   // noted.
   #monitor(state: FollowState): Monitor {
     // Each loop's latest failure, until it refreshes.
-    const last: Record<Loop, Reported | undefined> = { requests: undefined, stream: undefined };
+    const last: Record<Loop, LastingFailure | undefined> = { requests: undefined, stream: undefined };
     const failing = () => last.requests !== undefined || last.stream !== undefined;
     const current = (...loops: Loop[]) => {
       state.loaded = true;
@@ -335,9 +337,9 @@ export class Transport {
       failed: (error, loop) => {
         state.failure = error;
         const key = `${error.name} ${error instanceof RealmError ? error.status : ''} ${error.message}`;
-        const same = [last.requests, last.stream].find((f) => f?.key === key);
-        last[loop] = same ?? new Reported(key);
-        if (!same || same.again()) this.report(error);
+        const lasting = [last.requests, last.stream].find((f) => f?.key === key) ?? new LastingFailure(key);
+        last[loop] = lasting;
+        if (lasting.due()) this.report(error);
       },
       refreshed: (loop) => current(loop),
       delivered: () => current('requests', 'stream'),
@@ -364,9 +366,8 @@ export class Transport {
         this.url(route, query ? `?${query}` : ''),
         this.#init(init, 'application/json', d.signal),
       );
-      const body = res.ok ? await readJSON(res, maxBytes) : await errorFrom(res);
-      if (d.expired()) throw d.error();
-      if (body instanceof RealmError) throw body;
+      if (!res.ok) throw await errorFrom(res);
+      const body = await readJSON(res, maxBytes);
       // For example, a captive portal's login page.
       if (body === undefined) throw new RealmError('the server did not return JSON', res.status);
       return { data: isRecord(body) ? body.data : undefined, ...reported(res) };
@@ -381,7 +382,8 @@ export class Transport {
    * Loads route into feed, then keeps it current until signal aborts: over
    * an event stream when streaming (polling every interval milliseconds as
    * well while the stream keeps failing), otherwise by polling. Its started
-   * rejects when the first load fails, but refreshing carries on in the
+   * rejects when signal aborts before the first load ends, and when that load
+   * fails, but then refreshing carries on in the
    * background (an event stream starts with the full data), so the feed
    * fills once the server is reachable.
    */
@@ -401,7 +403,6 @@ export class Transport {
         if (state.loaded) return Promise.resolve();
         return state.failure ? Promise.reject(state.failure) : started;
       },
-      loaded: () => state.loaded,
     };
   }
 
@@ -427,7 +428,6 @@ export class Transport {
     let failure: Error | undefined;
     try {
       await load(signal);
-      if (signal.aborted) return;
       state.refreshed = Date.now();
     } catch (e) {
       failure = asError(e);
@@ -435,7 +435,10 @@ export class Transport {
       // so that the recovery is noted once a refresh works
       if (!signal.aborted) monitor.failed(failure, 'requests');
     }
-    if (signal.aborted) return;
+    if (signal.aborted) {
+      if (state.loaded) return;
+      throw new RealmError('the client was stopped before its first load ended');
+    }
     const background = streaming
       ? this.#watch(route, init, feed, signal, monitor, failure, (polling) =>
           this.#poll(load, interval, polling, state, monitor, undefined, false),
@@ -526,7 +529,7 @@ export class Transport {
             // answers with the data. Anything else (a proxy's sign-in page,
             // say) is closed: an unread body holds its connection open, and
             // a browser has only six per server over HTTP/1.1.
-            if (res.headers.get('Content-Type')?.includes('json')) answer = await readJSON(res, feed.maxBytes ?? maxChamberBytes);
+            if (res.headers.get('Content-Type')?.includes('json')) answer = await readJSON(res, feed.maxBytes);
             else res.body?.cancel().catch(() => {});
           }
         } catch (e) {
