@@ -417,7 +417,9 @@ export class Transport {
     // load requests the data and delivers it, unless its signal aborted first.
     const load = async (signal: AbortSignal) => {
       const { data, revision, position } = await this.request(route, init, signal, feed.query, feed.maxBytes);
-      if (!signal.aborted) feed.set(data, revision, position);
+      if (signal.aborted) return;
+      feed.set(data, revision, position);
+      state.loaded = true;
     };
     // one monitor for the follow: the stream and its fallback polling report
     // through it, so an outage is reported once
@@ -426,7 +428,6 @@ export class Transport {
     try {
       await load(signal);
       if (signal.aborted) return;
-      state.loaded = true;
       state.refreshed = Date.now();
     } catch (e) {
       failure = asError(e);
@@ -767,8 +768,9 @@ async function readJSON(res: Response, max: number): Promise<unknown> {
 // readText returns the text of res, or undefined, without reading the rest,
 // when it is larger than max bytes.
 async function readText(res: Response, max: number): Promise<string | undefined> {
-  if (!res.body) {
-    // some fetch implementations (React Native's) do not stream a body
+  if (typeof res.body?.getReader !== 'function') {
+    // some fetch implementations have no web stream: React Native's has no
+    // body, and node-fetch's is Node's own stream
     const text = await res.text();
     return tooLarge(text, max) ? undefined : text;
   }

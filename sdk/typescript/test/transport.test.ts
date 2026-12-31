@@ -146,8 +146,11 @@ describe('Transport.request', () => {
     expect(cancel).toHaveBeenCalled();
   });
 
-  it('bounds the response of a fetch that does not stream it', async () => {
-    const whole = () => Object.defineProperty(new Response(response), 'body', { value: undefined });
+  it.each([
+    ['has no body', undefined],
+    ['is not a web stream', { pipe: () => {} }],
+  ])('bounds the response of a fetch whose body %s', async (_name, value) => {
+    const whole = () => Object.defineProperty(new Response(response), 'body', { value });
     await expect(request(whole(), 13)).resolves.toMatchObject({ data: 'ü' });
     await expect(request(whole(), 12)).rejects.toThrow('the response is larger than 12 bytes');
   });

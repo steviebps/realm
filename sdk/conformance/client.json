@@ -711,6 +711,25 @@
         {"advance": 104000},
         {"reports": "a", "count": 2}
       ]
+    },
+    {
+      "name": "a streamed view over 16 MiB ends the stream, and a poll brings the others' changes",
+      "server": {
+        "/r/": [
+          {"body": "{\"data\":{\"chambers\":[{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root\"}}},{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x\"}}}]}}"},
+          {"events": [{"event": "chamber", "data": "{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root 2\"}}}", "at": 0}, {"event": "chamber", "data": "{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x 2\"},\"big\":{\"type\":\"string\",\"value\":\"{pad 17825792}\"}}}", "at": 0}, {"event": "synced", "data": "{\"chambers\":2}", "at": 0}]},
+          {"events": [{"event": "chamber", "data": "{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root 2\"}}}", "at": 0}, {"event": "chamber", "data": "{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x 2\"},\"big\":{\"type\":\"string\",\"value\":\"{pad 17825792}\"}}}", "at": 0}, {"event": "synced", "data": "{\"chambers\":2}", "at": 0}]},
+          {"events": [{"event": "chamber", "data": "{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root 2\"}}}", "at": 0}, {"event": "chamber", "data": "{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x 2\"},\"big\":{\"type\":\"string\",\"value\":\"{pad 17825792}\"}}}", "at": 0}, {"event": "synced", "data": "{\"chambers\":2}", "at": 0}]},
+          {"body": "{\"data\":{\"chambers\":[{\"path\":\"/r/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"root 3\"}}},{\"path\":\"/r/x/\",\"rules\":{\"msg\":{\"type\":\"string\",\"value\":\"x 2\"},\"big\":{\"type\":\"string\",\"value\":\"{pad 17825792}\"}}}]}}"}
+        ]
+      },
+      "steps": [
+        {"new": "a", "pathTemplate": "/r/{tenant}/", "pollingInterval": 60000},
+        {"start": "a"},
+        {"advance": 180000},
+        {"read": "a", "serves": "root 3"},
+        {"read": "a", "attributes": {"tenant": "x"}, "serves": "x"}
+      ]
     }
   ]
 }

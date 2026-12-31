@@ -128,6 +128,9 @@ of three reasons it was:
 
 - **A chamber is at most 16 MiB**, decompressed, whether read, streamed, or one
   view of a subtree. A larger one is refused, and the client keeps what it has.
+  One that a stream sends ends the stream, since skipping it would mean reading
+  all of it. While a subtree holds such a view, its other changes arrive by
+  polling.
 - **A request has 15 seconds** to be answered in full.
 - **A stream has 15 seconds** to send its headers. One that is open and
   receives nothing for 75 seconds is closed and reopened.

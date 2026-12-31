@@ -253,6 +253,15 @@ describe('ServerClient', () => {
     await vi.waitFor(() => expect(realm.streams.size).toBe(0));
   });
 
+  it('resolves a start whose first load a listener answers with stop', async () => {
+    const realm = await setup();
+    const client = new ServerClient({ address: realm.address, path: '/' });
+    cleanup.push(() => client.stop());
+    client.subscribe(() => client.stop());
+    await expect(client.start()).resolves.toBeUndefined();
+    expect(client.isReady()).toBe(true);
+  });
+
   it('reads a flag of each type as its getter does', async () => {
     const realm = await setup();
     const quota = { limit: 5 };
