@@ -160,25 +160,28 @@ func (s *scriptedServer) RoundTrip(req *http.Request) (*http.Response, error) {
 			s.t.Errorf("before request %d, the client serves %q, want %q", i+1, got, want)
 		}
 	}
-	return answer(req, x.Respond), nil
+	return answer(req, x.Respond)
 }
 
-// answer makes the response r describes.
-func answer(req *http.Request, r refreshResponse) *http.Response {
+// answer makes the response r describes, once req ends when r hangs.
+func answer(req *http.Request, r refreshResponse) (*http.Response, error) {
 	switch {
+	case r.Hang:
+		<-req.Context().Done()
+		return nil, req.Context().Err()
 	case r.Chamber != nil:
-		return respond(req, http.StatusOK, nil, fmt.Sprintf(`{"data":%s}`, chamberJSON(*r.Chamber)))
+		return respond(req, http.StatusOK, nil, fmt.Sprintf(`{"data":%s}`, chamberJSON(*r.Chamber))), nil
 	case r.Status != 0:
-		return respond(req, r.Status, r.Headers, fmt.Sprintf(`{"errors":[%q]}`, http.StatusText(r.Status)))
+		return respond(req, r.Status, r.Headers, fmt.Sprintf(`{"errors":[%q]}`, http.StatusText(r.Status))), nil
 	case r.Body != nil:
-		return respond(req, http.StatusOK, nil, *r.Body)
+		return respond(req, http.StatusOK, nil, *r.Body), nil
 	}
 	pr, pw := io.Pipe()
 	go stream(req.Context(), pw, r)
 	res := respond(req, http.StatusOK, nil, "")
 	res.Header.Set("Content-Type", "text/event-stream")
 	res.Body = pr
-	return res
+	return res, nil
 }
 
 // stream writes r's events to w at their times, and a heartbeat every 30

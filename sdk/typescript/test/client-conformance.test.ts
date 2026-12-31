@@ -70,21 +70,11 @@ describe('client conformance (sdk/conformance/client.json)', () => {
         else clients.set(step.new, { client: make(), onError });
       } else if ('start' in step) {
         const { fails = false, takes = 0 } = step;
-        let failed: boolean | undefined;
-        const ended = get(step.start)
-          .client.start()
-          .then(
-            () => (failed = false),
-            () => (failed = true),
-          );
-        if (takes > 0) {
-          await vi.advanceTimersByTimeAsync(takes - 1);
-          expect(failed, `${at}: start ended before ${takes} ms`).toBeUndefined();
-          await vi.advanceTimersByTimeAsync(1);
-        } else {
-          await ended;
-        }
-        expect(failed, `${at}: start fails`).toBe(fails);
+        const began = Date.now();
+        const end = (failed: boolean) => () => ({ failed, took: Date.now() - began });
+        const ended = get(step.start).client.start().then(end(false), end(true));
+        await vi.advanceTimersByTimeAsync(takes);
+        expect(await ended, `${at}: start`).toEqual({ failed: fails, took: takes });
       } else if ('stop' in step) {
         get(step.stop).client.stop();
       } else if ('pin' in step) {

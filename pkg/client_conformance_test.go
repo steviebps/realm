@@ -197,12 +197,7 @@ func (s *pathServer) made() int {
 }
 
 func (s *pathServer) RoundTrip(req *http.Request) (*http.Response, error) {
-	r := s.next(req)
-	if r.Hang {
-		<-req.Context().Done()
-		return nil, req.Context().Err()
-	}
-	return answer(req, r), nil
+	return answer(req, s.next(req))
 }
 
 // next counts req, and returns the response it gets.

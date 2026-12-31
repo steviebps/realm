@@ -136,8 +136,8 @@ func NewHttpClient(c *HttpClientConfig) (*HttpClient, error) {
 	}, nil
 }
 
-// Timeout returns the bound of each request that is not a watch (see
-// [HttpClientConfig]).
+// Timeout returns the config's Timeout, or [DefaultClientTimeout] when that
+// was not positive.
 func (c *HttpClient) Timeout() time.Duration {
 	return c.underlying.Timeout
 }

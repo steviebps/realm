@@ -23,8 +23,8 @@ export interface ClientOptions {
   pollingInterval?: number;
   /**
    * How long, in milliseconds, to wait for a response (for an event stream,
-   * until its headers arrive) before giving up and retrying. Defaults to
-   * 15 seconds, which zero or less means too.
+   * until its headers arrive) before giving up and retrying. Zero or less
+   * means the default, 15 seconds.
    */
   requestTimeout?: number;
   /**
@@ -745,10 +745,9 @@ interface Deadline {
   dispose(): void;
 }
 
-// deadline returns a signal that aborts with parent or after ms milliseconds
-// (never, when that is past maxTimeout). It is AbortSignal.any with
-// AbortSignal.timeout, which older browsers lack, plus a clock that can be
-// stopped.
+// deadline returns a signal that aborts with parent or after ms milliseconds.
+// It is AbortSignal.any with AbortSignal.timeout, which older browsers lack,
+// plus a clock that can be stopped.
 function deadline(ms: number, parent?: AbortSignal): Deadline {
   const controller = new AbortController();
   let expired = false;
@@ -756,13 +755,13 @@ function deadline(ms: number, parent?: AbortSignal): Deadline {
   const follow = () => controller.abort(parent?.reason);
   if (parent?.aborted) follow();
   else parent?.addEventListener('abort', follow, { once: true });
-  const timer =
-    ms <= maxTimeout
-      ? setTimeout(() => {
-          expired = true;
-          controller.abort(error());
-        }, ms)
-      : undefined;
+  const timer = setTimeout(
+    () => {
+      expired = true;
+      controller.abort(error());
+    },
+    Math.min(ms, maxTimeout),
+  );
   const clear = () => clearTimeout(timer);
   return {
     signal: controller.signal,
