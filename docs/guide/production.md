@@ -172,7 +172,8 @@ Every request is logged when it ends, with its status, duration, caller
 | `debug` | Reads (evaluations included) and probes |
 
 Client mistakes, such as reading a chamber that does not exist, are never
-logged as errors. Every response carries its request ID in `X-Request-Id`; the
+logged as errors. Nor is a request whose client left before the answer: its
+status is logged as 499. Every response carries its request ID in `X-Request-Id`; the
 server reuses the ID your proxy sends in that header.
 
 ## Metrics and traces

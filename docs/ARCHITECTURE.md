@@ -311,7 +311,9 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   `respondErr` (`http/errors.go`). One table, `errorStatus`, gives each
   error its status: the status an error was given where it was made
   (`withStatus`; refusals are `forbiddenf`, unreadable bodies `bodyError`),
-  else by kind (a deadline that passed is a 503), else 500. A write below a chamber that cannot be parsed is a 409,
+  else by kind (a deadline that passed is a 503), else 500. A server error
+  that only the client's leaving caused is recorded as a 499
+  (`recordedStatus`). A write below a chamber that cannot be parsed is a 409,
   which `chamberWriter.Write` gives it; a read is a 500. What the caller is told is `errorMessage`'s: a
   server error says only its status (save a 503, and a chamber that cannot
   be parsed), and why a chamber cannot be parsed is told only to callers

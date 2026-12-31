@@ -150,7 +150,7 @@ func (s *subtrees) serve(w http.ResponseWriter, r *http.Request, root string) {
 	for v, err := range s.chambers.ReadTree(ctx, listed.paths) {
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
-			noteFailure(ctx, http.StatusInternalServerError, fmt.Errorf("the subtree read failed after %d chambers: %w", n, err))
+			noteFailure(ctx, recordedStatus(ctx, http.StatusInternalServerError, err), fmt.Errorf("the subtree read failed after %d chambers: %w", n, err))
 			return
 		}
 		entry := subtreeEntry{Path: v.Path, Revision: v.Revision}

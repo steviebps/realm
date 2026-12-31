@@ -61,6 +61,20 @@ func bodyError(err error) error {
 // is told.
 const storageTimeoutMessage = "the storage did not answer in time; if this was a change, it may have been made"
 
+// statusClientLeft is the status recorded for a request that failed because
+// its client left, as nginx does. No client is there to receive it.
+const statusClientLeft = 499
+
+// recordedStatus returns the status to log and count for a request that failed
+// with err: status, or statusClientLeft in place of a server error that is
+// only the client's leaving.
+func recordedStatus(ctx context.Context, status int, err error) int {
+	if status >= http.StatusInternalServerError && errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) {
+		return statusClientLeft
+	}
+	return status
+}
+
 // errorStatus returns the status of the response to a request that failed
 // with err: the status err carries (withStatus), else the status of the
 // first of these it is: a refusal of the principal (403), a write's failed
@@ -166,6 +180,7 @@ func errorMessage(p *auth.Principal, status int, err error) string {
 func respondErr(ctx context.Context, w http.ResponseWriter, err error) {
 	status := errorStatus(err)
 	msg := errorMessage(auth.FromContext(ctx), status, err)
+	status = recordedStatus(ctx, status, err)
 	if h := w.Header(); status == http.StatusServiceUnavailable && h.Get("Retry-After") == "" {
 		h.Set("Retry-After", "5")
 	}
