@@ -26,7 +26,10 @@ export interface Guide {
 export const groups: readonly { readonly label: string; readonly guides: readonly Guide[] }[] = [
   {
     label: 'Start',
-    guides: [{ id: 'docs', file: 'README.md', title: 'Quick start', sections: ['Quick start', 'Install'] }],
+    guides: [
+      { id: 'docs', file: 'README.md', title: 'Quick start', sections: ['Quick start', 'Install'] },
+      { id: 'docs/compare', file: 'docs/guide/compare.md' },
+    ],
   },
   {
     label: 'Use flags',
