@@ -26,7 +26,8 @@ change a route, use the `add-route` skill. The UI in `realm-ui/` has its own
 - `subtree.go`: subtree reads and watches
 - `resume.go`: resuming a subtree stream from its client's position
 - `views.go`: the per-change shared view cache that every stream, and every
-  evaluation with an evaluate key, reads through
+  evaluation with an evaluate key, reads through; each view holds what the
+  streams of each kind send of it, encoded once
 - `contract.go`: the API's contract, `/v1/openapi.json` and
   `/v1/realm.schema.json`, its reference page `/v1/docs` (rendered once by
   `sdk/schema/docs`), and the `Link` to it on every API response

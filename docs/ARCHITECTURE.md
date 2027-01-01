@@ -421,7 +421,12 @@ per-request timeout; it sends the view a normal read returns, encoded the same
 way. A write wakes every stream below it at once, so chamber, evaluation, and
 subtree streams all share their reads through the same cache (`sharedViews`,
 keyed by the broker's generation, so a stream woken by a change never gets a
-read begun before it; see Subtree watches). A read that fails (storage
+read begun before it; see Subtree watches). They share what a
+view encodes to as well (`builtView`): chamber and subtree streams send events built
+once per change, and an evaluation stream puts its event together from each
+flag's JSON, encoded once for each rule that serves it (`realm.Evaluator`,
+`pkg/evaluator.go`). A stream keeps a hash of what it last sent, never the
+payload, so its memory hardly grows with its chamber. A read that fails (storage
 unreachable) does not end the stream: it retries with backoff while the client
 keeps its values. Each server caps its open streams
 (`HandlerConfig.MaxStreams`, 503 beyond it), gives each event 30 seconds to be

@@ -25,9 +25,8 @@ SDKs.** An SDK whose connection died without its knowing counts against the
 This is a target, not yet proven:
 
 - [Capacity](capacity.md#fan-out-of-one-write) measured one server on one
-  laptop, and one write there took 5.2 seconds. It takes a repeatable test,
-  with several replicas on shared storage, to show that realm keeps the
-  promise.
+  machine, and in an earlier test one write took 5.2 seconds. Only a test with
+  several replicas on shared storage can show that realm keeps the promise.
 - An SDK can take 75 seconds to notice a dead connection.
 
 **When an SDK cannot reach realm, the application keeps serving the values it

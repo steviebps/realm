@@ -3,7 +3,6 @@ package http
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -228,7 +227,7 @@ func (s *subtrees) stream(w http.ResponseWriter, r *http.Request, root, since st
 	}
 	defer stream.close()
 	st.conn, stream.beat = stream.conn, st.beat
-	retry := stream.retry
+	retry := &stream.retry
 
 	// attempt runs step, and schedules it to run again after a failed read.
 	// It returns false when the stream should end.
@@ -259,7 +258,7 @@ func (s *subtrees) stream(w http.ResponseWriter, r *http.Request, root, since st
 		st.take()
 		return update()
 	}
-	stream.run(ctx, onSignal, update, nil)
+	stream.run(ctx, onSignal, update)
 }
 
 // errStreamGone reports that a stream's client is gone.
@@ -270,7 +269,7 @@ type heldView struct {
 	// sum is the hash of the data last sent, or zero when it was an earlier
 	// stream that sent it (see resume): the view is then sent again the first
 	// time a change may have altered it.
-	sum [sha256.Size]byte
+	sum uint64
 }
 
 // subtreeStream is the state of one subtree watch.
@@ -368,15 +367,15 @@ func (s *subtreeStream) at() string {
 	return s.positions.at(s.root, s.heard, s.full)
 }
 
-// moved returns a position event, or "" when the client's position has not
+// moved returns a position event, or nil when the client's position has not
 // moved since it was last given, or there is none to give.
-func (s *subtreeStream) moved() string {
+func (s *subtreeStream) moved() []byte {
 	if s.told == s.heard {
-		return ""
+		return nil
 	}
 	at := s.at()
 	if at == "" {
-		return ""
+		return nil
 	}
 	return jsonEvent("position", positionEvent{Position: at})
 }
@@ -387,12 +386,12 @@ func (s *subtreeStream) due() bool {
 }
 
 // beat returns what to send with a heartbeat: a position event, when changes
-// elsewhere have moved the client's position. It returns "" while something is
+// elsewhere have moved the client's position. It returns nil while something is
 // due, whose signal or retry is still to come.
-func (s *subtreeStream) beat() string {
+func (s *subtreeStream) beat() []byte {
 	s.take()
 	if s.due() {
-		return ""
+		return nil
 	}
 	return s.moved()
 }
@@ -430,11 +429,14 @@ func (s *subtreeStream) snapshot(ctx context.Context, paths []string) error {
 		if p != s.root && !v.Stored {
 			continue // a path that only leads to chambers below it
 		}
-		data, sum := v.event(s.principal)
-		if !s.conn.buffer(eventText("chamber", v.id, data)) {
+		ev, err := v.event(s.principal)
+		if err != nil {
+			return err
+		}
+		if !s.conn.buffer(ev.event) {
 			return errStreamGone
 		}
-		held[p] = heldView{sum: sum}
+		held[p] = heldView{sum: ev.sum}
 	}
 	var gone []string
 	for p := range s.held {
@@ -554,7 +556,10 @@ func (s *subtreeStream) update(ctx context.Context) error {
 			return cmp.Or(flush(), err)
 		}
 		h, held := s.held[p]
-		data, sum := v.event(s.principal)
+		ev, err := v.event(s.principal)
+		if err != nil {
+			return cmp.Or(flush(), err)
+		}
 		switch {
 		case p != s.root && !v.Stored:
 			// an earlier stream may have sent it, when this one resumes
@@ -566,7 +571,7 @@ func (s *subtreeStream) update(ctx context.Context) error {
 				return errStreamGone
 			}
 			sent = true
-		case held && h.sum == sum:
+		case held && h.sum == ev.sum:
 			// unchanged, or failing as it did
 		default:
 			if _, counted := tree[p]; !held && !counted && s.limit > 0 {
@@ -579,10 +584,10 @@ func (s *subtreeStream) update(ctx context.Context) error {
 			}
 			// a view that cannot be built is sent with its error: the
 			// client keeps the last view it received
-			if !s.conn.buffer(eventText("chamber", v.id, data)) {
+			if !s.conn.buffer(ev.event) {
 				return errStreamGone
 			}
-			s.held[p] = heldView{sum: sum}
+			s.held[p] = heldView{sum: ev.sum}
 			sent = true
 		}
 	}
@@ -594,7 +599,7 @@ func (s *subtreeStream) update(ctx context.Context) error {
 			return errStreamGone
 		}
 	case sent:
-		if at := s.moved(); at != "" && !s.conn.buffer(at) {
+		if at := s.moved(); at != nil && !s.conn.buffer(at) {
 			return errStreamGone
 		}
 	}
