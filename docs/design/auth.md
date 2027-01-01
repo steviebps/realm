@@ -1,19 +1,20 @@
 # Authentication and access
 
-realm has two kinds of callers, and each authenticates differently:
+realm has three kinds of callers, and each authenticates differently:
 
 | Caller | Credential | Can do |
 |---|---|---|
 | Applications (SDKs, browsers), automation, the CLI | **API key**, sent as `Authorization: Bearer realm_…` | `evaluate`, `read`, or `write` chambers at or beneath the key's **path**; with the **catalog** capability, also label catalog values |
-| Headless installs and provisioning | an **admin key** whose hash the config lists, sent the same way | everything an admin may do, including managing API keys |
+| Headless installs and provisioning | an **admin key** whose hash the config lists, sent the same way | everything an admin may do |
 | People using the UI | **Sign-in** with an OIDC provider or GitHub, kept in a session cookie | depends on their **role**: viewer, editor, or admin, on every chamber or on the chambers beneath some **paths** |
 
 Authentication is **off unless the server config has an `auth` block**. Without
 it the server is open to anyone who can reach it (it logs a warning at
 startup), which keeps `realm server --dev` and existing installs working.
 
-The code lives in `auth/` (keys, sessions, providers, roles) and
-`http/auth.go` (middleware, `/v1/auth/me`, `/v1/keys`).
+The code lives in `auth/` (keys, stored grants, the access log, sessions,
+providers, roles) and `http/auth.go` (middleware, `/v1/auth/me`, `/v1/keys`,
+`/v1/grants`, `/v1/access`).
 
 ## Configuration
 
@@ -131,7 +132,7 @@ short-lived encrypted cookie, and (for OIDC) a nonce.
 |---|---|
 | `viewer` | read chambers and their history, and (as a viewer of every chamber) the catalog |
 | `editor` | also create, change, delete, and restore chambers |
-| `admin` | also manage API keys and the attribute catalog (only on every chamber) |
+| `admin` | also manage API keys, stored grants, and the attribute catalog, and read and repair the access log (only on every chamber) |
 
 A grant matches a user by verified **email**, email **domain**, **GitHub
 organization** (GitHub sign-ins only), or **group** (see [Groups](#groups)).
@@ -164,9 +165,9 @@ beneath `/prod/tenants/`. The engineers in `example-org` change every
 chamber, and the compliance owner also changes the chambers beneath
 `/prod/regions/`.
 
-- **Admin grants cannot have `paths`.** Administrators manage API keys and
-  the attribute catalog, which belong to the whole realm. The server refuses
-  to start with such a grant; give the editor role on the paths instead.
+- **Admin grants cannot have `paths`.** What administrators manage belongs to
+  the whole realm. The server refuses to start with such a grant; give the
+  editor role on the paths instead.
 - **Paths are checked when the server starts,** as a key's path is checked
   when the key is created: realm adds missing slashes and drops empty and `.`
   segments (`prod//tenants` is `/prod/tenants/`), and refuses a path [no
@@ -371,10 +372,9 @@ the storage see new keys within 5 seconds and revocations within 30.
 `adminKeyHashes` lists the hashes of keys with the administrator role, so a
 server without sign-in still has a first credential, and automation can
 manage keys without a person. An admin key is presented as a bearer token
-like any API key and may do anything an admin user may: read and change
-every chamber, edit the catalog, and create and revoke API keys. Keys it
-creates are ordinary stored keys (`evaluate`, `read`, or `write`); there is
-no way to store another admin key.
+like any API key and may do anything an admin user may (see
+[Roles](#roles)). Keys it creates are ordinary stored keys (`evaluate`,
+`read`, or `write`); there is no way to store another admin key.
 
 The config holds each key's hash, never the key ([Admin keys](#admin-keys)),
 and realm never writes either to storage. `realm generate admin-key` makes a
@@ -521,20 +521,22 @@ release notes must say:
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /v1/auth/me` | none | `{authEnabled, user, canEdit, isAdmin, providers}`; the UI starts here. `canEdit` says whether the caller may change every chamber; a signed-in user's `user.role` is their role on every chamber, and `user.paths` (`[{path, role}]`, sorted by path) their higher roles beneath paths |
+| `GET /v1/auth/me` | none | `{authEnabled, user, canEdit, isAdmin, providers}`; the UI starts here. `canEdit` says whether the caller may change every chamber; a signed-in user's `user.role` is their role on every chamber, and `user.paths` (`[{path, role}]`, sorted by path) their higher roles beneath paths. `accessLogProblem`, for admins only, says why [the access log](#the-access-log) failed its checks |
 | `GET /v1/auth/login/<provider>?returnTo=/ui/…` | none | starts sign-in (`returnTo` must be a path under `/ui/`) |
 | `GET /v1/auth/callback/<provider>` | none | finishes sign-in, sets the session cookie |
 | `POST /v1/auth/logout` | none | clears the session cookie |
 | `/v1/chambers/…`, `/v1/history/…` | key or session | read: `CanRead(path)` (`?inherit=layers` too: the lineage of a chamber is the reader's), write: `CanWrite(path)`; for users, by their role on the path (`RoleAt`). A write may send `X-Realm-On-Behalf-Of` only from a delegate key (`CanNameUser`; the name is checked by `ParseNamedUser`) |
 | `POST /v1/evaluate/…` | key or session | `CanEvaluate(path)`: any key covering the path, any signed-in user who may read it; only evaluate keys when the request has an `Origin` header; CORS-enabled for bearer tokens |
 | `/v1/catalog…` | key or session | read: `CanReadCatalog()`, so a signed-in user who may read every chamber, or a `read`/`write` key scoped to `/`; `PATCH`: `CanLabelCatalog()`, an admin or a key with the catalog capability; replace and delete: admin |
-| `/v1/keys…` | admin session or the admin key | key management |
-| `GET /v1/access?before=&limit=`, `POST /v1/access/repair` | admin session or the admin key | the [access log](#the-access-log), and its repair |
+| `/v1/keys…` | admin session or an admin key | key management |
+| `/v1/grants…` | admin session or an admin key | [stored grants](#stored-grants) |
+| `GET /v1/access?before=&limit=`, `POST /v1/access/repair`, `POST /v1/access/checkpoint` | admin session or an admin key | the [access log](#the-access-log), its repair, and confirming what a fallback key signed |
 | `/ui/` | none | static assets; the app shows the sign-in screen |
 
-Routes are private by default: only `/healthz`, `/ui/`, and `/v1/auth/` are
-reachable without credentials (`publicPaths` in `http/auth.go`), so a new
-route needs no opt-in to be protected. Requests with no credentials get `401`. Requests with credentials that lack
+Routes are private by default: only the probes, the UI's static files,
+`/v1/auth/`, and the API's contract are reachable without credentials
+(`publicPaths` in `http/auth.go` lists them), so a new route needs no opt-in
+to be protected. Requests with no credentials get `401`. Requests with credentials that lack
 permission get `403`. When auth is on, history records the authenticated
 identity (an email, `key:<name> (<key id>)`, or `key:admin (<fingerprint>)`) and ignores the self-reported
 `X-Realm-Actor` header. A delegate key may also name the user it acts for,
@@ -995,9 +997,15 @@ startup:
   as files: Kubernetes secret volumes, Docker and Compose secrets, systemd
   credentials, and Vault Agent.
 
-References work in `secret`, `fallbackSecrets`, `adminKeyHashes`,
-`clientSecret`, Postgres's `url`, etcd's `password`, and the CLI's
-`client.token`. The server refuses to start if a reference names an unset
+References work in:
+
+- `auth`: `secret`, `fallbackSecrets`, `adminKeyHashes`, and a provider's
+  `clientSecret`
+- storage: Postgres's `url`, and etcd's `password`
+- a webhook: `url`, `secret`, and `fallbackSecrets`
+- the CLI: `client.token`
+
+The server refuses to start if a reference names an unset
 or empty variable, or a file it cannot read. The error names the
 reference, never the value. The CLI is lenient: an unset variable in
 `client.token` means no token, so `realm client` still works

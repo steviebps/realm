@@ -12,8 +12,8 @@ skill.
   and the `cacheable` wrapper
 - backends self-register in `StorageOptions`
 - `chambers.go`: `Chambers`, the one place chambers are read (the backend as
-  `Store`, for writes and metadata, and whether chambers inherit; `View`,
-  `Lineage`, `Layer`, `LineageFrom`, `ViewFrom`, `ReadTree`), reusing
+  `Store`, for writes and metadata, and whether chambers inherit; `Stored`,
+  `View`, `Lineage`, `Layer`, `LineageFrom`, `ViewFrom`, `ReadTree`), reusing
   unchanged chambers' parses and merged views via `chambers_cache.go`
 - `open.go`: `Open`, which the server starts from (creates the backend,
   creates the root chamber, closing the backend if that fails, and returns its

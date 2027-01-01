@@ -137,8 +137,8 @@ Use one before any release that changes the release pipeline itself.
 
 Each artifact is its own job. If one fails after others succeeded, fix the
 cause and re-run the failed jobs from the workflow run. Re-run only the
-failed jobs: GoReleaser refuses to replace an existing release, and npm
-refuses to republish a version. If something wrong shipped, publish a new
+failed jobs: GoReleaser refuses to replace a file a release already has, and
+npm refuses to republish a version. If something wrong shipped, publish a new
 patch version instead of moving the tag.
 
 ## One-time setup

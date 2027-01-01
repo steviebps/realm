@@ -52,10 +52,8 @@ model.
   (`json.RawMessage`, so newer keywords round-trip); `ParseConstraints`
   decodes it into a `Schema`, and `CheckValues` checks the default, targeting,
   and paused values. `ParseChamber` checks both; reads never do.
-- **Schema** (`pkg/schema.go`) — the JSON Schema subset of constraints:
-  `type`, `enum`, `minimum`, `maximum`, `multipleOf`, `minLength`,
-  `maxLength`, `properties`, `required`, `additionalProperties` (bool),
-  `items`. `ParseSchema` refuses any other keyword and inconsistent schemas;
+- **Schema** (`pkg/schema.go`) — the JSON Schema subset of constraints, whose
+  keywords `schemaKeywords` lists. `ParseSchema` refuses any other keyword and inconsistent schemas;
   `Validate` returns a `*ValueError` with the path of the refused part. The
   server (`http/constraints.go`) holds every definition to the constraints of
   each parent that defines the flag (`Lineage.Ancestry`), and refuses a
@@ -72,12 +70,12 @@ model.
   contexts, bucketed on any attribute (default `key`). Not bucketed in → next rule.
 - **Schedule** — `{start, end}` RFC 3339 bounds (either optional): the rule
   applies from `start` until `end`, judged by the evaluating host's clock.
-  `Chamber.Evaluate` also returns the next schedule bound, so evaluation
-  streams know when to re-send.
+  `Evaluator.Append`, like `Chamber.Evaluate`, also returns the next schedule
+  bound, so evaluation streams know when to re-send.
 - **EvaluationContext** — `Key` (the `key` attribute) and `Attributes`
   (`map[string]string`); falls back to process-wide attributes set with
   `WithAttributes` / `WithVersion`. Travels through the request context.
-- **Chamber** — a namespace: `map[flagKey]*Flag` (json `rules`), with
+- **Chamber** — a group of flags: `map[flagKey]*Flag` (json `rules`), with
   `OverwriteFrom` (PATCH merges; inheritance is `Lineage.Merge`).
   **ChamberEntry** is the immutable read view the SDK evaluates against,
   carrying the process-wide attributes.

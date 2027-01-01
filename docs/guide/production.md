@@ -83,8 +83,9 @@ As it starts, the server asks one member, and stops when that one is older.
 - etcd caps each transaction at `--max-txn-ops` operations (128 by default) and
   each request at `--max-request-bytes` (1.5 MiB). Deleting a chamber together
   with the chambers below it takes three operations per chamber, or four once
-  its history is full (200 edits). By default, a tree of more than 32 to 42
-  chambers needs deleting in parts, or a higher limit. realm sends at most 2 MiB
+  its history is full (200 edits), and one more for each
+  [webhook](cached-pages.md) that hears of it. By default, a tree of more than
+  about 30 to 40 chambers needs deleting in parts, or a higher limit. realm sends at most 2 MiB
   in one request, even when `--max-request-bytes` is higher. A change over any
   of these is refused with 413, and nothing is written.
 - If the cluster compacts away revisions a replica's watch still needed, every
@@ -143,6 +144,50 @@ self-signed, the check fails for up to a minute, until the server loads the new
 one. The [container image](server.md#docker) runs it as its health check, which
 Docker uses and Kubernetes does not.
 
+## Services that restart during an outage
+
+A service that is running when realm goes down keeps the flags it has. One that
+starts while realm is down has none, and every read returns your fallback until
+realm is back. So [a kill switch](flags.md#release-flags-and-kill-switches) that
+you have turned on is off again in that service, and the feature it stopped runs.
+
+To make that rare, run [several replicas](#run-several-replicas) and a highly
+available database. When the database is down, more replicas do not help: soon
+none of them can give flags to a new client.
+
+To limit what it does, have a new instance wait for its flags before it takes
+traffic. Answer your service's readiness probe from the SDK:
+
+```go
+started := time.Now()
+mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+	if !rlm.Ready() && time.Since(started) < 5*time.Minute {
+		http.Error(w, "waiting for flags", http.StatusServiceUnavailable)
+	}
+})
+```
+
+```ts
+const started = Date.now();
+app.get('/ready', (req, res) => {
+  const waiting = !realm.isReady() && Date.now() - started < 5 * 60_000;
+  res.status(waiting ? 503 : 200).end();
+});
+```
+
+A rolling update then keeps old instances, which still have their flags, until
+new ones have theirs.
+
+- **Set the limit to how long you would rather run fewer instances than run on
+  fallbacks.** Without a limit, if every instance restarts during an outage,
+  your service stays down for as long as realm does.
+- **Use it for readiness, never for liveness.** A failed liveness probe restarts
+  the service, which then has no flags at all.
+- **Serve your probes before you start the SDK,** or allow for the wait. When
+  the network drops packets, `Start` (`start()` in TypeScript) takes 15 seconds
+  to fail.
+- **Put off deploys while realm is down.**
+
 ## Shutdown
 
 On `SIGTERM` the server:
@@ -193,19 +238,22 @@ metrics:
 
 | Metric | What it says |
 |---|---|
+| `http.server.request.duration` | How long requests took, by method and status. Probes and streams are left out. |
+| `handler.counter` | Requests, probes and streams included. |
+| `handler.error.counter` | Requests answered with an error, by `http.status_code`. |
 | `realm.server.streams.active` | Streams open now. |
 | `realm.server.streams.resumes` | Subtree streams that a client asked to continue from where it was, by `outcome`: `resumed`, `behind` (told to try again), or why it was sent everything. |
 | `realm.postgres.feed.age`, `realm.etcd.feed.age` | Seconds since the server last had every change. Past 30, `/readyz` fails. |
 | `realm.postgres.feed.reconnects`, `realm.etcd.feed.restarts` | Times the change feed was lost, and started again. |
 | `realm.webhook.calls` | Webhook calls, by webhook and outcome. |
-| `realm.webhook.pending.age` | Seconds that a webhook's oldest unannounced change has waited. It grows while the website cannot be reached. |
+| `realm.webhook.pending.age` | Seconds since the server first saw the oldest change a webhook has yet to announce. It grows while the website cannot be reached. |
 | `realm.access.log.failures` | Entries of [the access log](../design/auth.md#the-access-log) that failed their checks, by `reason`. Look into any. |
 | `realm.flag.evaluations` | Flags the evaluation endpoint serves, by flag and the rule that served them (see [Measure who got what](go-sdk.md#measure-who-got-what)). A stream counts its first event, then a flag only when another rule serves it. |
 
 ## Streams
 
 - Beyond `maxStreams`, new streams get 503 and clients retry with backoff.
-- Streams close after about 20 to 25 minutes and clients reconnect, so a
+- Streams close after 20 to 25 minutes and clients reconnect, so a
   revoked key or expired session loses its stream within that time.
 - A stream whose client takes over 30 seconds to accept an event is closed.
 - When storage fails, streams stay open and retry with backoff; clients keep
@@ -222,8 +270,6 @@ How many streams a server holds depends on how clients reach it. Set
 | Over HTTP/1.1, through a proxy that terminates TLS | 18,000 |
 | Over HTTP/2, each on its own connection | 9,000 |
 
-- To have a proxy share connections, set `certFile` and `keyFile`, and have it
-  speak HTTP/2 to realm's HTTPS port. realm offers HTTP/2 only over TLS.
 - Set `GOMEMLIMIT` a little below the container's memory limit, as a safety
   net: a server that stays near it spends much more CPU.
 - A change costs 20 to 80 µs of CPU per stream, and reaches 10,000 streams
@@ -231,10 +277,42 @@ How many streams a server holds depends on how clients reach it. Set
 
 See [Stream capacity](../capacity.md) for the measurements.
 
+### Behind a proxy
+
+realm's port takes HTTP/2 and HTTP/1.1, with TLS (`certFile` and `keyFile`) or
+without. Have your proxy speak HTTP/2 to it only if the proxy puts many streams
+on one connection. One that opens a connection for each stream takes more of
+realm's memory over HTTP/2 than over HTTP/1.1.
+
+- **Caddy** shares connections:
+
+  ```
+  reverse_proxy h2c://realm:8080
+  ```
+
+- **HAProxy** shares them only with `http-reuse always`. Set
+  `option http-no-delay` over HTTP/1.1 too: without it, HAProxy delays each
+  change by about 200 ms.
+
+  ```
+  backend realm
+    http-reuse always
+    option http-no-delay
+    server realm realm:8080 proto h2
+  ```
+
+- **nginx**: stay on HTTP/1.1. `proxy_http_version 2` came [without sharing
+  connections](https://blog.nginx.org/blog/nginx-open-source-1-29-3-and-1-29-4).
+- **Kubernetes**: [`appProtocol: kubernetes.io/h2c`](https://kubernetes.io/docs/concepts/services-networking/service/#application-protocol)
+  on the Service's port tells an ingress or gateway that supports it to speak
+  HTTP/2 without TLS. It must send to the pods themselves. A Service's cluster
+  IP spreads connections, not streams, so all the streams of a shared
+  connection would reach one pod.
+
 ## Limits
 
 Request bodies are limited to 4 MiB (evaluation contexts to 64 KiB, or 8 KiB for
-a stream). Request headers must arrive within 10 seconds, and the rest of a request within the
+a stream). Request headers must arrive within 10 seconds (2 minutes over HTTP/2), and the rest of a request within the
 10-second request timeout. A client has 60 seconds, from the start of its
 request, to take the response.
 

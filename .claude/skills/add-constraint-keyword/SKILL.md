@@ -18,4 +18,5 @@ made" in `CLAUDE.md`: its conformance cases come first, red in both suites.
 5. `sdk/typescript/src/types.ts`: add it to `Schema`. The UI's
    `http/realm-ui/src/models/response.ts` re-exports the wire types from
    it.
-6. `docs/design/constraints.md`: describe it.
+6. `docs/design/constraints.md`: describe it, and add it to the list of
+   keywords in `docs/guide/flags.md`.

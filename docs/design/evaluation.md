@@ -19,7 +19,7 @@ POST /v1/evaluate/<path>
 
 The server reads the chamber at `<path>`, including flags inherited from its
 parent chambers up to the root chamber `/`, and evaluates every flag for the
-context with the same code the Go SDK uses (`Chamber.Evaluate`). The response holds only results:
+context with the same code the Go SDK uses. The response holds only results:
 
 ```json
 {"data": {"flags": {"new-checkout": {"type": "boolean", "value": true}}}}
@@ -64,8 +64,8 @@ TypeScript SDK reads the stream with `fetch`.
 
 `Principal.CanEvaluate(path)` allows:
 
-- API keys of any access level whose path covers `<path>`;
-- signed-in users with any role;
+- API keys of any access level whose path covers `<path>`, and admin keys;
+- signed-in users who may read the chamber at `<path>`;
 - everyone, when authentication is off.
 
 ## Evaluate keys
@@ -216,5 +216,6 @@ wrote them. The conformance file has a case for each.
 
 ## Not yet built
 
+- Subtrees: a request evaluates one chamber.
 - Cross-replica fanout with backends other than `postgres` and `etcd`: there, like
   chamber streams, evaluation streams only see writes made on the same replica.

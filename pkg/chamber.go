@@ -15,7 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Chamber is a namespace of flags: Rules holds each [Flag] by its key.
+// Chamber is a group of flags: Rules holds each [Flag] by its key.
 type Chamber struct {
 	Rules map[string]*Flag `json:"rules"`
 }

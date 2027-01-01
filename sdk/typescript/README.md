@@ -735,7 +735,8 @@ failure, without loading again; after `stop()`, `start()` starts the client
 again. A `stop()` during a `ServerClient`'s first load makes its `start()`
 reject, since nothing was loaded; a `BrowserClient`'s resolves. The Go SDK's
 `Start` behaves the same way. `isReady()` tells you whether the client has
-values from the server.
+values from the server. To keep a service without them from taking traffic, see
+[Services that restart during an outage](https://github.com/steviebps/realm/blob/master/docs/guide/production.md#services-that-restart-during-an-outage).
 
 **Updates.** By default each client keeps a server-sent event stream open and
 applies changes as they are made. With `streaming: false` it polls instead,
@@ -788,7 +789,7 @@ While streaming, a write that changes nothing the client reads is not sent, so
 the revision can be older than the server's. Use it to tag logs and spans with
 the version of the flags that served a request. It is `undefined` until the
 server's data arrives, and when the server's storage doesn't track revisions
-(only `postgres`, `etcd`, and `boltdb` do). A revision identifies a version; it
+(only `postgres`, `etcd`, and `boltdb` without a cache do). A revision identifies a version; it
 doesn't order versions, since deleting a parent chamber can lower it.
 
 ## API reference

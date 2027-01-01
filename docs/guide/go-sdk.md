@@ -150,7 +150,9 @@ is not called when a schedule starts or ends: refer to
 The SDK never stops your service: when realm is unreachable it keeps serving
 the last flags it loaded (or your fallbacks), and retries with jittered backoff,
 honoring `Retry-After`. `Ready` reports whether a chamber has ever arrived,
-for a health check, say; it stays true when realm becomes unreachable later.
+for a readiness probe, say; it stays true when realm becomes unreachable later.
+[Services that restart during an
+outage](production.md#services-that-restart-during-an-outage) shows one.
 A refused key (401, 403) or a missing chamber (404) is retried less often: after
 30 to 60 seconds at first, then at growing intervals of up to 5 minutes.
 
