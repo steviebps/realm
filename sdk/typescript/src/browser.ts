@@ -51,7 +51,6 @@ export interface BrowserClientOptions extends ClientOptions {
 export type FlagSource = 'render' | 'bootstrap' | 'cache' | 'network';
 
 const defaultPollingInterval = 5 * 60_000;
-const noFlags: EvaluatedFlags = Object.freeze({});
 
 interface Evaluation {
   flags: EvaluatedFlags;
@@ -210,7 +209,6 @@ export class BrowserClient {
    * evaluated again.
    */
   async identify(context: EvaluationContext): Promise<void> {
-    if (context === undefined) context = {};
     const match = contextKeyOf(context);
     this.#context = context;
     if (match === this.#match) return;
@@ -347,8 +345,7 @@ export class BrowserClient {
    * only; json returns a copy of one value.
    */
   allFlags(): EvaluatedFlags {
-    const flags = this.#evaluation.value.flags;
-    return isRecord(flags) ? flags : noFlags;
+    return this.#evaluation.value.flags;
   }
 
   // keyFor returns the storage key of context's values, or '' without
