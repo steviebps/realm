@@ -139,7 +139,8 @@ defer unsubscribe()
 ```
 
 Your function runs on a goroutine of its own, one call at a time, so a slow one
-never delays a refresh. Changes that come during a call lead to one more. With
+never delays a refresh. Changes that come during a call lead to one more. If it
+panics, realm logs the panic and calls it again after the next change. With
 `WithPathTemplate`, it is called for a change to any chamber of the subtree. It
 is not called when a schedule starts or ends: refer to
 [Cache what you build from flags](#cache-what-you-build-from-flags).

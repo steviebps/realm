@@ -7,8 +7,8 @@ import (
 )
 
 // listenedRealm returns a started Realm whose chamber changes at each poll,
-// about every minute, and the server it polls.
-func listenedRealm(t *testing.T) (*Realm, *pathServer) {
+// about every minute, the server it polls, and where it logs.
+func listenedRealm(t *testing.T) (*Realm, *pathServer, *syncBuffer) {
 	t.Helper()
 	responses := make([]refreshResponse, 100)
 	for i := range responses {
@@ -16,14 +16,15 @@ func listenedRealm(t *testing.T) (*Realm, *pathServer) {
 		responses[i].Chamber = &msg
 	}
 	srv := &pathServer{t: t, responses: map[string][]refreshResponse{"/a/": responses}}
-	rlm, err := newCaseRealm(srv, clientStep{Path: "/a/", PollingInterval: time.Minute.Milliseconds()}, &syncBuffer{})
+	log := &syncBuffer{}
+	rlm, err := newCaseRealm(srv, clientStep{Path: "/a/", PollingInterval: time.Minute.Milliseconds()}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := rlm.Start(); err != nil {
 		t.Fatal(err)
 	}
-	return rlm, srv
+	return rlm, srv, log
 }
 
 // polls lets rlm poll at least twice more.
@@ -34,7 +35,7 @@ func polls() {
 
 func TestSlowListener(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		rlm, srv := listenedRealm(t)
+		rlm, srv, _ := listenedRealm(t)
 		defer rlm.Stop()
 		calls, release := make(chan struct{}, 100), make(chan struct{})
 		unsubscribe := rlm.Subscribe(func() {
@@ -71,9 +72,30 @@ func TestSlowListener(t *testing.T) {
 	})
 }
 
+func TestListenerPanics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rlm, srv, log := listenedRealm(t)
+		defer rlm.Stop()
+		calls, others := 0, 0
+		rlm.Subscribe(func() {
+			calls++
+			panic("boom")
+		})
+		rlm.Subscribe(func() { others++ })
+		polls()
+		changes := srv.made() - 1
+		if changes < 2 || calls != changes || others != changes {
+			t.Errorf("after %d changes, the listener was called %d times and the other %d, want each told of at least 2", changes, calls, others)
+		}
+		if got := log.count(`"panic":"boom"`); got != calls {
+			t.Errorf("%d panics logged, want %d:\n%s", got, calls, log)
+		}
+	})
+}
+
 func TestUnsubscribeDuringCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		rlm, _ := listenedRealm(t)
+		rlm, _, _ := listenedRealm(t)
 		defer rlm.Stop()
 		calls, release := make(chan struct{}, 100), make(chan struct{})
 		unsubscribe := rlm.Subscribe(func() {
@@ -93,7 +115,7 @@ func TestUnsubscribeDuringCall(t *testing.T) {
 
 func TestListenerStopsAndUnsubscribes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		rlm, srv := listenedRealm(t)
+		rlm, srv, _ := listenedRealm(t)
 		calls := 0
 		var unsubscribe func()
 		subscribed := make(chan struct{})
