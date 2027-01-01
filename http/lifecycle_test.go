@@ -11,10 +11,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/steviebps/realm/auth"
@@ -626,5 +628,65 @@ func TestSpansNeverHoldSignInCredentials(t *testing.T) {
 		if v := kv.Value.String(); strings.Contains(v, "secret-") {
 			t.Errorf("the span holds %s=%q", kv.Key, v)
 		}
+	}
+}
+
+// TestConnectionOutlivesASlowRequest checks that a request that takes longer
+// than the request timeout leaves its connection fit for the next: a proxy
+// sends other clients' requests over it.
+func TestConnectionOutlivesASlowRequest(t *testing.T) {
+	const timeout = time.Second
+	for _, body := range []string{"", "{}"} {
+		t.Run(fmt.Sprintf("body %q", body), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := httptest.NewTestServer(t, withLifecycle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					if r.URL.Path == "/slow" {
+						time.Sleep(2 * timeout)
+					}
+					if err := r.Context().Err(); err != nil {
+						w.WriteHeader(http.StatusInternalServerError)
+					}
+				}), logging.New(io.Discard), timeout)).Client()
+
+				for i, path := range []string{"/slow", "/next"} {
+					var reused bool
+					ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }})
+					req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://realm.test"+path, strings.NewReader(body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					resp, err := c.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, _ = io.Copy(io.Discard, resp.Body)
+					resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						t.Errorf("%s: its context was canceled", path)
+					}
+					if want := i > 0; reused != want {
+						t.Errorf("%s: reused a connection = %t, want %t", path, reused, want)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestRaisedPanicIsLoggedAsItBegan checks that a panic raised in a handler from
+// a goroutine it waits for is logged as the handler's own is: its value alone,
+// and the stack of where it began.
+func TestRaisedPanicIsLoggedAsItBegan(t *testing.T) {
+	stg := &panicOnce{Storage: newBigCache(t)}
+	h := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		err := storage.Update(r.Context(), stg, []string{"/a/"}, func(map[string]*storage.StorageEntry) ([]storage.Op, error) { return nil, nil })
+		t.Errorf("Update = %v, want its read's panic", err)
+	})
+	var logs lockedBuffer
+	withLifecycle(h, logging.New(&logs), time.Second).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	line := logs.lines(t)[0]
+	if stack, _ := line["stack"].(string); line["panic"] != "boom" || !strings.Contains(stack, "panicOnce") {
+		t.Errorf("logged panic %q with stack %q, want boom and where it began", line["panic"], stack)
 	}
 }

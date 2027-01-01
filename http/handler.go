@@ -68,8 +68,9 @@ type HandlerConfig struct {
 	// means DefaultMaxStreams.
 	MaxStreams int
 	// MaxSubtreeChambers caps the chambers below the root of a subtree read
-	// or watch (?subtree=true); a larger subtree is refused with 413. Zero
-	// means DefaultMaxSubtreeChambers.
+	// or watch (?subtree=true), or of a write that reads them all: a
+	// recursive delete, a change of constraints, or a lifted seal. A larger
+	// one is refused with 413. Zero means DefaultMaxSubtreeChambers.
 	MaxSubtreeChambers int
 	// DisableSubtreeCompression stops gzipping subtree reads and watches
 	// (?subtree=true), which are otherwise gzipped for clients that accept
@@ -206,7 +207,7 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 
 	reader := newChamberReader(hc.Chambers, brk, hc.RequestTimeout)
 	trees := &subtrees{chambers: hc.Chambers, views: reader.views, brk: brk, limit: hc.MaxSubtreeChambers, compress: !hc.DisableSubtreeCompression, positions: newPositions(hc)}
-	mux.Handle("/v1/chambers/", handleChambers(reader, newChamberWriter(hc.Chambers, hc.Webhooks, notify), brk, trees))
+	mux.Handle("/v1/chambers/", handleChambers(reader, newChamberWriter(hc.Chambers, hc.Webhooks, notify, hc.MaxSubtreeChambers), brk, trees))
 	mux.Handle("/v1/evaluate/", handleEvaluate(reader, brk))
 	mux.Handle("/v1/history/", handleHistory(meta))
 	mux.Handle("/v1/catalog", handleCatalog(meta))

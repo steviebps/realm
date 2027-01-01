@@ -2,10 +2,12 @@ package realm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -39,9 +41,9 @@ const (
 	maxSlowRetryBackoff = 5 * time.Minute
 
 	// maxChamberBytes bounds a chamber read from the server, polled or
-	// streamed, and each view a subtree stream sends (maxSubtreeBytes bounds
-	// a subtree read). Like maxSubtreeBytes, it bounds decoded bytes, after
-	// the HTTP client decompresses a gzipped response.
+	// streamed, and each view of a subtree (maxSubtreeBytes also bounds a
+	// subtree read as a whole). Like maxSubtreeBytes, it bounds decoded
+	// bytes, after the HTTP client decompresses a gzipped response.
 	maxChamberBytes = 16 << 20
 
 	// maxErrorBytes bounds the error response realm reads.
@@ -162,9 +164,9 @@ func (rlm *Realm) load(ctx context.Context) error {
 	if err != nil {
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			rlm.noteFailure(err)
-			if log, n := rlm.loadFailures.Fail(time.Now()); log {
+			if log, n := rlm.refreshLog.loadFailed(time.Now(), err); log {
 				ev := rlm.logger.WarnCtx(ctx).Err(err).Str("path", rlm.readPath()).Int("failures", n)
-				if !rlm.hasSnapshot() {
+				if !rlm.Ready() {
 					ev.Msg("could not load flags; serving defaults until a load succeeds")
 				} else {
 					ev.Msg("could not refresh flags; serving the last ones loaded")
@@ -174,7 +176,7 @@ func (rlm *Realm) load(ctx context.Context) error {
 		return err
 	}
 	rlm.noteFailure(nil)
-	if n, reported := rlm.loadFailures.OK(); reported {
+	if n, reported := rlm.refreshLog.loaded(); reported {
 		rlm.logger.InfoCtx(ctx).Str("path", rlm.readPath()).Int("failures", n).Msg("flags loaded after earlier failures")
 	}
 	return nil
@@ -230,9 +232,10 @@ func (rlm *Realm) stream(ctx context.Context, first error) {
 	failures := 0
 	for {
 		received, err := rlm.consumeStream(ctx, func() {
+			// first, so that no load fails after the recovery is logged
+			f.stop()
 			rlm.streamDelivered(ctx)
 			failures = 0
-			f.stop()
 		})
 		if ctx.Err() != nil {
 			return
@@ -267,7 +270,7 @@ func (rlm *Realm) stream(ctx context.Context, first error) {
 // time it does.
 func (rlm *Realm) streamDelivered(ctx context.Context) {
 	rlm.noteFailure(nil)
-	n, failed := rlm.streamFailures.OK()
+	n, failed := rlm.refreshLog.delivered()
 	_, wasDown := rlm.streamDown.OK()
 	if failed || wasDown {
 		rlm.logger.InfoCtx(ctx).Int("failures", n).Msg("the chamber stream is connected again")
@@ -328,10 +331,16 @@ func (f *fallback) startLocked(unsupported bool) {
 		return
 	}
 	rlm := f.rlm
-	if log, _ := rlm.streamDown.Fail(time.Now()); log && unsupported {
-		rlm.logger.InfoCtx(f.ctx).Str("interval", rlm.pollingInterval.String()).Msg("the realm server does not stream; polling instead, and trying the stream again every few minutes")
-	} else if log {
-		rlm.logger.WarnCtx(f.ctx).Str("interval", rlm.pollingInterval.String()).Msg("the chamber stream is down; polling until it recovers")
+	now := time.Now()
+	interval := rlm.pollingInterval.String()
+	if !unsupported && rlm.refreshLog.streamSilent(now) {
+		rlm.logger.WarnCtx(f.ctx).Str("interval", interval).Msg("the chamber stream delivers nothing; polling until it does")
+	} else if log, _ := rlm.streamDown.Fail(now); log {
+		msg := "the chamber stream is down; polling until it recovers"
+		if unsupported {
+			msg = "the realm server does not stream; polling instead, and trying the stream again every few minutes"
+		}
+		rlm.logger.InfoCtx(f.ctx).Str("interval", interval).Msg(msg)
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
 	done := make(chan struct{})
@@ -368,7 +377,7 @@ func (f *fallback) stop() {
 func (rlm *Realm) fallbackPoll(ctx context.Context) {
 	policy := newRetryPolicy(min(maxRetryBackoff, rlm.pollingInterval))
 	var wait time.Duration
-	if rlm.hasSnapshot() {
+	if rlm.Ready() {
 		wait = time.Until(rlm.refreshedAt().Add(min(streamDownAfter, rlm.pollingInterval)))
 	}
 	for retry.Sleep(ctx, wait) {
@@ -377,7 +386,7 @@ func (rlm *Realm) fallbackPoll(ctx context.Context) {
 		case err == nil:
 			policy.reset()
 			wait = jitter(rlm.pollingInterval)
-		case !rlm.hasSnapshot():
+		case !rlm.Ready():
 			wait = policy.delay(err)
 		default:
 			wait = max(jitter(rlm.pollingInterval), holdOff(err))
@@ -389,19 +398,22 @@ func (rlm *Realm) fallbackPoll(ctx context.Context) {
 // closed a stream that had delivered (streams have a maximum lifetime), or
 // it does not stream (logged when polling starts). Failures are rate-limited.
 func (rlm *Realm) logStreamEnd(ctx context.Context, received bool, err error) {
-	switch {
-	case errors.Is(err, errNotStreaming):
-	case received && errors.Is(err, errStreamClosed):
-		rlm.logger.DebugCtx(ctx).Msg("chamber stream ended; reconnecting")
-	case errors.Is(err, errNotSubtree):
-		if log, n := rlm.streamFailures.Fail(time.Now()); log {
-			rlm.logger.ErrorCtx(ctx).Err(err).Str("path", rlm.readPath()).Int("failures", n).Msg("the realm server answered a subtree watch with something other than a subtree; retrying in a few minutes")
-		}
-	default:
-		if log, n := rlm.streamFailures.Fail(time.Now()); log {
-			rlm.logger.WarnCtx(ctx).Err(err).Int("failures", n).Msg("chamber stream unavailable; reconnecting")
-		}
+	if errors.Is(err, errNotStreaming) {
+		return
 	}
+	if received && errors.Is(err, errStreamClosed) {
+		rlm.logger.DebugCtx(ctx).Msg("chamber stream ended; reconnecting")
+		return
+	}
+	log, n := rlm.refreshLog.streamFailed(time.Now(), err)
+	if !log {
+		return
+	}
+	if errors.Is(err, errNotSubtree) {
+		rlm.logger.ErrorCtx(ctx).Err(err).Str("path", rlm.readPath()).Int("failures", n).Msg("the realm server answered a subtree watch with something other than a subtree; retrying in a few minutes")
+		return
+	}
+	rlm.logger.WarnCtx(ctx).Err(err).Int("failures", n).Msg("chamber stream unavailable; reconnecting")
 }
 
 // consumeStream opens one stream and applies the chambers it delivers until
@@ -410,25 +422,22 @@ func (rlm *Realm) logStreamEnd(ctx context.Context, received bool, err error) {
 // first time. errNotStreaming means the server answered with the chamber (or
 // subtree) itself (it predates streaming), which has been applied.
 func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received bool, err error) {
-	// The connection is torn down when nothing arrives for streamIdleTimeout,
-	// including while waiting for the response headers.
-	parent := ctx
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	idle := time.AfterFunc(streamIdleTimeout, cancel)
-	defer idle.Stop()
-	idleErr := func(err error) error {
-		if parent.Err() == nil && ctx.Err() != nil {
-			return errStreamIdle
-		}
-		return err
-	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	ended := func(err error) error { return cmp.Or(context.Cause(ctx), err) }
+
+	// It bounds the reading of an answer that is not a stream too.
+	timeout := rlm.client.Timeout()
+	opening := time.AfterFunc(timeout, func() {
+		cancel(fmt.Errorf("the realm server did not respond within %v: %w", timeout, context.DeadlineExceeded))
+	})
+	defer opening.Stop()
 
 	h := rlm.snap.stream()
 	version := rlm.snapshotVersion()
 	resp, err := h.open(ctx)
 	if err != nil {
-		return false, idleErr(err)
+		return false, ended(err)
 	}
 	defer resp.Body.Close()
 
@@ -440,11 +449,16 @@ func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received
 	}
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		if err := h.answered(ctx, resp, version); !errors.Is(err, errNotStreaming) {
-			return false, idleErr(err)
+			return false, ended(err)
 		}
 		return false, errNotStreaming
 	}
 
+	opening.Stop()
+	rlm.refreshLog.setStreamOpen(true)
+	defer rlm.refreshLog.setStreamOpen(false)
+	idle := time.AfterFunc(streamIdleTimeout, func() { cancel(errStreamIdle) })
+	defer idle.Stop()
 	err = readEvents(resp.Body, func() { idle.Reset(streamIdleTimeout) }, func(name, id string, data []byte) error {
 		ok, err := h.event(ctx, name, id, data)
 		if ok && !received {
@@ -456,7 +470,7 @@ func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received
 	if err == nil {
 		err = errStreamClosed
 	}
-	return received, idleErr(err)
+	return received, ended(err)
 }
 
 // applyEvent applies the chamber an event carries, at the server's revision
@@ -485,7 +499,7 @@ func parseRevision(s string) uint64 {
 
 // retrieveChamber fetches the chamber at path, with the server's revision of
 // it (0 when the server reports none).
-func (rlm *Realm) retrieveChamber(ctx context.Context, path string) (_ *Chamber, rev uint64, err error) {
+func (rlm *Realm) retrieveChamber(ctx context.Context, path string) (_ *receivedChamber, rev uint64, err error) {
 	ctx, span, end := rlm.traceRefresh(ctx, "retrieveChamber", path)
 	defer func() { end(err) }()
 
@@ -528,7 +542,7 @@ func (rlm *Realm) traceRefresh(ctx context.Context, name, path string) (context.
 // readChamberResponse reads a response envelope holding a chamber, of at
 // most maxChamberBytes, and the server's revision of it (0 when the server
 // reports none).
-func readChamberResponse(res *http.Response) (*Chamber, uint64, error) {
+func readChamberResponse(res *http.Response) (*receivedChamber, uint64, error) {
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxChamberBytes+1))
 	if err != nil {
 		return nil, 0, err
@@ -556,7 +570,7 @@ func readChamberResponse(res *http.Response) (*Chamber, uint64, error) {
 // value that is not an object, or an object without "rules", or whose
 // "rules" is null) is an error rather than an empty chamber, so a stray
 // payload never wipes out every flag.
-func decodeChamber(data []byte) (*Chamber, error) {
+func decodeChamber(data []byte) (*receivedChamber, error) {
 	var probe struct {
 		Rules json.RawMessage `json:"rules"`
 	}
@@ -566,11 +580,26 @@ func decodeChamber(data []byte) (*Chamber, error) {
 	return chamberFromRules(probe.Rules)
 }
 
-func chamberFromRules(rules json.RawMessage) (*Chamber, error) {
+// receivedChamber is a chamber the server sent.
+type receivedChamber struct {
+	Chamber
+	// digest identifies the JSON of its rules, whitespace aside, within this
+	// process: a chamber sent again has the same one. The server indents a
+	// read, and not a stream's events.
+	digest uint64
+}
+
+var digestSeed = maphash.MakeSeed()
+
+// chamberFromRules decodes rules, and compacts them in place.
+func chamberFromRules(rules json.RawMessage) (*receivedChamber, error) {
 	if rules == nil || bytes.Equal(rules, []byte("null")) {
 		return nil, errNotChamber
 	}
-	c := &Chamber{}
+	if err := rules.Compact(); err != nil {
+		return nil, err
+	}
+	c := &receivedChamber{digest: maphash.Bytes(digestSeed, rules)}
 	if err := json.Unmarshal(rules, &c.Rules); err != nil {
 		return nil, err
 	}

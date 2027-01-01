@@ -46,6 +46,10 @@ replicas. With any other, run one server.
   `idle_in_transaction_session_timeout` 30s, so a replica that dies mid-write
   cannot block the others' writes for long.
 - After a failover that rewinds the database, every stream re-reads its chamber.
+- A recursive delete takes about three locks per chamber. With PostgreSQL's
+  default settings, one of more than about 4,000 chambers is refused with 413,
+  and nothing is deleted. Delete the tree in parts, or raise the database's
+  `max_locks_per_transaction`.
 
 ### On etcd
 
@@ -78,8 +82,10 @@ As it starts, the server asks one member, and stops when that one is older.
 - etcd caps each transaction at `--max-txn-ops` operations (128 by default)
   and each request at `--max-request-bytes` (1.5 MiB). Deleting a chamber
   together with the chambers below it takes two or three operations per
-  chamber, so a large tree may need deleting in parts, or a higher limit. A
-  change over either limit is refused with 413, and nothing is written.
+  chamber, so a large tree may need deleting in parts, or a higher limit.
+  realm sends at most 2 MiB in one request, even when `--max-request-bytes`
+  is higher. A change over any of these is refused with 413, and nothing is
+  written.
 - If the cluster compacts away revisions a replica's watch still needed, every
   stream re-reads its chamber.
 - Turn on etcd's automatic compaction, for example with
@@ -168,7 +174,8 @@ Every request is logged when it ends, with its status, duration, caller
 | `debug` | Reads (evaluations included) and probes |
 
 Client mistakes, such as reading a chamber that does not exist, are never
-logged as errors. Every response carries its request ID in `X-Request-Id`; the
+logged as errors. Nor is a request whose client left before the answer: its
+status is logged as 499. Every response carries its request ID in `X-Request-Id`; the
 server reuses the ID your proxy sends in that header.
 
 ## Metrics and traces
@@ -213,10 +220,14 @@ receive a change within 0.1 to 0.5 seconds. See
 
 ## Limits
 
-Request bodies are limited to 4 MiB (evaluation contexts to 64 KiB). Request
-headers must arrive within 10 seconds, and the rest of a request within the
+Request bodies are limited to 4 MiB (evaluation contexts to 64 KiB, or 8 KiB for
+a stream). Request headers must arrive within 10 seconds, and the rest of a request within the
 10-second request timeout. A client has 60 seconds, from the start of its
 request, to take the response.
+
+When storage does not answer within the request timeout, the server returns 503
+with `Retry-After`. A write that gets one may have been made all the same: read
+the chamber, or send the write with `If-Match`, before you repeat it.
 
 realm does not limit how many streams or requests one client makes. Anyone with
 a published evaluate key can open evaluation streams until they hold all that

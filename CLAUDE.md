@@ -65,6 +65,7 @@ examples, and tests; use generic terms (tenant, location, service).
 | `pkg/` | Core domain + SDK (package `realm`): flags, targeting, constraints, chambers, and the `Realm` client with its snapshots and refresh. More: `pkg/CLAUDE.md` |
 | `pkg/storage/` | `Storage` interface + backends (`file`, `boltdb`, `bigcache`, `gcs`, `s3`, `postgres`, `etcd`) and the `cacheable` wrapper; `Chambers`, the one place chambers are read; `Update`, the one way to read-modify-write. More: `pkg/storage/CLAUDE.md` |
 | `internal/evaluations/` | The process-wide counters of `realm.flag.evaluations` (by flag and rule) that `pkg` and `http/evaluate.go` add to, observed when the meter provider collects; internal so SDK users cannot add to them. `evaluationstest/` collects them in tests |
+| `internal/panics/` | Panics in goroutines: `Catcher` raises one in the function that waits for the goroutine, where a request's is recovered; `Contain` logs one and makes it an error, for work that several callers share |
 | `internal/retry/` | Backoff with jitter, `Retry-After`, and rate-limited failure logs, shared by the Go SDK's refresh and the webhooks' sender |
 | `webhooks/` | Webhooks: config (`config.go`), the notes a write leaves and which webhooks hear it (`notes.go`), the message and its Standard Webhooks signature (`message.go`), each webhook's calls (`sender.go`), and the lease that elects the sender on storage servers share (`lease.go`). A nil `*Webhooks` has none and does nothing |
 | `client/http.go` | `HttpClient` used by both CLI and SDK (sends `Token` as a bearer API key, and the user a request's context names with `WithOnBehalfOf` as `X-Realm-On-Behalf-Of`, `api.OnBehalfOfHeader`) |
@@ -131,8 +132,8 @@ reads `$REALM_ADDRESS` / `$REALM_TOKEN`.
   never unescaped twice; check `storage.IsReservedPath` on the canonical form.
   A path a caller names (a request's, a key's, a grant's, the CLI's) is
   checked with `storage.ValidateChamberPath`, which refuses `..`,
-  whitespace, and a path past `MaxChamberLevels` or `MaxChamberPathBytes`;
-  backends check their keys with `ValidatePath`.
+  whitespace, control characters, invalid UTF-8, and a path past
+  `MaxChamberLevels` or `MaxChamberPathBytes`; backends check their keys with `ValidatePath`.
 - **Lineages are built in one place.** `storage.Chambers` reads a chamber
   and the ancestors it consults (`Lineage`, `LineageFrom`); the inherited
   view (`Merge`), `Ancestry` (seals and constraints above), and `Resolve` all
@@ -270,7 +271,8 @@ user.
 | No non-null assertions in TypeScript | ESLint, all three configs | `make sdk-test`, `make ui-test`, `make site-test` |
 | Every guide in `docs/guide/` is a page of the website, and every link there leads somewhere | `site/test/` | `make site-test` |
 | Go types, `types.ts`, the wire schema, and `openapi.json` agree with each other and with the server | the suites `sdk/CLAUDE.md` names | `make test`, `make sdk-test`, `make ui-test`, `make e2e` |
-| The SDKs evaluate, resolve, and refresh alike | the cases of `sdk/conformance/`, run by both | `make test`, `make sdk-test` |
+| The SDKs evaluate, resolve, refresh, start, stop, and pin alike | the cases of `sdk/conformance/`, run by both | `make test`, `make sdk-test` |
+| A call added to one SDK's client says what the other SDKs do about it, in `sdk/conformance/api.json` | `TestAPIConformance`, `sdk/typescript/test/api-conformance.test.ts` | `make test`, `make sdk-test` |
 | Flag reads do not allocate | `testing.AllocsPerRun` tests in `pkg` and `internal/evaluations`; the `alloc-guard` agent for benchmarks | `make test` |
 | Go code is gofmt'd, and `go.mod` is tidy | golangci-lint's formatter; `go mod tidy -diff` | `make lint`; CI's `lint` job |
 | The README stays within 250 lines (whether a newcomer needs each is review's) | `TestReadmeLength`, `readme_test.go` | `make test` |

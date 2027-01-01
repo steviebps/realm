@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steviebps/realm/api"
 	"github.com/steviebps/realm/client"
 	"github.com/steviebps/realm/helper/logging"
+	realmhttp "github.com/steviebps/realm/http"
 	"github.com/steviebps/realm/pkg/storage"
 	"github.com/steviebps/realm/utils"
 	"go.opentelemetry.io/otel"
@@ -26,6 +28,11 @@ const TokenEnv = "REALM_TOKEN"
 // AddressEnv names the environment variable the CLI reads the server address
 // from.
 const AddressEnv = "REALM_ADDRESS"
+
+// clientTimeout bounds each of the CLI's requests. It outlasts the server's
+// own limit on a write, so that the CLI reports the server's answer to one that
+// storage did not finish, which says that the change may have been made.
+const clientTimeout = realmhttp.DefaultHandlerTimeout + storage.UpdateGrace + 5*time.Second
 
 // clientCmd represents the client command
 var clientCmd = &cobra.Command{
@@ -78,7 +85,7 @@ func newClient(cmd *cobra.Command) (*client.HttpClient, error) {
 			return nil, fmt.Errorf("client.token: %w", err)
 		}
 	}
-	return client.NewHttpClient(&client.HttpClientConfig{Address: addr, Token: token})
+	return client.NewHttpClient(&client.HttpClientConfig{Address: addr, Token: token, Timeout: clientTimeout})
 }
 
 // chamberPathArg validates the single chamber path argument the client

@@ -67,7 +67,7 @@ flows through the system, and where the project sits relative to its
   for each request from a **path template** such as
   `/prod/tenants/{tenantId}/{locationId}/` (the deepest path with a chamber
   wins); subtrees are gzipped, and read with one range read on Postgres, etcd,
-  and boltdb, one listing and reads ten at a time on S3 and GCS, and one pass
+  and boltdb, one listing and reads several at a time on S3 and GCS, and one pass
   on bigcache. On Postgres and etcd, a client that reconnects to a subtree's
   stream, on any replica, **resumes** it: it sends back its **position**, and
   is sent only what changed.
@@ -311,16 +311,17 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   `respondErr` (`http/errors.go`). One table, `errorStatus`, gives each
   error its status: the status an error was given where it was made
   (`withStatus`; refusals are `forbiddenf`, unreadable bodies `bodyError`),
-  else by kind (403, 412, 400, 409, 404, 413), else 500. A write below a
-  chamber that cannot be parsed is a 409, which `chamberWriter.Write` gives
-  it; a read is a 500. What the caller is told is `errorMessage`'s: a
+  else by kind (a deadline that passed is a 503), else 500. A server error
+  that only the client's leaving caused is recorded as a 499
+  (`recordedStatus`). A write below a chamber that cannot be parsed is a 409,
+  which `chamberWriter.Write` gives it; a read is a 500. What the caller is told is `errorMessage`'s: a
   server error says only its status (save a 503, and a chamber that cannot
   be parsed), and why a chamber cannot be parsed is told only to callers
   who may read it (`mayKnowWhy`); others are told only that one cannot be,
   or the bare status of a 500. Chamber,
   evaluation, and history routes take their path through `chamberPath`,
   which refuses reserved paths, and those `storage.ValidateChamberPath`
-  refuses (`..`, whitespace, too deep or too long), with 400.
+  refuses, with 400.
 - **Sealed flags** — a PUT or PATCH that adds a flag a parent seals, or
   changes the chamber's stored definition of one, is refused with 400 naming
   the parent (`writeGuard.check` in `http/write.go`, from
@@ -386,6 +387,10 @@ mutex. Reads (`Bool`/`String`/`Float64`/`CustomValue`) pull the snapshot (and an
   does not return an event stream (detected via `Content-Type`).
 - **Polling (`WithStreaming(false)`)** — refetch on a ticker (`DefaultPollingInterval = 15m`).
 
+`Realm.Subscribe` tells an application when the flags it reads change. Each
+view keeps a digest of its rules, so a chamber sent again after a reconnect
+replaces the snapshot without telling anyone ([design](design/sdks.md#changes)).
+
 **Path templates.** Instead of one path, the SDK can take a template whose
 segments may be placeholders named after attributes
 (`WithPathTemplate("/prod/tenants/{tenantId}/{locationId}/")`, parsed in
@@ -429,7 +434,8 @@ then the connections still open, whose clients stopped reading (a stream
 blocked in a write, say), are closed (`shutdown`, `cmd/server.go`).
 The requests' base context (`http.Server.BaseContext`) is cancelled only
 once `Shutdown` returns. The Go SDK (`pkg/refresh.go`), and the TypeScript SDK alike (`src/transport.ts`, with the same constants), reopens a stream that receives nothing (not even
-a heartbeat) for 75 seconds and retries with jittered backoff, honoring
+a heartbeat) for 75 seconds, or no headers within the request timeout (15
+seconds, unless set), and retries with jittered backoff, honoring
 `Retry-After` (up to 5 minutes) and waiting minutes after 401, 403, or 404. While the stream is
 down (three attempts in a row, or a minute, without a delivery, a stream open
 all the while included), it also polls, so a server at its stream cap or a
@@ -627,7 +633,7 @@ Backends can implement optional interfaces (`pkg/storage/txn.go`,
   pages by key, each bounded in entries and bytes, skipping `/_realm/` at
   `/`; `etcd`: pages at one revision; `boltdb`: one read transaction, copied out so a slow reader
   cannot stall writers; `gcs`, `s3`: one listing of the prefix, then a `Get`
-  of each entry, ten at a time (`getInOrder`); `bigcache`: one pass over the
+  of each entry, several at a time (`getInOrder`); `bigcache`: one pass over the
   cache). `file` lists a level at a time: a directory walk would read as
   many directories. Subtree reads use it (see Request flow). `cacheable` over
   a `Scanner` is one, but never passes the source's `Scan` on: it lists with
@@ -690,7 +696,8 @@ the cluster. `Txn` compares each checked key's `mod_revision` (a missing key
 compares as 0) and applies the ops, at most one per key (a later op wins), in
 key order; a change over etcd's `--max-txn-ops` or `--max-request-bytes`
 comes back as an error naming the limit and wrapping `storage.ErrTooLarge`,
-which the server answers with 413. `List` reads keys only, a page at a time, skipping the
+which the server answers with 413. So does a change on `postgres` that needs
+more locks, one per key, than the database has room for (`lockError`). `List` reads keys only, a page at a time, skipping the
 rest of a child's keys once it has seen the child. A watcher holds an etcd
 watch on the prefix from the revision after the last it reported, with
 `WithRequireLeader` (a member that loses its leader ends the watch rather
@@ -786,9 +793,9 @@ draining). `realm health` (`cmd/health.go`), the container image's
 `HEALTHCHECK`, asks the server on its own machine for `/healthz`.
 
 The outermost handler, `withLifecycle` (`http/lifecycle.go`), runs around
-everything else, tracing included. It sets per-request deadlines: the request
-must arrive within the request timeout and the response be taken within 20
-seconds more. `http.Server.ReadTimeout` and `WriteTimeout` stay unset, because
+everything else, tracing included. It sets per-request deadlines: a request's
+body must arrive within the request timeout, and the response be taken within
+`responseWriteGrace` more. `http.Server.ReadTimeout` and `WriteTimeout` stay unset, because
 they would also cut off watch streams; streams lift the read deadline once
 their request is read and bound each write instead. It also gives each request
 an ID (`X-Request-Id`, reused from a proxy when safe) and a logger carrying it,

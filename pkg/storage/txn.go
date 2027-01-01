@@ -10,6 +10,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/steviebps/realm/internal/panics"
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -237,6 +239,10 @@ func applyOps(ctx context.Context, s Storage, ops []Op) error {
 			err = s.Put(ctx, StorageEntry{Key: op.Key, Value: op.Value})
 		}
 		if err != nil {
+			if ctx.Err() != nil {
+				// the grace ran out, which err calls canceled, as if the caller had left
+				return fmt.Errorf("%w: the storage did not finish the change: %v", context.DeadlineExceeded, err)
+			}
 			return err
 		}
 	}
@@ -301,14 +307,27 @@ func readForUpdate(ctx context.Context, s Storage, key string) (*StorageEntry, e
 	return GetOptional(ctx, s, key)
 }
 
+// readEntries returns the entry at each of keys, nil when it does not exist.
+// A read's panic is raised here (see [panics.Catcher]).
 func readEntries(ctx context.Context, s Storage, keys []string) (map[string]*StorageEntry, error) {
+	entries := make([]*StorageEntry, len(keys))
+	var caught panics.Catcher
+	defer caught.Repanic()
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(scanFetchWindow)
+	for i, k := range keys {
+		g.Go(func() (err error) {
+			defer caught.Catch(&err)
+			entries[i], err = readForUpdate(ctx, s, k)
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
 	out := make(map[string]*StorageEntry, len(keys))
-	for _, k := range keys {
-		e, err := readForUpdate(ctx, s, k)
-		if err != nil {
-			return nil, err
-		}
-		out[k] = e
+	for i, k := range keys {
+		out[k] = entries[i]
 	}
 	return out, nil
 }

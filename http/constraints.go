@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -134,8 +135,10 @@ func liftedSeals(before, next *realm.Chamber, above *storage.Ancestry) []string 
 // The chambers below are read before the write rather than with it, so a
 // definition written below concurrently may escape the check, as it may
 // escape a seal; it is checked against these constraints when it next
-// changes.
-func checkBelow(ctx context.Context, chambers *storage.Chambers, lin *storage.Lineage, next *realm.Chamber, changed, lifted []string) error {
+// changes. It checks nothing, and returns an error wrapping
+// storage.ErrSubtreeTooLarge, when more than limit chambers lie below (0 for
+// no limit).
+func checkBelow(ctx context.Context, chambers *storage.Chambers, lin *storage.Lineage, next *realm.Chamber, changed, lifted []string, limit int) error {
 	root := lin.Layers[0].Path
 	keys := slices.Concat(changed, lifted)
 	slices.Sort(keys)
@@ -146,7 +149,10 @@ func checkBelow(ctx context.Context, chambers *storage.Chambers, lin *storage.Li
 	ctx, span := otel.Tracer("github.com/steviebps/realm").Start(ctx, "checkBelow", trace.WithAttributes(attribute.String("realm.server.path", root), attribute.StringSlice("realm.server.flags", keys)))
 	defer span.End()
 
-	paths, err := storage.ListTree(ctx, chambers.Store(), root, 0)
+	paths, err := storage.ListTree(ctx, chambers.Store(), root, limit)
+	if errors.Is(err, storage.ErrSubtreeTooLarge) {
+		err = fmt.Errorf("%w, too many to check against a change of constraints or a lifted seal; raise the server's maxSubtreeChambers", err)
+	}
 	if err != nil {
 		return err
 	}

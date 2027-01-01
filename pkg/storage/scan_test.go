@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -293,9 +294,9 @@ func TestScanContract(t *testing.T) {
 
 // TestGetInOrder holds the reads behind bucket scans to their contract.
 func TestGetInOrder(t *testing.T) {
-	keys := make([]string, 25)
+	keys := make([]string, 2*scanFetchWindow+5)
 	for i := range keys {
-		keys[i] = fmt.Sprintf("/k%02d/", i)
+		keys[i] = fmt.Sprintf("/k%03d/", i)
 	}
 	ctx := context.Background()
 
@@ -427,6 +428,55 @@ func TestGetInOrder(t *testing.T) {
 			}
 		})
 	})
+
+	panics := []struct {
+		name  string
+		stops bool // whether the caller stops after the first key
+		// get reads any key but the first, which is read at once
+		get func(ctx context.Context, key string) (*StorageEntry, error)
+	}{
+		{"raises a read's panic in the caller, without yielding it", false, func(ctx context.Context, key string) (*StorageEntry, error) {
+			if key == keys[1] {
+				panic("boom")
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}},
+		{"raises the panic of a read that outlives the caller's interest", true, func(ctx context.Context, key string) (*StorageEntry, error) {
+			<-ctx.Done()
+			if key == keys[1] {
+				panic("boom")
+			}
+			return nil, ctx.Err()
+		}},
+	}
+	for _, tt := range panics {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				get := func(ctx context.Context, key string) (*StorageEntry, error) {
+					if key == keys[0] {
+						return &StorageEntry{Key: key}, nil
+					}
+					return tt.get(ctx, key)
+				}
+				defer func() {
+					if got := fmt.Sprint(recover()); !strings.Contains(got, "boom") || !strings.Contains(got, "scan_test.go") {
+						t.Errorf("recovered %q, want the read's panic and where it was", got)
+					}
+				}()
+				for _, err := range getInOrder(ctx, keys, get) {
+					if err != nil {
+						t.Errorf("yielded %v", err)
+					}
+					synctest.Wait() // until as many reads are in flight as may be
+					if tt.stops {
+						break
+					}
+				}
+				t.Error("getInOrder returned, want the read's panic")
+			})
+		})
+	}
 }
 
 // TestCacheableScansThroughItsCache verifies that cacheable is a Scanner

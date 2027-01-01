@@ -49,7 +49,7 @@ serves it at `/v1/openapi.json`. Every API response links to it with a
 | `POST /v1/chambers/<path>` | Creates or replaces the chamber. |
 | `PATCH /v1/chambers/<path>` | Merges the body into the chamber. |
 | `DELETE /v1/chambers/<path>` | Deletes the chamber. The chambers below it are kept. |
-| `DELETE /v1/chambers/<path>?recursive=true` | Deletes the chamber and every chamber below it in one change, and returns the deleted paths. Refused for `/`. |
+| `DELETE /v1/chambers/<path>?recursive=true` | Deletes the chamber and every chamber below it in one change, and returns the deleted paths. Refused for `/`. On the `file`, `bigcache`, `gcs`, and `s3` backends, one that runs out of time (10 seconds) leaves some of them: repeat it to delete the rest. |
 | `GET /v1/history/<path>` | Returns the change history of the chamber. |
 | `POST /v1/evaluate/<path>` | Evaluates every flag for the context in the body. Returns only the values. |
 | `POST /v1/evaluate/<path>?watch=true` | Streams the evaluated values as server-sent events. |

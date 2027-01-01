@@ -9,6 +9,7 @@ import (
 
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/helper/logging"
+	"github.com/steviebps/realm/internal/panics"
 	"github.com/steviebps/realm/pkg/storage"
 )
 
@@ -146,14 +147,17 @@ func shared[T any](ctx context.Context, s *sharedViews, pick func(*viewGeneratio
 			// end before the others sharing it.
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
 			defer cancel()
-			c.val, c.err = load(rctx, g)
-			if c.err != nil {
-				s.mu.Lock()
-				if m[key] == c {
-					delete(m, key)
+			defer func() {
+				if c.err != nil {
+					s.mu.Lock()
+					if m[key] == c {
+						delete(m, key)
+					}
+					s.mu.Unlock()
 				}
-				s.mu.Unlock()
-			}
+			}()
+			defer panics.Contain(rctx, &c.err)
+			c.val, c.err = load(rctx, g)
 		}()
 	}
 	s.mu.Unlock()

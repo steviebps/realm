@@ -8,7 +8,7 @@ show the JSON behind them, which the CLI and the API take.
 
 | Term | Meaning |
 |---|---|
-| **Chamber** | A namespace of flags at a path, for example `/prod/checkout/`. In JSON, `rules` maps each flag key to its flag. When the server's [`inheritable`](server.md#server-settings) setting is on, a chamber inherits the flags of its parent chambers. A path has at most 10 levels (`/prod/checkout/` has two) and 512 bytes, slashes included, and cannot contain whitespace, nor `..`. |
+| **Chamber** | A namespace of flags at a path, for example `/prod/checkout/`. In JSON, `rules` maps each flag key to its flag. When the server's [`inheritable`](server.md#server-settings) setting is on, a chamber inherits the flags of its parent chambers. A path has at most 10 levels (`/prod/checkout/` has two) and 512 bytes, slashes included, and is UTF-8 text without whitespace, control characters, or `..`. |
 | **Flag** | A `type` (`boolean`, `number`, `string`, or `custom`, which holds any JSON), a default `value` of that type, and an ordered list of `targeting` rules. A flag with `"sealed": true` cannot be overridden by the chambers below its chamber. While a flag's targeting is turned off, its rules are kept in `pausedTargeting` instead. |
 | **Targeting rule** | A `value`, with optional `clauses`, `rollout`, `schedule`, and `id`. All clauses must match, so a rule without clauses matches every context. |
 | **Clause** | `{ "attribute", "op", "values" }`. A clause on an attribute that is not set never matches. |
@@ -259,6 +259,10 @@ realm.bool('new-checkout', { key: userId, attributes: { tenantId, locationId } }
   [Server settings](server.md#server-settings)) with `413`. The SDK then keeps
   the chambers it has and retries. Raise the cap, or use a template with a
   deeper root.
+- **On `s3` and `gcs`,** the server reads each chamber on its own, 50 at a time,
+  and must finish within its 10-second request timeout. That allows about 10,000
+  chambers when the bucket answers in 30 ms, and about 4,000 when it takes
+  100 ms.
 - The SDK's API key needs read access to the template's root.
 
 For the HTTP API and the rules for templates, refer to

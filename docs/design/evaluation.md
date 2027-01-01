@@ -25,8 +25,10 @@ context with the same code the Go SDK uses (`Chamber.Evaluate`). The response ho
 {"data": {"flags": {"new-checkout": {"type": "boolean", "value": true}}}}
 ```
 
-`key` and `attributes` are both optional. The body is limited to 64 KiB. A
-chamber that does not exist returns `404`.
+`key` and `attributes` are both optional. The body is limited to 64 KiB, or
+8 KiB with `watch=true`, because the server holds a stream's context for as
+long as the stream is open; a larger one returns `413`. A chamber that does not
+exist returns `404`.
 
 Browsers evaluate on every page and poll, so an evaluation with an evaluate
 key is served from the reads the server's streams share, read once per
@@ -107,9 +109,8 @@ they send no CORS headers, so a page on another origin cannot read them.
 Responses under `/v1/evaluate/` carry CORS headers so pages on any origin can
 call them with a bearer token: `Access-Control-Allow-Origin: *`, allowing the
 `Authorization` and `Content-Type` headers and the `POST` method, and exposing
-`X-Realm-Revision` and `Retry-After` (sent with the `503` that refuses a
-stream when the server has no room for it), which browsers otherwise hide from
-pages on other origins. Credentials
+`X-Realm-Revision` and `Retry-After` (sent with every `503`, to say when to
+retry), which browsers otherwise hide from pages on other origins. Credentials
 (cookies) are never allowed cross-origin, so a signed-in session cannot be
 used from another site. Preflight `OPTIONS` requests need no credentials. No
 other route sends CORS headers.

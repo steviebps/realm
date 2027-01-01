@@ -70,7 +70,8 @@ type ServerConfig struct {
 	// evaluate key can open, may take at most three quarters of them.
 	MaxStreams int `json:"maxStreams,omitempty"`
 	// MaxSubtreeChambers caps the chambers below the root of a subtree read
-	// or watch (default 10,000); larger subtrees are refused.
+	// or watch, or of a write that reads them all (default 10,000); larger
+	// subtrees are refused.
 	MaxSubtreeChambers int `json:"maxSubtreeChambers,omitempty"`
 	// DisableSubtreeCompression stops gzipping subtree reads and watches
 	// for clients that accept gzip (default false: they are gzipped). Each

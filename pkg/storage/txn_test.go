@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -102,7 +103,7 @@ func TestValidateChamberPath(t *testing.T) {
 			t.Errorf("ValidateChamberPath(%q) = %v, want nil", p, err)
 		}
 	}
-	for _, p := range []string{"/a/../b/", " ", "/ /", "/a /", "/ a/", "/a b/", "/a\tb/", "/a\n", "/a\u00a0b/", "/a\u3000/"} {
+	for _, p := range []string{"/a/../b/", " ", "/ /", "/a /", "/ a/", "/a b/", "/a\tb/", "/a\n", "/a\u00a0b/", "/a\u3000/", "/a\x00b/", "/a\x1bb/", "/a\x7fb/", "/a\u0080b/", "/a\xffb/", "/caf\xc3/"} {
 		if err := ValidateChamberPath(p); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("ValidateChamberPath(%q) = %v, want an error wrapping ErrInvalidPath", p, err)
 		}
@@ -356,15 +357,15 @@ func TestUpdateGrace(t *testing.T) {
 		err  error
 	}{
 		{"it finishes within the grace period", (timeout + UpdateGrace/2) / 4, timeout + UpdateGrace/2, nil},
-		{"the storage hangs", time.Hour, timeout + UpdateGrace, context.Canceled},
+		{"the storage hangs", time.Hour, timeout + UpdateGrace, context.DeadlineExceeded},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()
 				start := time.Now()
-				if err := updateSeveral(ctx, &slowWrites{Storage: &mapStorage{}, delay: tt.delay}, "/a/"); !errors.Is(err, tt.err) {
-					t.Errorf("Update = %v, want %v", err, tt.err)
+				if err := updateSeveral(ctx, &slowWrites{Storage: &mapStorage{}, delay: tt.delay}, "/a/"); !errors.Is(err, tt.err) || errors.Is(err, context.Canceled) {
+					t.Errorf("Update = %v, want %v, and no sign of a caller that left", err, tt.err)
 				}
 				if took := time.Since(start); took != tt.took {
 					t.Errorf("Update took %v, want %v", took, tt.took)
@@ -403,5 +404,75 @@ func TestUpdateGivesUpWaiting(t *testing.T) {
 				t.Errorf("Update of the same keys afterwards = %v", err)
 			}
 		})
+	}
+}
+
+// TestUpdateReadsSeveralKeysAtOnce checks that an Update of many keys, such as
+// a recursive delete's, does not wait for each read in turn.
+func TestUpdateReadsSeveralKeysAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		keys := make([]string, 2*scanFetchWindow)
+		for i := range keys {
+			keys[i] = fmt.Sprintf("/k%d/", i)
+		}
+		s := newMemBucket("")
+		if err := s.Put(t.Context(), StorageEntry{Key: keys[1], Value: json.RawMessage(`1`)}); err != nil {
+			t.Fatal(err)
+		}
+		s.delay = time.Second
+		start := time.Now()
+		err := Update(t.Context(), s, keys, func(cur map[string]*StorageEntry) ([]Op, error) {
+			if len(cur) != len(keys) {
+				t.Errorf("read %d keys, want %d", len(cur), len(keys))
+			}
+			for k, e := range cur {
+				if (e != nil) != (k == keys[1]) {
+					t.Errorf("read %v at %s", e, k)
+				}
+			}
+			return nil, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took != 2*s.delay {
+			t.Errorf("reading %d keys took %v, want %v", len(keys), took, 2*s.delay)
+		}
+	})
+}
+
+// panicOnce is storage whose first read panics.
+type panicOnce struct {
+	Storage
+	panicked atomic.Bool
+}
+
+func (p *panicOnce) Get(ctx context.Context, key string) (*StorageEntry, error) {
+	if p.panicked.CompareAndSwap(false, true) {
+		panic("boom")
+	}
+	return p.Storage.Get(ctx, key)
+}
+
+// TestUpdateRaisesAReadsPanic checks that a panic in a read, which runs in a
+// goroutine of its own, reaches Update's caller, which can recover it, with
+// the stack it left, and leaves the keys unlocked.
+func TestUpdateRaisesAReadsPanic(t *testing.T) {
+	s := &panicOnce{Storage: newMemBucket("")}
+	keys := []string{"/a/", "/b/"}
+	nothing := func(map[string]*StorageEntry) ([]Op, error) { return nil, nil }
+	func() {
+		defer func() {
+			if got := fmt.Sprint(recover()); !strings.Contains(got, "boom") || !strings.Contains(got, "panicOnce") {
+				t.Errorf("recovered %q, want the read's panic and where it was", got)
+			}
+		}()
+		err := Update(t.Context(), s, keys, nothing)
+		t.Errorf("Update = %v, want the read's panic", err)
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := Update(ctx, s, keys, nothing); err != nil {
+		t.Errorf("the next Update = %v", err)
 	}
 }

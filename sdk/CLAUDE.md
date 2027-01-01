@@ -49,3 +49,13 @@ Cases the Go and TypeScript tests both run:
   `pkg/refresh_conformance_test.go` on `testing/synctest`'s virtual clock with
   an in-memory transport (`HttpClientConfig.Transport`),
   `sdk/typescript/test/refresh.test.ts` on fake timers)
+- `client.json` (what a client does as an application starts, stops, pins,
+  subscribes to, and reads it, against a server scripted with `refresh.json`'s responses;
+  `pkg/client_conformance_test.go`,
+  `sdk/typescript/test/client-conformance.test.ts`)
+
+And one list, not cases: `api.json`, every capability of the clients that
+evaluate locally, and what each SDK calls it, or why it has no call for it.
+`pkg/api_conformance_test.go` and
+`sdk/typescript/test/api-conformance.test.ts` hold it to what each SDK
+exports. `docs/design/sdks.md` says how to add to both files.
