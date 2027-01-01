@@ -17,7 +17,6 @@ import (
 	"github.com/steviebps/realm/helper/logging"
 )
 
-// caught is a panic that was recovered.
 type caught struct {
 	value any
 	stack []byte

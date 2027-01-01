@@ -49,9 +49,7 @@ func NewEvaluator[T any](c *Chamber, of func(key string, f EvaluatedFlag) T) *Ev
 // [Chamber.Evaluate] returns. It allocates nothing when dst has room and
 // each value has been served before.
 func (e *Evaluator[T]) Append(dst []*T, ec EvaluationContext) ([]*T, time.Time) {
-	if ec.at.IsZero() {
-		ec.at = time.Now()
-	}
+	ec.at = ec.now()
 	for i := range e.flags {
 		f := &e.flags[i]
 		_, rule := f.flag.resolve(f.key, ec)

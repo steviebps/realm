@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -52,6 +53,26 @@ func TestEvaluatorSharesWhatItMakes(t *testing.T) {
 	if n := testing.AllocsPerRun(100, func() { e.Append(dst, ec) }); n != 0 {
 		t.Errorf("Append allocates %v times for values served before, want 0", n)
 	}
+}
+
+// TestEvaluateNow checks that evaluating a context that names no time, as the
+// server does, returns the next schedule change after now: an earlier one
+// would have the server evaluate the chamber again at once, over and over.
+func TestEvaluateNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start, end := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+		c := &Chamber{Rules: map[string]*Flag{"a": {
+			Rule:      &Rule{Type: "boolean", Value: false},
+			Targeting: []*TargetingRule{{Value: true, Schedule: &Schedule{Start: start, End: end}}},
+		}}}
+		if _, next := c.Evaluate(EvaluationContext{}); !next.Equal(end) {
+			t.Errorf("Chamber.Evaluate: next change at %v, want %v", next, end)
+		}
+		e := NewEvaluator(c, func(_ string, f EvaluatedFlag) any { return f.Value })
+		if _, next := e.Append(nil, EvaluationContext{}); !next.Equal(end) {
+			t.Errorf("Evaluator.Append: next change at %v, want %v", next, end)
+		}
+	})
 }
 
 // BenchmarkEvaluator measures an evaluation of a whole chamber for one

@@ -374,7 +374,6 @@ type targetingRuleJSON struct {
 	Value json.RawMessage `json:"value"`
 }
 
-// parseTargeting decodes and validates targeting rules for a flag of the given type.
 func parseTargeting(data json.RawMessage, ruleType string) ([]*TargetingRule, error) {
 	var raw []targetingRuleJSON
 	if err := json.Unmarshal(data, &raw); err != nil {

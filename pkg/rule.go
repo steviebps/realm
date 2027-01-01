@@ -58,25 +58,24 @@ func (t *Rule) check(raw json.RawMessage) error {
 }
 
 func (t *Rule) assertType(data json.RawMessage) error {
-	var err error
 	switch t.Type {
 	case "string":
 		var s string
-		if err = json.Unmarshal(data, &s); err != nil {
+		if err := json.Unmarshal(data, &s); err != nil {
 			return err
 		}
 		t.Value = s
 		return nil
 	case "number":
 		var n float64
-		if err = json.Unmarshal(data, &n); err != nil {
+		if err := json.Unmarshal(data, &n); err != nil {
 			return err
 		}
 		t.Value = n
 		return nil
 	case "boolean":
 		var b bool
-		if err = json.Unmarshal(data, &b); err != nil {
+		if err := json.Unmarshal(data, &b); err != nil {
 			return err
 		}
 		t.Value = b
