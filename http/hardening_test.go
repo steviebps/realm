@@ -250,6 +250,33 @@ func TestStorageFailuresAreNotMissingChambers(t *testing.T) {
 	}
 }
 
+// TestStoredChamberThatIsNotJSON checks that reading a chamber whose stored
+// bytes are not JSON fails, rather than answering 200 with no data, while
+// inherit=false still shows JSON that is not a valid chamber.
+func TestStoredChamberThatIsNotJSON(t *testing.T) {
+	const invalid = `{"rules":5}`
+	stg := newBigCache(t)
+	storeChambers(t, stg, map[string]string{"/cut/": `{"rules":{`, "/invalid/": invalid})
+	for _, inheritable := range []bool{true, false} {
+		h, err := NewHandler(context.Background(), HandlerConfig{Chambers: storage.NewChambers(stg, inheritable)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		for _, path := range []string{"cut/", "cut/?inherit=false"} {
+			status, out := call(t, nil, http.MethodGet, srv.URL+"/v1/chambers/"+path, "", "")
+			if status != http.StatusInternalServerError || len(out.Errors) != 1 || !strings.Contains(out.Errors[0], "JSON") {
+				t.Errorf("inheritable %v: GET %s = %d %v, want a 500 saying why", inheritable, path, status, out.Errors)
+			}
+		}
+		status, out := call(t, nil, http.MethodGet, srv.URL+"/v1/chambers/invalid/?inherit=false", "", "")
+		if status != http.StatusOK || string(out.Data) != invalid {
+			t.Errorf("inheritable %v: GET invalid/?inherit=false = %d %s, want it as stored", inheritable, status, out.Data)
+		}
+	}
+}
+
 // TestRefusedPathsAreBadRequests checks that every route that takes a chamber
 // path refuses one that [storage.ValidateChamberPath] does, saying why, even
 // where a chamber is stored.
