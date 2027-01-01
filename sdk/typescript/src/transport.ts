@@ -258,6 +258,22 @@ interface Monitor {
   delivered(): void;
 }
 
+/** Internal settings passed to Transport by the SDK clients. */
+export interface TransportConfig {
+  /** Value for the User-Agent header when a request does not set one. */
+  userAgent?: string;
+}
+
+// isLoopback reports whether a WHATWG URL hostname refers to this machine.
+function isLoopback(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(host)) return true;
+  if (host === '[::1]') return true;
+  // WHATWG URL normalizes IPv4-mapped IPv6 loopback addresses to [::ffff:7fxx:xxxx].
+  return /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(host);
+}
+
 /** Talks to one chamber of a realm server, or to the subtree below it. */
 export class Transport {
   readonly #onError: (error: Error) => void;
@@ -265,11 +281,16 @@ export class Transport {
   readonly #fetch: typeof fetch;
   // The address, without a slash at its end.
   readonly #base: string;
+  readonly #protocol: string;
+  readonly #hostname: string;
+  readonly #host: string;
   readonly #path: string;
   readonly #token: string | undefined;
+  readonly #userAgent: string | undefined;
   readonly #timeout: number;
+  #warnedPlaintext = false;
 
-  constructor(options: ClientOptions) {
+  constructor(options: ClientOptions, config?: TransportConfig) {
     const base = new URL(options.address);
     // "localhost:8080" parses, as a URL of the scheme "localhost".
     if (base.host === '') {
@@ -278,7 +299,11 @@ export class Transport {
     base.search = '';
     base.hash = '';
     this.#base = base.href.replace(/\/+$/, '');
+    this.#protocol = base.protocol;
+    this.#hostname = base.hostname;
+    this.#host = base.host;
     this.#token = options.token;
+    this.#userAgent = config?.userAgent;
     const { requestTimeout = 0 } = options;
     this.#timeout = requestTimeout > 0 ? requestTimeout : defaultRequestTimeout;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
@@ -306,7 +331,18 @@ export class Transport {
   #init(init: RequestInit, accept: string, signal?: AbortSignal): RequestInit {
     const headers = new Headers(init.headers);
     headers.set('Accept', accept);
-    if (this.#token) headers.set('Authorization', `Bearer ${this.#token}`);
+    if (this.#userAgent && !headers.has('User-Agent')) headers.set('User-Agent', this.#userAgent);
+    if (this.#token && !headers.has('Authorization')) {
+      if (this.#protocol === 'http:' && !isLoopback(this.#hostname) && !this.#warnedPlaintext) {
+        this.#warnedPlaintext = true;
+        this.report(
+          new RealmError(
+            `sending the realm API key over plain http to ${this.#host}, where anyone on the network path can read it; use an https address`,
+          ),
+        );
+      }
+      headers.set('Authorization', `Bearer ${this.#token}`);
+    }
     if (init.body !== undefined) headers.set('Content-Type', 'application/json');
     return { ...init, headers, signal };
   }

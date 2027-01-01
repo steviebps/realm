@@ -17,6 +17,7 @@ import type { Unbuilt } from './subtree.js';
 import { parseTemplate } from './template.js';
 import { LastingFailure, pollingInterval, RealmError, Transport, type ClientOptions, type Following } from './transport.js';
 import type { Chamber, EvaluatedFlags, EvaluationContext, FlagType, InitialState } from './types.js';
+import { sdkVersion } from './version.js';
 
 /** Options for a ServerClient. */
 export interface ServerClientOptions extends ClientOptions {
@@ -166,7 +167,10 @@ export class ServerClient {
       if (!options.path) throw new TypeError('the path option (or pathTemplate) is required; "/" is the root chamber');
       this.#source = new ChamberSource(options.path, note);
     }
-    this.#transport = new Transport({ ...options, path: this.#source.readPath });
+    this.#transport = new Transport(
+      { ...options, path: this.#source.readPath },
+      { userAgent: `realm-ts/${sdkVersion}` },
+    );
     // as strings, as contexts are read
     this.#defaults = { ...stringAttributes(options.attributes) };
     const version = attributeValue(options.version);

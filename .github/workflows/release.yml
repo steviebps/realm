@@ -165,7 +165,9 @@ jobs:
       - run: npm install -g npm@11
       - run: npm ci
       - name: Set the version from the tag
-        run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version
+        run: |
+          npm version "${{ needs.version.outputs.version }}" --no-git-tag-version
+          printf "/** Version of the TypeScript SDK sent in the User-Agent header. */\nexport const sdkVersion = '%s';\n" "${{ needs.version.outputs.version }}" > src/version.ts
       - name: Publish
         run: npm publish --access public --tag "${{ needs.version.outputs.npm_tag }}"
 
