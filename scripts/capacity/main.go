@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -96,7 +98,12 @@ func main() {
 		serve()
 		return
 	}
-	if err := runAll(context.Background(), os.Stdout); err != nil {
+	// an interrupted run must still return, as that is what stops its server
+	// and removes its files
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := runAll(ctx, os.Stdout)
+	stop()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "capacity:", err)
 		os.Exit(1)
 	}

@@ -322,7 +322,8 @@ func (l *load) stream(ctx context.Context, i int) {
 			return
 		}
 		l.refused.Add(1)
-		l.lastErr.Store(&err)
+		failed := err // await may read it while the next try sets err
+		l.lastErr.Store(&failed)
 		if !retry.Sleep(ctx, backoff.Wait()) {
 			return
 		}
