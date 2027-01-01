@@ -290,6 +290,35 @@ func TestSubtreeErrorsKeepViews(t *testing.T) {
 	})
 }
 
+// TestSubtreeLoadBoundsViews verifies a view of a subtree read is held to the
+// size of a chamber read on its own: one past it could not be built, and
+// costs the subtree no other.
+func TestSubtreeLoadBoundsViews(t *testing.T) {
+	srv := &subtreeServer{body: subtreeBody(rootView, tenantView)}
+	logs := &syncBuffer{}
+	rlm := subtreeRealm(t, srv, logs)
+	ctx := context.Background()
+	if err := rlm.load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv.set(subtreeBody(
+		tv{path: "/prod/tenants/", msg: "root 2"},
+		tv{path: "/prod/tenants/t-1/", msg: strings.Repeat("a", maxChamberBytes)},
+	))
+	if err := rlm.load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := msgAt(rlm, "t-1", ""); got != "tenant" {
+		t.Errorf("msg is %d bytes, want the last view kept", len(got))
+	}
+	if got := msgAt(rlm, "", ""); got != "root 2" {
+		t.Errorf("the root's msg = %q, want the view read beside the large one", got)
+	}
+	if logs.count("larger than") != 1 {
+		t.Errorf("the refused view was not logged once: %s", logs.String())
+	}
+}
+
 // TestSubtreeLoadRejectsNonSubtrees verifies an answer to a subtree read
 // that is not a subtree fails the refresh and keeps the snapshot.
 func TestSubtreeLoadRejectsNonSubtrees(t *testing.T) {

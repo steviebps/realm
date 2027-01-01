@@ -41,9 +41,9 @@ const (
 	maxSlowRetryBackoff = 5 * time.Minute
 
 	// maxChamberBytes bounds a chamber read from the server, polled or
-	// streamed, and each view a subtree stream sends (maxSubtreeBytes bounds
-	// a subtree read). Like maxSubtreeBytes, it bounds decoded bytes, after
-	// the HTTP client decompresses a gzipped response.
+	// streamed, and each view of a subtree (maxSubtreeBytes also bounds a
+	// subtree read as a whole). Like maxSubtreeBytes, it bounds decoded
+	// bytes, after the HTTP client decompresses a gzipped response.
 	maxChamberBytes = 16 << 20
 
 	// maxErrorBytes bounds the error response realm reads.
