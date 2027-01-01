@@ -555,6 +555,7 @@ describe('the address and path', () => {
   it.each([
     ['https://gw.example.com', 'https://gw.example.com'],
     ['https://gw.example.com/', 'https://gw.example.com'],
+    ['https://gw.example.com//', 'https://gw.example.com'],
     ['https://gw.example.com/realm', 'https://gw.example.com/realm'],
     ['https://gw.example.com/realm/', 'https://gw.example.com/realm'],
     ['https://gw.example.com/a%20b/realm/?x=1#y', 'https://gw.example.com/a%20b/realm'],
@@ -579,6 +580,11 @@ describe('the address and path', () => {
     expect(asked).toContain(`${base}/v1/chambers/prod/x%3Fy/`);
     expect(asked).toContain(`${base}/v1/evaluate/prod/`);
     for (const url of asked) expect(url.startsWith(`${base}/v1/`), url).toBe(true);
+  });
+
+  it.each(['localhost:8080', 'realm.example.com', 'https://', ''])('refuses the address %j', (address) => {
+    expect(() => new ServerClient({ address, path: '/prod/' })).toThrow(TypeError);
+    expect(() => new BrowserClient({ address, path: '/prod/' })).toThrow(TypeError);
   });
 
   it('refuses a path with a parent reference in a BrowserClient too', () => {

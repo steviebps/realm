@@ -7,7 +7,8 @@ export interface ClientOptions {
   /**
    * The realm server, for example `https://realm.example.com`. One behind a
    * gateway can have a path, such as `https://gw.example.com/realm/`, which
-   * requests keep.
+   * requests keep. The constructor throws a TypeError for one without a
+   * scheme and a host.
    */
   address: string;
   /** An API key, sent as a bearer token. */
@@ -269,6 +270,10 @@ export class Transport {
 
   constructor(options: ClientOptions) {
     this.#base = new URL(options.address);
+    // "localhost:8080" parses, as a URL of the scheme "localhost".
+    if (this.#base.host === '') {
+      throw new TypeError(`invalid address ${JSON.stringify(options.address)}: it must have a scheme and a host, such as "https://realm.example.com"`);
+    }
     this.#token = options.token;
     const { requestTimeout = 0 } = options;
     this.#timeout = requestTimeout > 0 ? requestTimeout : defaultRequestTimeout;
@@ -292,7 +297,7 @@ export class Transport {
   /** The URL of route for this chamber, with an optional query such as `?watch=true`. */
   url(route: 'chambers' | 'evaluate', query = ''): string {
     const url = new URL(this.#base);
-    url.pathname = `${url.pathname.replace(/\/$/, '')}/v1/${route}${this.#path}`;
+    url.pathname = `${url.pathname.replace(/\/+$/, '')}/v1/${route}${this.#path}`;
     url.search = query;
     url.hash = '';
     return url.toString();
