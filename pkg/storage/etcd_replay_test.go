@@ -127,3 +127,39 @@ func TestEtcdReplaysShare(t *testing.T) {
 		})
 	}
 }
+
+// TestEtcdReplayRaisesItsPanic checks that a panic in a replay, which runs in a
+// goroutine of its own, reaches each call that shares it, and that the next
+// replay still has its turn.
+func TestEtcdReplayRaisesItsPanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		panicked := false
+		rs := newEtcdReplays(func(context.Context, int64, int64) (map[string]int64, error) {
+			time.Sleep(time.Second)
+			if !panicked {
+				panicked = true
+				panic("boom")
+			}
+			return nil, nil
+		})
+		rs.turn <- struct{}{} // another replay has its turn until both calls share the next
+		raised := make(chan string, 2)
+		for range cap(raised) {
+			go func() {
+				defer func() { raised <- fmt.Sprint(recover()) }()
+				_, err := rs.get(t.Context(), 5, 9)
+				t.Errorf("get = %v, want the replay's panic", err)
+			}()
+		}
+		synctest.Wait()
+		<-rs.turn
+		for range cap(raised) {
+			if got := <-raised; !strings.Contains(got, "boom") || !strings.Contains(got, "etcd_replay_test.go") {
+				t.Errorf("recovered %q, want the replay's panic and where it was", got)
+			}
+		}
+		if _, err := rs.get(t.Context(), 5, 9); err != nil {
+			t.Errorf("the next get = %v", err)
+		}
+	})
+}
