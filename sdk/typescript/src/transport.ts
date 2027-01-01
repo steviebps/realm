@@ -263,17 +263,21 @@ export class Transport {
   readonly #onError: (error: Error) => void;
   readonly #onRecover: () => void;
   readonly #fetch: typeof fetch;
-  readonly #base: URL;
+  // The address, without a slash at its end.
+  readonly #base: string;
   readonly #path: string;
   readonly #token: string | undefined;
   readonly #timeout: number;
 
   constructor(options: ClientOptions) {
-    this.#base = new URL(options.address);
+    const base = new URL(options.address);
     // "localhost:8080" parses, as a URL of the scheme "localhost".
-    if (this.#base.host === '') {
+    if (base.host === '') {
       throw new TypeError(`invalid address ${JSON.stringify(options.address)}: it must have a scheme and a host, such as "https://realm.example.com"`);
     }
+    base.search = '';
+    base.hash = '';
+    this.#base = base.href.replace(/\/+$/, '');
     this.#token = options.token;
     const { requestTimeout = 0 } = options;
     this.#timeout = requestTimeout > 0 ? requestTimeout : defaultRequestTimeout;
@@ -296,11 +300,7 @@ export class Transport {
 
   /** The URL of route for this chamber, with an optional query such as `?watch=true`. */
   url(route: 'chambers' | 'evaluate', query = ''): string {
-    const url = new URL(this.#base);
-    url.pathname = `${url.pathname.replace(/\/+$/, '')}/v1/${route}${this.#path}`;
-    url.search = query;
-    url.hash = '';
-    return url.toString();
+    return `${this.#base}/v1/${route}${this.#path}${query}`;
   }
 
   #init(init: RequestInit, accept: string, signal?: AbortSignal): RequestInit {
