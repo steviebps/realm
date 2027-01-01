@@ -67,7 +67,7 @@ describe('client conformance (sdk/conformance/client.json)', () => {
     let requests = 0;
     const fetch = fetchFrom((url, init) => {
       requests++;
-      const responses = defined(tc.server[url.pathname.replace('/v1/chambers', '')]);
+      const responses = defined(tc.server[decodeURIComponent(url.pathname).replace('/v1/chambers', '')]);
       const response = defined(responses.length > 1 ? responses.shift() : responses[0]);
       const { body, events } = response;
       const padded = {

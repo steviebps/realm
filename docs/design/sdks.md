@@ -91,6 +91,9 @@ SDK's.
   template is refused. A missing setting would otherwise read the root chamber
   without a word. So is a path with a `..` segment: what resolves it, on the way
   to the server, would read another chamber than the one named.
+- **A path is plain text, not part of a URL.** The client percent-encodes each
+  segment once. So `/a/%2e%2e/b/` is allowed: its middle segment is the literal
+  name `%2e%2e`, not `..`.
 - **A start that `stop` cuts short fails.** Nothing was loaded, so it does not
   report success.
 - **A client says whether it is ready:** whether a chamber, or a subtree, has
