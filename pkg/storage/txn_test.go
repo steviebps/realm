@@ -440,3 +440,39 @@ func TestUpdateReadsSeveralKeysAtOnce(t *testing.T) {
 		}
 	})
 }
+
+// panicOnce is storage whose first read panics.
+type panicOnce struct {
+	Storage
+	panicked atomic.Bool
+}
+
+func (p *panicOnce) Get(ctx context.Context, key string) (*StorageEntry, error) {
+	if p.panicked.CompareAndSwap(false, true) {
+		panic("boom")
+	}
+	return p.Storage.Get(ctx, key)
+}
+
+// TestUpdateRaisesAReadsPanic checks that a panic in a read, which runs in a
+// goroutine of its own, reaches Update's caller, which can recover it, with
+// the stack it left, and leaves the keys unlocked.
+func TestUpdateRaisesAReadsPanic(t *testing.T) {
+	s := &panicOnce{Storage: newMemBucket("")}
+	keys := []string{"/a/", "/b/"}
+	nothing := func(map[string]*StorageEntry) ([]Op, error) { return nil, nil }
+	func() {
+		defer func() {
+			if got := fmt.Sprint(recover()); !strings.Contains(got, "boom") || !strings.Contains(got, "panicOnce") {
+				t.Errorf("recovered %q, want the read's panic and where it was", got)
+			}
+		}()
+		err := Update(t.Context(), s, keys, nothing)
+		t.Errorf("Update = %v, want the read's panic", err)
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := Update(ctx, s, keys, nothing); err != nil {
+		t.Errorf("the next Update = %v", err)
+	}
+}
