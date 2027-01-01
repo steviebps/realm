@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/steviebps/realm/helper/logging"
+	"github.com/steviebps/realm/internal/panics"
 	"github.com/steviebps/realm/internal/retry"
 	"github.com/steviebps/realm/pkg/storage"
 )
@@ -89,7 +90,9 @@ func (l *lease) run(ctx context.Context, send func(context.Context)) {
 			// another server took it first: read who
 		}
 	}
-	l.release(ctx)
+	if err := l.release(ctx); err != nil {
+		logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not release the webhooks' lease; another server takes it over once it has gone unrenewed")
+	}
 }
 
 // hold runs send while it renews the lease, taken at began, until the lease
@@ -126,7 +129,8 @@ func (l *lease) hold(ctx context.Context, began time.Time, send func(context.Con
 }
 
 // read returns the lease as stored, "" when nobody holds it.
-func (l *lease) read(ctx context.Context) (string, error) {
+func (l *lease) read(ctx context.Context) (stored string, err error) {
+	defer panics.Catch(&err)
 	ctx, cancel := context.WithTimeout(ctx, leaseTimeout)
 	defer cancel()
 	entry, err := storage.GetOptional(ctx, l.store, leaseKey)
@@ -139,6 +143,7 @@ func (l *lease) read(ctx context.Context) (string, error) {
 // replace makes this server the lease's holder, or renews its hold, if
 // allowed says it may, given the lease as stored ("" when nobody holds it).
 func (l *lease) replace(ctx context.Context, allowed func(stored string) bool) (replaced bool, err error) {
+	defer panics.Catch(&err)
 	ctx, cancel := context.WithTimeout(ctx, leaseTimeout)
 	defer cancel()
 	err = storage.Update(ctx, l.store, []string{leaseKey}, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
@@ -160,18 +165,16 @@ func (l *lease) replace(ctx context.Context, allowed func(stored string) bool) (
 
 // release gives the lease up if this server holds it, so that another takes
 // it at once. ctx may be done.
-func (l *lease) release(ctx context.Context) {
+func (l *lease) release(ctx context.Context) (err error) {
+	defer panics.Catch(&err)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaseTimeout)
 	defer cancel()
-	err := storage.Update(ctx, l.store, []string{leaseKey}, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
+	return storage.Update(ctx, l.store, []string{leaseKey}, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
 		if e := cur[leaseKey]; e == nil || holderOf(string(e.Value)) != l.id {
 			return nil, nil
 		}
 		return []storage.Op{{Key: leaseKey}}, nil
 	})
-	if err != nil {
-		logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not release the webhooks' lease; another server takes it over once it has gone unrenewed")
-	}
 }
 
 func (l *lease) logFailure(ctx context.Context, err error) {

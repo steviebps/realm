@@ -660,3 +660,64 @@ func TestUnreachable(t *testing.T) {
 		})
 	}
 }
+
+// TestSenderSurvivesAPanic checks that a panic of the storage is a failure like
+// any other to the sender: it is logged at once, with where it was, and not on
+// every attempt, and the note is sent once the storage answers.
+func TestSenderSurvivesAPanic(t *testing.T) {
+	note := noteKey("site", "/prod/a/")
+	for _, tt := range []struct {
+		name string
+		at   string // where the storage panics
+		want string // what the sender logs
+	}{
+		{"reading and listing the notes", notesPrefix, "could not read a webhook's notes; trying again"},
+		{"deleting the note", note, "webhook call failed; calling again until one succeeds"},
+		{"renewing the lease", leaseKey, "could not read or renew the webhooks' lease; trying again"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				site := &website{}
+				store := newMemory()
+				s := newServer(t, store, site.as("a"), "/prod/")
+				logs := s.capture()
+				s.change("/prod/a/")
+				s.start()
+				synctest.Wait() // it holds the lease, and waits for the note to settle
+				store.setPanicsAt(tt.at)
+				s.hooks.Wake(note)
+				time.Sleep(time.Minute)
+
+				if got := logs.String(); strings.Count(got, tt.want) != 1 || !strings.Contains(got, "(*memory).checkPanic") {
+					t.Errorf("logged %s, want %q once, and where the panic was", got, tt.want)
+				}
+				store.setPanicsAt("")
+				time.Sleep(5 * time.Minute)
+				if len(site.received()) == 0 {
+					t.Error("the website was not called once the storage answered")
+				}
+				checkNotes(t, s)
+			})
+		})
+	}
+}
+
+// TestPanicAsTheSenderStartsAndStops checks that a panic of the storage in what
+// the sender does only once, and does not try again, is logged as its failure.
+func TestPanicAsTheSenderStartsAndStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newMemory()
+		s := newServer(t, store, (&website{}).as("a"), "/prod/")
+		logs := s.capture()
+		store.setPanicsAt(notesPrefix)
+		s.start()
+		synctest.Wait()
+		store.setPanicsAt(leaseKey)
+		s.halt()
+		for _, want := range []string{"could not look for changes that no webhook sends", "could not release the webhooks' lease"} {
+			if got := logs.String(); !strings.Contains(got, want) {
+				t.Errorf("logged %s, want %q", got, want)
+			}
+		}
+	})
+}
