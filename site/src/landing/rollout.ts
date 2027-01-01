@@ -58,9 +58,25 @@ function chamberOf({ percentage, beta, targeting }: Controls): Chamber {
   };
 }
 
+/** How the flag whose stripes are the rules looks. */
+export interface Banner {
+  /** How much of its stripe the rollout fills, from 0 to 1. */
+  readonly share: number;
+  /** The classes its element has, by whether it has them now. */
+  readonly classes: Readonly<Record<'paused' | 'no-beta' | 'past-half', boolean>>;
+}
+
+/** Draws controls as the stripes of a flag. */
+export function banner({ percentage, beta, targeting }: Controls): Banner {
+  return {
+    share: percentage / 100,
+    classes: { paused: !targeting, 'no-beta': !beta, 'past-half': percentage > 50 },
+  };
+}
+
 /** What the page says, by the id of the element that says it. */
 export type Words = Readonly<
-  Record<'count' | 'rolled' | 'store' | 'verdict' | 'why' | 'share' | 'otherwise', string>
+  Record<'count' | 'store' | 'verdict' | 'why' | 'share' | 'otherwise', string>
 >;
 
 /**
@@ -71,14 +87,12 @@ export function describe(controls: Controls, has: readonly boolean[], pick: numb
   const store = stores[pick];
   if (!store) throw new RangeError(`there is no store ${pick}`);
   const picked = has[pick] ?? false;
-  const rolled = `${controls.percentage}%`;
   return {
     count: String(has.filter(Boolean).length),
-    rolled,
     store: store.key,
     verdict: picked ? 'has it.' : 'does not have it.',
     why: explain(controls, store, picked),
-    share: `for ${rolled} of ${controls.beta ? 'the rest' : 'stores'}`,
+    share: `for ${controls.percentage}% of ${controls.beta ? 'the rest' : 'stores'}`,
     otherwise: controls.targeting ? 'for everyone else' : 'for everyone, while targeting is off',
   };
 }

@@ -8,15 +8,16 @@ const controls = {
 };
 
 function show(): void {
-  const rows = document.querySelectorAll('.chamber');
+  const rows = document.querySelectorAll('.room');
   chambers({
     on: controls.on.checked,
     override: controls.override.checked,
     sealed: controls.sealed.checked,
-  }).forEach(({ on, sealed, why }, i) => {
+  }).forEach(({ on, sealed, own, why }, i) => {
     const row = rows[i];
     row?.classList.toggle('on', on);
     row?.classList.toggle('sealed', sealed);
+    row?.classList.toggle('own', own);
     row?.querySelector('b')?.replaceChildren(on ? 'On' : 'Off');
     row?.querySelector('span')?.replaceChildren(why);
   });

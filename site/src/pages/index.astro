@@ -53,34 +53,35 @@ const screenshots = [
     <main>
       <section class="band" id="sdks">
         <div class="in two">
-          <div>
-            <h2>Your app asks its own memory, not the network</h2>
-            <dl>
-              <dt>Reads are local</dt>
-              <dd>The Go and Node SDKs keep a copy of your flags and evaluate them in your process.</dd>
-              <dt>Changes are live</dt>
-              <dd>The server streams each change to connected SDKs. If a stream can't stay open, they poll.</dd>
-              <dt>An outage doesn't take your flags</dt>
-              <dd>When an SDK can't reach realm, your app keeps the values it has.</dd>
-              <dt>Browsers never see the rules</dt>
-              <dd>They say who is asking, and get back values.</dd>
-            </dl>
-          </div>
+          <h2>Your app asks its own memory, not the network</h2>
+          <dl class="claims">
+            <dt>Reads are local</dt>
+            <dd>The Go and Node SDKs keep a copy of your flags and evaluate them in your process.</dd>
+            <dt>Changes are live</dt>
+            <dd>The server streams each change to connected SDKs. If a stream can't stay open, they poll.</dd>
+            <dt>An outage doesn't take your flags</dt>
+            <dd>When an SDK can't reach realm, your app keeps the values it has.</dd>
+            <dt>Browsers never see the rules</dt>
+            <dd>They say who is asking, and get back values.</dd>
+          </dl>
           <Samples />
         </div>
       </section>
 
-      <section class="band gold" id="inheritance">
+      <section class="band sky" id="inheritance">
         <Inheritance />
       </section>
 
-      <section class="band fog">
+      <section class="band">
         <div class="in">
-          <h2>Anyone on the team can read a flag</h2>
-          <p class="lead">
-            Each flag is drawn as a flag, with a stripe for each rule, beside a sentence that says who gets what. Before a
-            change is saved you see exactly what it does, and every chamber keeps a history to restore from.
-          </p>
+          <div class="head">
+            <h2>Anyone on the team can read a flag</h2>
+            <p class="lead">
+              The web UI draws every flag like the one at the top of this page, beside a sentence that says who gets
+              what. Before a change is saved you see exactly what it does, and every chamber keeps a history to restore
+              from.
+            </p>
+          </div>
           <div class="shot">
             {
               screenshots.map(({ theme, src }) => (
@@ -88,7 +89,7 @@ const screenshots = [
                   class={theme}
                   src={src}
                   widths={[780, 1100, 1240, src.width]}
-                  sizes="(min-width: 1320px) 1240px, 92vw"
+                  sizes="(min-width: 1320px) 1240px, (min-width: 700px) 92vw, 250vw"
                   alt="The realm web UI showing five flags in the /prod chamber, each drawn with a stripe for each rule beside a sentence that says who gets which value"
                 />
               ))
@@ -97,39 +98,34 @@ const screenshots = [
         </div>
       </section>
 
-      <section class="band" id="run">
-        <div class="in">
-          <h2>One binary, on storage you already have</h2>
-          <p class="lead">
-            The server, the web UI, and the CLI are the same program. With Postgres or etcd, run as many replicas as you
-            like. With S3, Google Cloud Storage, BoltDB, or files, run one.
-          </p>
-          <div class="facts">
-            <div>
-              <b>10,000</b>
-              <p>
-                open streams in about a GiB of memory, from <a
-                  href="https://github.com/steviebps/realm/blob/master/docs/capacity.md">our load test</a
-                >
-              </p>
-            </div>
-            <div>
-              <b>$0</b>
-              <p>for sign-in with OIDC or GitHub, roles, API keys, and a signed access log</p>
-            </div>
-            <div>
-              <b>None</b>
-              <p>of your usage data is collected</p>
-            </div>
-            <div>
-              <b>Apache 2.0</b>
-              <p>for all of it, with no paid edition</p>
-            </div>
+      <section class="band fog" id="run">
+        <div class="in two">
+          <div>
+            <h2>One binary, on storage you already have</h2>
+            <p class="lead">The server, the web UI, and the CLI are the same program.</p>
           </div>
+          <dl class="answers">
+            <dt>Replicas on Postgres or etcd</dt>
+            <dd>As many as you like</dd>
+            <dt>Replicas on S3, Google Cloud Storage, BoltDB, or files</dt>
+            <dd>One</dd>
+            <dt>Memory for 10,000 open streams</dt>
+            <dd>
+              About a GiB, from <a href="https://github.com/steviebps/realm/blob/master/docs/capacity.md"
+                >our load test</a
+              >
+            </dd>
+            <dt>Sign-in</dt>
+            <dd>OIDC or GitHub, with roles, API keys, and a signed access log</dd>
+            <dt>Paid edition</dt>
+            <dd>None. All of it is Apache 2.0</dd>
+            <dt>Usage data collected</dt>
+            <dd>None</dd>
+          </dl>
         </div>
       </section>
 
-      <section class="band fog">
+      <section class="band">
         <div class="in">
           <h2>Is realm right for you?</h2>
           <div class="fit">
@@ -141,6 +137,7 @@ const screenshots = [
                 <li>Many tenants, regions, or locations share most of their settings</li>
                 <li>People who don't write code need to change flags safely</li>
               </ul>
+              <a class="btn" href="/docs/">Follow the quick start</a>
             </div>
             <div>
               <h3>Choose something else if</h3>

@@ -21,3 +21,10 @@ test('a chamber says where its value comes from', () => {
   ]);
   expect(why({ on: true, override: true, sealed: true })[1]).toContain('is not served');
 });
+
+test('a chamber has a value of its own only where that value is served', () => {
+  const own = (controls: Controls) => chambers(controls).map((chamber) => chamber.own);
+  expect(own({ on: true, override: false, sealed: false })).toEqual([true, false, false, false]);
+  expect(own({ on: true, override: true, sealed: false })).toEqual([true, true, false, false]);
+  expect(own({ on: true, override: true, sealed: true })).toEqual([true, false, false, false]);
+});

@@ -1,0 +1,19 @@
+---
+import type { HTMLAttributes } from 'astro/types';
+import type { Row } from './inheritance';
+
+interface Props extends HTMLAttributes<'div'> {
+  row: Row;
+}
+
+const { row, ...rest } = Astro.props;
+const { path, on, own, sealed, why } = row;
+---
+
+<div class:list={['room', { on, own, sealed }]} {...rest}>
+  <div class="says">
+    <code>{path}</code>
+    <p><b>{on ? 'On' : 'Off'}</b>, <span>{why}</span></p>
+  </div>
+  <slot />
+</div>

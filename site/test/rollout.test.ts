@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { describe, evaluate, firstPick, initial, stores, type Controls } from '../src/landing/rollout';
+import { drawField } from '../src/landing/field';
+import { banner, describe, evaluate, firstPick, initial, stores, type Controls } from '../src/landing/rollout';
 
 const at = (percentage: number, more?: Partial<Controls>): Controls => ({ ...initial, percentage, ...more });
 const count = (controls: Controls) => evaluate(controls).filter(Boolean).length;
@@ -39,4 +40,18 @@ test('the page says what decided', () => {
   expect(why(at(100), beta)).toContain('first rule decides');
   expect(why(at(100, { beta: false }), beta)).toContain('keeps the feature');
   expect(why(at(30, { targeting: false }))).toContain('every store gets the default');
+});
+
+test('the hills hold a flag for every store', () => {
+  expect(drawField(1440, 330, evaluate(initial)).spots).toHaveLength(stores.length);
+});
+
+test('the words of the yellow stripe move onto it once it has room for them', () => {
+  expect(banner(at(50))).toMatchObject({ share: 0.5, classes: { 'past-half': false } });
+  expect(banner(at(51))).toMatchObject({ share: 0.51, classes: { 'past-half': true } });
+});
+
+test('the flag shows which rules are in effect', () => {
+  expect(banner(initial).classes).toMatchObject({ paused: false, 'no-beta': false });
+  expect(banner(at(20, { beta: false, targeting: false })).classes).toMatchObject({ paused: true, 'no-beta': true });
 });
