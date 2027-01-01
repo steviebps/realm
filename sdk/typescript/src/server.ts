@@ -2,7 +2,6 @@ import {
   attributeValue,
   copyValue,
   evaluateChamber,
-  hasType,
   nextScheduleChange,
   normalizeContext,
   ruleValue,
@@ -386,9 +385,9 @@ export class ServerClient {
 
   // read returns the value of flag in target for context when it has type want
   // (a copy of a custom one), counting it and setting it on the active span,
-  // and otherwise fallback. The chambers it reads were checked when they
-  // arrived (see checkChamber), so a flag of a type this SDK does not know
-  // is the only one it cannot serve.
+  // and otherwise fallback. The type is compared before evaluating:
+  // checkChamber checked the values and rules of every type this SDK knows when
+  // the chamber arrived, but not those of an unknown type, which might throw.
   #read<T>(
     target: Target | undefined,
     key: string,
@@ -400,12 +399,11 @@ export class ServerClient {
     const { rules } = target.chamber;
     const flag = rules && Object.hasOwn(rules, key) ? rules[key] : undefined;
     if (!flag) return { value: fallback, fallback: 'notFound' };
+    if (flag.type !== want) return { value: fallback, fallback: 'wrongType' };
     const rule = servingRule(key, flag, context ?? {}, this.#defaults);
-    const value = ruleValue(flag, rule);
-    if (!hasType(flag.type, value, want)) return { value: fallback, fallback: 'wrongType' };
     this.#evaluations?.count(key, flag, rule);
     this.#spans?.record(key, flag, rule);
-    return { value: copyValue(value) as T };
+    return { value: copyValue(ruleValue(flag, rule)) as T };
   }
 
   // target returns the chamber context is evaluated against, with the

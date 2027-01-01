@@ -19,7 +19,7 @@ address it finds: `--address`, then `$REALM_ADDRESS`, then `client.address` in
 the [config file](server.md#where-realm-finds-its-config).
 
 ```bash
-realm client list /                  # list the chambers below a path
+realm client list /                  # list the names one level below a path
 realm client get /prod/checkout/     # show one chamber as JSON
 realm client put /prod/checkout/     # make an empty chamber (fails if it exists)
 realm client put /prod/checkout/ -f checkout.json  # create or replace from a file ("-" for stdin)
@@ -42,16 +42,16 @@ serves it at `/v1/openapi.json`. Every API response links to it with a
 | `GET /v1/chambers/<path>` | Returns the chamber, with the flags that it inherits. |
 | `GET /v1/chambers/<path>?inherit=false` | Returns the chamber as stored, with an `ETag`. |
 | `GET /v1/chambers/<path>?inherit=layers` | Returns the chamber and each parent chamber its inherited view consults, nearest first, and which chamber serves each flag (`sources`). Also returns the flags that parents seal (`sealedBy`) and the definitions that those seals hide (`hidden`). Needs read access to the chamber only, as for the inherited view: its parents are what it is built from. |
-| `GET /v1/chambers/<path>?list=true` | Lists the chambers below the path. |
+| `GET /v1/chambers/<path>?list=true` | Lists the names one level below the path, such as `checkout/`. `.` is the chamber itself. A name may have no chamber of its own, only chambers below it. |
 | `GET /v1/chambers/<path>?watch=true` | Streams the chamber as server-sent events. |
 | `GET /v1/chambers/<path>?subtree=true` | Returns the chamber and every chamber below it, each with the flags that it inherits. Refer to [Serve many tenants and locations](flags.md#serve-many-tenants-and-locations). |
 | `GET /v1/chambers/<path>?subtree=true&watch=true` | Streams the chambers of the subtree as server-sent events: each chamber, then `synced`, then each change. |
 | `POST /v1/chambers/<path>` | Creates or replaces the chamber. |
 | `PATCH /v1/chambers/<path>` | Merges the body into the chamber. |
 | `DELETE /v1/chambers/<path>` | Deletes the chamber. The chambers below it are kept. |
-| `DELETE /v1/chambers/<path>?recursive=true` | Deletes the chamber and every chamber below it in one change, and returns the deleted paths. Refused for `/`. On the `file`, `bigcache`, `gcs`, and `s3` backends, one that runs out of time (10 seconds) leaves some of them: repeat it to delete the rest. |
+| `DELETE /v1/chambers/<path>?recursive=true` | Deletes the chamber and every chamber below it in one change, and returns the deleted paths. Refused for `/`. On the `file`, `bigcache`, `gcs`, and `s3` backends, one that is cut short, by a storage error or after about 15 seconds, leaves some of them: repeat it to delete the rest. |
 | `GET /v1/history/<path>` | Returns the change history of the chamber. |
-| `POST /v1/evaluate/<path>` | Evaluates every flag for the context in the body. Returns only the values. |
+| `POST /v1/evaluate/<path>` | Evaluates every flag for the context in the body. Returns each flag's type and value, never its rules. |
 | `POST /v1/evaluate/<path>?watch=true` | Streams the evaluated values as server-sent events. |
 | `GET /healthz` | Returns the health of the server. |
 | `GET /readyz` | Returns whether the server should receive traffic. |
@@ -87,9 +87,12 @@ curl -X POST http://localhost:8080/v1/evaluate/prod/web/ \
 ### Revisions
 
 On storage that tracks revisions (`postgres`, `etcd`, and `boltdb` without a
-cache), chamber reads and evaluations carry an `X-Realm-Revision` header, and
-each event of a stream carries the same revision as its `id`. A write to the
-chamber, or to a parent whose flags it inherits, changes it. It names a version
-of the chamber but does not order versions: deleting a parent can lower it. A
-write that changes nothing in a stream sends no event, so a stream's last `id`
-may be older than the chamber's revision.
+cache), evaluations and reads of one chamber (except with `inherit=layers`)
+carry an `X-Realm-Revision` header. In a stream, each `chamber` or `flags`
+event carries the same revision as its `id`. In a `subtree=true` read, each
+chamber has its own `revision`.
+
+A write to the chamber, or to a parent whose flags it inherits, changes its
+revision. A revision names a version of the chamber but does not order versions:
+deleting a parent can lower it. A write that changes nothing in a stream sends
+no event, so a stream's last `id` may be older than the chamber's revision.

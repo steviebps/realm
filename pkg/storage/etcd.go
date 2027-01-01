@@ -98,7 +98,7 @@ var (
 //	           so that several realm installations, or other applications,
 //	           can share a cluster; "/" for none
 //	username   optional user for etcd's authentication
-//	password   its password; it may name an environment variable as ${NAME}
+//	password   its password, as a reference (see utils.ResolveSecretRef)
 //	ca_file    optional CA bundle to verify the servers' certificates with,
 //	           instead of the system's
 //	cert_file, key_file
@@ -112,8 +112,9 @@ var (
 // returns an error when that one is older.
 //
 // A transaction is limited by the cluster's --max-txn-ops (128 by default):
-// deleting a chamber tree takes two or three operations per chamber. Writes
-// are limited by --max-request-bytes (1.5 MiB by default).
+// deleting a chamber tree takes three operations per chamber, or four once its
+// history is full. Writes are limited by --max-request-bytes (1.5 MiB by
+// default).
 func NewEtcdStorage(conf map[string]string) (Storage, error) {
 	var endpoints []string
 	for e := range strings.SplitSeq(conf["endpoints"], ",") {

@@ -51,8 +51,10 @@ export interface IndexedDbAdapterOptions {
   /** The database to use; it is created if missing. Default `'realm'`. */
   dbName?: string;
   /**
-   * The object store in that database to keep values in; it is created if
-   * missing, even in a database the app already uses. Default `'flags'`.
+   * The object store in that database to keep values in. Default `'flags'`.
+   * It is created if missing, which raises the database's version by one: an
+   * app that opens the same database at a fixed version then fails to, so it
+   * should create the store itself.
    */
   storeName?: string;
 }
