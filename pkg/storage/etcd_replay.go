@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/steviebps/realm/internal/panics"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -111,6 +112,8 @@ func (rs *etcdReplays) run(ctx context.Context, r *etcdReplay) {
 
 	ctx, cancel := context.WithTimeout(ctx, etcdReplayTimeout)
 	defer cancel()
+	// the calls may all have left, with nobody to raise a panic in
+	defer panics.Contain(ctx, &r.err)
 	for len(r.asked) > 0 {
 		r.changed, r.err = rs.read(ctx, slices.Min(r.asked), r.head)
 		if !errors.As(r.err, &r.compacted) {

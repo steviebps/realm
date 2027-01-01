@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/steviebps/realm/helper/logging"
+	"github.com/steviebps/realm/internal/panics"
 	"github.com/steviebps/realm/pkg/storage"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -934,10 +935,13 @@ func (l *AccessLog) Entries(ctx context.Context, before uint64, limit int) (Acce
 	// sized by MaxLogPage rather than by n, which comes from the request
 	var read [MaxLogPage]*record
 	records := read[:n]
+	var caught panics.Catcher
+	defer caught.Repanic()
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(pageReads)
 	for i := range n {
 		g.Go(func() (err error) {
+			defer caught.Catch(&err)
 			records[i], err = l.readRecord(gctx, before-1-i)
 			return err
 		})
