@@ -100,6 +100,7 @@ dl{margin:26px 0 0}dt{font-weight:700;font-size:19px}dd{margin:2px 0 18px;color:
 .facts p{color:var(--slate)}
 .fit{display:grid;gap:36px 64px;margin-top:32px}
 @media(min-width:760px){.fit{grid-template-columns:1fr 1fr}}
+.fit+.lead{margin-top:32px}
 .fit ul{margin:14px 0 0;padding:0;list-style:none}.fit li{padding:12px 0;border-top:1px solid var(--line)}
 
 footer{background:var(--night);color:#c8d3ea;padding-block:32px}

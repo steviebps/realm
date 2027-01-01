@@ -154,6 +154,14 @@ const screenshots = [
               </ul>
             </div>
           </div>
+          <p class="lead">
+            There is no hosted realm, and we haven't decided to build one. If you would pay for it, write to{' '}
+            {/* without email_off, Cloudflare hides the address until a script of its own shows it */}
+            <Fragment set:html="<!--email_off-->" />
+            <a href="mailto:hello@realmflags.com?subject=Hosted%20realm">hello@realmflags.com</a>
+            <Fragment set:html="<!--/email_off-->" />{' '}
+            and say what you would need from it.
+          </p>
         </div>
       </section>
     </main>
