@@ -1,12 +1,13 @@
 ---
 import { drawField, ringAround } from './field';
 import Mark from '../mark-dark.svg';
-import { describe, evaluate, firstPick, initial, stores } from './rollout';
+import { banner, describe, evaluate, firstPick, initial, stores } from './rollout';
 
 const has = evaluate(initial);
 const words = describe(initial, has, firstPick);
+const { share, classes } = banner(initial);
 // Shown until the script draws the field at its real size.
-const [width, height] = [1240, 350];
+const [width, height] = [1440, 330];
 const { markup, spots } = drawField(width, height, has);
 const spot = spots[firstPick];
 ---
@@ -23,28 +24,24 @@ const spot = spots[firstPick];
       <a href="/docs/">Docs</a>
       <a href="https://github.com/steviebps/realm">GitHub</a>
     </nav>
+    <h1>Open-source feature flags that you run yourself</h1>
     <div class="top">
-      <div>
-        <h1>Open-source feature flags that you run yourself</h1>
-        <p class="lead">
-          Turn a feature on for one customer, or for a few percent at a time. Connected apps hear of each change as it
-          happens, without a deploy.
-        </p>
-      </div>
-      <div>
+      <p class="lead">
+        Turn a feature on for one customer, or for a few percent at a time. Connected apps hear of each change as it
+        happens, without a deploy.
+      </p>
+      <div class="start">
+        <a class="btn" href="/docs/">Follow the quick start</a>
         <div class="cmd">
           <pre><code id="command">docker run --rm -p 8080:8080 ghcr.io/steviebps/realm server <span class="whole">--dev</span></code></pre>
-          <button class="btn" id="copy" type="button">Copy</button>
-        </div>
-        <div class="links">
-          <a class="btn a" href="/docs/">Follow the quick start</a>
-          <a class="btn b" href="https://github.com/steviebps/realm">View the source</a>
+          <button id="copy" type="button">Copy</button>
         </div>
       </div>
     </div>
   </div>
   <svg
     id="field"
+    class="opening"
     role="slider"
     tabindex="0"
     aria-label={`Pick one of ${stores.length} stores. Each is a flag on a hill, raised when the store has the new checkout.`}
@@ -61,45 +58,43 @@ const spot = spots[firstPick];
 </header>
 
 <section class="ground" aria-label="Try a rollout">
-  <div class="in">
-    <div class="panel">
-      <div class="c1">
-        <p class="count">
-          <output id="count" for="percentage beta targeting">{words.count}</output> of {stores.length} stores
-          have the new checkout
-        </p>
-        <p class="who">
-          <b id="store">{words.store}</b> <span id="verdict">{words.verdict}</span> <span id="why">{words.why}</span>
-        </p>
+  <div class="in demo">
+    <div id="banner" class:list={['banner', classes]} style={`--share:${share}`}>
+      <label class="stripe beta" for="beta">
+        <input type="checkbox" id="beta" checked={initial.beta} />
+        <span><b>true</b> where plan is beta</span>
+      </label>
+      <div class="stripe roll">
+        <input
+          type="range"
+          id="percentage"
+          aria-label="Percentage to roll out to"
+          min="0"
+          max="100"
+          value={initial.percentage}
+        />
+        <p><b>true</b> <span id="share">{words.share}</span></p>
       </div>
-      <div>
-        <label class="roll" for="percentage">
-          <span>Roll out to <b id="rolled">{words.rolled}</b></span>
-          <input type="range" id="percentage" min="0" max="100" value={initial.percentage} />
-        </label>
-        <label for="beta">
-          <input type="checkbox" id="beta" checked={initial.beta} />Beta stores always get it (white flags)
-        </label>
-        <label for="targeting">
-          <input type="checkbox" id="targeting" checked={initial.targeting} />Targeting is on
-        </label>
-      </div>
-      <div class:list={['rules', { paused: !initial.targeting }]} id="rules">
-        <div class="cloth-of" aria-hidden="true">
-          <i class="beta-rule" hidden={!initial.beta}></i>
-          <i id="stripe" style={`width:${words.rolled}`}></i>
-        </div>
-        <div>
-          <p class="rule beta-rule" hidden={!initial.beta}><b>true</b> where plan is beta</p>
-          <p class="rule"><b>true</b> <span id="share">{words.share}</span></p>
-          <p><b>false</b> <span id="otherwise">{words.otherwise}</span></p>
-        </div>
-      </div>
+      <p class="stripe"><span><b>false</b> <span id="otherwise">{words.otherwise}</span></span></p>
     </div>
-    <p class="fine">
-      The stores are made up. The evaluator is not: this page runs the one from realm's TypeScript SDK, in your browser.
-      Select any flag to see why it is up or down.
-    </p>
+    <div class="result">
+      <p class="count">
+        <output id="count" for="percentage beta targeting">{words.count}</output> of {stores.length} stores have the new
+        checkout
+      </p>
+      <p class="who">
+        <b id="store">{words.store}</b> <span id="verdict">{words.verdict}</span> <span id="why">{words.why}</span>
+      </p>
+    </div>
+    <div class="foot">
+      <label for="targeting">
+        <input type="checkbox" id="targeting" checked={initial.targeting} />Targeting is on
+      </label>
+      <p class="fine">
+        Drag the yellow stripe, or select any flag on the hills. The stores are made up, but the evaluator is not: this
+        page runs the one from realm's TypeScript SDK.
+      </p>
+    </div>
   </div>
 </section>
 

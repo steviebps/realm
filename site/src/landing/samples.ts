@@ -50,8 +50,8 @@ const user = { key: 'user-1', attributes: { plan: 'beta' } };
 
 function Checkout() {
   // Renders again when the flag changes on the server
-  `,
-    read: `const on = useBoolFlag('new-checkout', false);`,
+`,
+    read: `  const on = useBoolFlag('new-checkout', false);`,
     after: `
 
   return on ? <NewCheckout /> : <LegacyCheckout />;
