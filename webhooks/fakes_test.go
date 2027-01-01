@@ -33,6 +33,8 @@ type memory struct {
 	watches []chan storage.Change
 	// down fails every read and write, and hung never answers one.
 	down, hung bool
+	// panicsAt is the key at and below which every read panics, or "".
+	panicsAt string
 	// scanning is how long a scan takes for each entry.
 	scanning time.Duration
 }
@@ -57,6 +59,20 @@ func (m *memory) setHung(hung bool) {
 	m.hung = hung
 }
 
+func (m *memory) setPanicsAt(key string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.panicsAt = key
+}
+
+func (m *memory) checkPanic(key string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.panicsAt != "" && strings.HasPrefix(key, m.panicsAt) {
+		panic("boom")
+	}
+}
+
 // wait returns once the storage answers a request, or with ctx's error.
 func (m *memory) wait(ctx context.Context) error {
 	m.mu.Lock()
@@ -69,6 +85,7 @@ func (m *memory) wait(ctx context.Context) error {
 }
 
 func (m *memory) Get(ctx context.Context, key string) (*storage.StorageEntry, error) {
+	m.checkPanic(key)
 	if err := m.wait(ctx); err != nil {
 		return nil, err
 	}
@@ -112,6 +129,7 @@ func (m *memory) List(_ context.Context, prefix string) ([]string, error) {
 // Scan and ScanKeys yield entries as they are when the scan begins.
 func (m *memory) Scan(ctx context.Context, prefix string) iter.Seq2[*storage.StorageEntry, error] {
 	return func(yield func(*storage.StorageEntry, error) bool) {
+		m.checkPanic(prefix)
 		if err := m.wait(ctx); err != nil {
 			yield(nil, err)
 			return
