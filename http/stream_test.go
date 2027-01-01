@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -242,6 +243,35 @@ func TestOpenStreamOrder(t *testing.T) {
 	}
 }
 
+// failingWriter is a discardWriter whose every write of a body fails.
+type failingWriter struct{ discardWriter }
+
+func (*failingWriter) Write(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	return 0, errors.New("stream closed")
+}
+
+// TestStreamKeepsTextOfFailedWrite checks that what a stream failed to write
+// is not handed to another stream to build its event in: an HTTP/2 connection
+// may still be sending it, and would send the other stream's flags.
+func TestStreamKeepsTextOfFailedWrite(t *testing.T) {
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/evaluate/a/?watch=true", nil)
+	var built *eventBuffer
+	w := &failingWriter{discardWriter{header: http.Header{}}}
+	streamEvents(w, r, newBroker(0), "/a/", true, func(_ context.Context, buf *eventBuffer) (streamPayload, error) {
+		built = buf
+		return buf.writeFlags(1), nil
+	})
+	if built == nil {
+		t.Fatal("the stream built no event")
+	}
+	if cap(built.text) != 0 {
+		t.Error("the buffer went back to the pool with the text of the failed write")
+	}
+}
+
 // TestStreamsDrain verifies that once a server starts shutting down, each of
 // its streams ends at a random moment within the drain period, so their
 // clients reconnect elsewhere a few at a time rather than all at once, and
@@ -259,8 +289,8 @@ func TestStreamsDrain(t *testing.T) {
 					go func() {
 						r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/chambers/a/?watch=true", nil)
 						// a writer with no network, so the stream runs in the bubble
-						streamEvents(&discardWriter{header: http.Header{}}, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
-							return streamPayload{data: []byte(`{"rules":{}}`)}, nil
+						streamEvents(&discardWriter{header: http.Header{}}, r, brk, "/a/", false, func(context.Context, *eventBuffer) (streamPayload, error) {
+							return newStreamPayload("chamber", 0, []byte(`{"rules":{}}`)), nil
 						})
 						ended <- time.Now()
 					}()

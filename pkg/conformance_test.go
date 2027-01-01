@@ -116,8 +116,13 @@ func TestConformance(t *testing.T) {
 		}
 	})
 
+	type served struct {
+		key  string
+		flag EvaluatedFlag
+	}
 	for _, tc := range c.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
+			evaluator := NewEvaluator(&tc.Chamber, func(key string, f EvaluatedFlag) served { return served{key, f} })
 			for i, cc := range tc.Contexts {
 				ec := EvaluationContext{Key: cc.Context.Key, Attributes: cc.Context.Attributes}.withDefaults(tc.Defaults)
 				ec.at = cc.Now
@@ -137,6 +142,15 @@ func TestConformance(t *testing.T) {
 				for key, want := range cc.Rules {
 					if have := got[key].Rule(); have != want {
 						t.Errorf("context %d: %s is served by rule %q, want %q", i, key, have, want)
+					}
+				}
+				values, evaluatorNext := evaluator.Append(nil, ec)
+				if len(values) != len(got) || !evaluatorNext.Equal(next) {
+					t.Errorf("context %d: an Evaluator serves %d flags until %v, want %d until %v", i, len(values), evaluatorNext, len(got), next)
+				}
+				for _, v := range values {
+					if !reflect.DeepEqual(v.flag, got[v.key]) {
+						t.Errorf("context %d: an Evaluator serves %s %+v, want %+v", i, v.key, v.flag, got[v.key])
 					}
 				}
 				if cc.NextChange != nil {

@@ -488,7 +488,7 @@ func TestGzipStreamStalledReaderLosesStream(t *testing.T) {
 			return
 		}
 		defer conn.close()
-		for i := 0; i < 64 && conn.write(string(payload)); i++ {
+		for i := 0; i < 64 && conn.write(payload); i++ {
 		}
 	}), logging.New(io.Discard), time.Second))
 	t.Cleanup(srv.Close)
@@ -776,7 +776,7 @@ func BenchmarkGzipFanOut(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	var events []string
+	var events [][]byte
 	text := 0
 	for _, e := range out.Data.Chambers {
 		data, err := json.Marshal(subtreeEvent{Path: e.Path, Rules: e.Rules})
@@ -792,7 +792,7 @@ func BenchmarkGzipFanOut(b *testing.B) {
 		b.ReportAllocs()
 		for range b.N {
 			for _, ev := range events {
-				_, _ = io.WriteString(w, ev)
+				_, _ = w.Write(ev)
 			}
 			w.Flush()
 		}
@@ -814,7 +814,7 @@ func BenchmarkGzipFanOut(b *testing.B) {
 			b.ReportAllocs()
 			for range b.N {
 				for _, ev := range events {
-					_, _ = io.WriteString(gz, ev)
+					_, _ = gz.Write(ev)
 				}
 				gz.Flush()
 			}

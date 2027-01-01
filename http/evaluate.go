@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/steviebps/realm/api"
@@ -82,8 +83,9 @@ func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 		if isWatchRequest(r) {
 			limit = maxStreamedContext
 		}
+		body := http.MaxBytesReader(w, r.Body, limit)
 		var req evaluateRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		if err := json.NewDecoder(body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 			if err := bodyError(err); errorStatus(err) != http.StatusBadRequest {
 				fail(err)
 			} else {
@@ -94,17 +96,19 @@ func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 		ec := realm.EvaluationContext{Key: req.Key, Attributes: req.Attributes}
 
 		if isWatchRequest(r) {
-			streamed := streamedRules{}
+			// net/http keeps the buffer of an HTTP/2 request's body until it
+			// is read to the end, which Decode does not do
+			if _, err := io.Copy(io.Discard, body); err != nil {
+				fail(bodyError(err))
+				return
+			}
+			var streamed streamedRules
 			// evaluate keys are published in web pages, so anyone can open
 			// these streams
-			streamEvents(w, r, brk, path, "flags", true, func(ctx context.Context) (streamPayload, error) {
-				ev, err := reader.Evaluate(ctx, path, ec, true)
-				if err != nil {
-					return streamPayload{}, err
-				}
-				data, err := json.Marshal(evaluateResponse{Flags: ev.flags})
-				return streamPayload{data: data, revision: ev.revision, changesAt: ev.changesAt,
-					sent: func() { streamed.count(ev.flags) }}, err
+			streamEvents(w, r, brk, path, true, func(ctx context.Context, buf *eventBuffer) (streamPayload, error) {
+				payload, err := reader.Evaluated(ctx, path, ec, buf)
+				payload.sent = func() { streamed.count(buf.values) }
+				return payload, err
 			})
 			return
 		}
@@ -132,26 +136,63 @@ func countEvaluations(flags map[string]realm.EvaluatedFlag) {
 	}
 }
 
+// streamedValue is what evaluation streams send of a value of a flag, which
+// those served the value share.
+type streamedValue struct {
+	// member is the flag as a member of evaluateResponse.Flags.
+	member []byte
+	// series counts the values of the rule that serves it.
+	series *evaluations.Series
+}
+
+// newStreamedValue returns what streams send of f, held at key.
+func newStreamedValue(key string, f realm.EvaluatedFlag) streamedValue {
+	// neither fails: f was decoded from JSON
+	member, _ := json.Marshal(key)
+	value, _ := json.Marshal(f)
+	return streamedValue{member: slices.Concat(member, []byte{':'}, value), series: evaluations.Of(key, f.Rule())}
+}
+
+// writeFlags writes to b.text the event of an evaluation stream that serves
+// b.values, whose data is an evaluateResponse, and returns it.
+func (b *eventBuffer) writeFlags(rev uint64) streamPayload {
+	b.text = append(appendEventStart(b.text, "flags", rev), "data: "...)
+	start := len(b.text)
+	b.text = append(b.text, `{"flags":{`...)
+	for i, v := range b.values {
+		if i > 0 {
+			b.text = append(b.text, ',')
+		}
+		b.text = append(b.text, v.member...)
+	}
+	b.text = append(b.text, "}}"...)
+	sum := payloadSum(b.text[start:])
+	b.text = append(b.text, "\n\n"...)
+	return streamPayload{event: b.text, sum: sum}
+}
+
 // streamedRules counts in realm.flag.evaluations what an evaluation stream
 // sends: each flag of its first event, then a flag again only when an event
-// serves it by another rule. It maps each flag to the rule that served it in
-// the last event sent.
-type streamedRules map[string]string
+// serves it by another rule. It holds the series of each flag of the last
+// event sent, in order of key. Every rule of a flag has a series of its own.
+type streamedRules []*evaluations.Series
 
-// count counts flags, the evaluation of an event the stream sent.
-func (s streamedRules) count(flags map[string]realm.EvaluatedFlag) {
-	for key := range s {
-		if _, ok := flags[key]; !ok {
-			delete(s, key)
+// count counts values, those of an event the stream sent, in order of key.
+func (s *streamedRules) count(values []*streamedValue) {
+	last := *s
+	if slices.EqualFunc(last, values, func(series *evaluations.Series, v *streamedValue) bool { return series == v.series }) {
+		return
+	}
+	now := make(streamedRules, len(values))
+	for i, v := range values {
+		now[i] = v.series
+		if at := slices.Index(last, v.series); at >= 0 {
+			last = last[at+1:] // what follows in values follows in last too
+		} else {
+			v.series.Add()
 		}
 	}
-	for key, f := range flags {
-		if rule, ok := s[key]; ok && rule == f.Rule() {
-			continue
-		}
-		s[key] = f.Rule()
-		evaluations.Of(key, f.Rule()).Add()
-	}
+	*s = now
 }
 
 // withCORS lets pages on any origin call the routes under prefix with a

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strconv"
@@ -75,13 +76,25 @@ func (c *Chamber) Evaluate(ec EvaluationContext) (map[string]EvaluatedFlag, time
 	}
 	flags := make(map[string]EvaluatedFlag, len(c.Rules))
 	for key, f := range c.Rules {
-		if f == nil || f.Rule == nil || !knownType(f.Type) {
+		if !f.evaluates() {
 			continue
 		}
-		value, rule := f.resolve(key, ec)
-		flags[key] = EvaluatedFlag{Type: f.Type, Value: value, rule: f.ruleNameAt(rule)}
+		_, rule := f.resolve(key, ec)
+		flags[key] = f.evaluated(rule)
 	}
 	return flags, nextScheduleChange(c.Rules, ec.at)
+}
+
+// evaluates reports whether an evaluation of f's chamber serves f, rather
+// than omitting it.
+func (f *Flag) evaluates() bool {
+	return f != nil && f.Rule != nil && knownType(f.Type)
+}
+
+// evaluated returns what the targeting rule at index rule serves, or the
+// default when rule is -1.
+func (f *Flag) evaluated(rule int) EvaluatedFlag {
+	return EvaluatedFlag{Type: f.Type, Value: f.valueAt(rule), rule: f.ruleNameAt(rule)}
 }
 
 // nextScheduleChange returns the first time after t at which a schedule of
@@ -89,22 +102,34 @@ func (c *Chamber) Evaluate(ec EvaluationContext) (map[string]EvaluatedFlag, time
 // targeting, which are never evaluated, do not count.
 func nextScheduleChange(flags map[string]*Flag, t time.Time) time.Time {
 	var next time.Time
-	for _, f := range flags {
-		if f == nil {
-			continue
+	for bound := range scheduleBounds(flags) {
+		if bound.After(t) && (next.IsZero() || bound.Before(next)) {
+			next = bound
 		}
-		for _, tr := range f.Targeting {
-			if tr.Schedule == nil {
+	}
+	return next
+}
+
+// scheduleBounds yields each time at which a schedule of flags starts or
+// ends, in no order.
+func scheduleBounds(flags map[string]*Flag) iter.Seq[time.Time] {
+	return func(yield func(time.Time) bool) {
+		for _, f := range flags {
+			if f == nil {
 				continue
 			}
-			for _, bound := range []time.Time{tr.Schedule.Start, tr.Schedule.End} {
-				if bound.After(t) && (next.IsZero() || bound.Before(next)) {
-					next = bound
+			for _, tr := range f.Targeting {
+				if tr.Schedule == nil {
+					continue
+				}
+				for _, bound := range [...]time.Time{tr.Schedule.Start, tr.Schedule.End} {
+					if !bound.IsZero() && !yield(bound) {
+						return
+					}
 				}
 			}
 		}
 	}
-	return next
 }
 
 // ChamberEntry is a read-only version of Chamber

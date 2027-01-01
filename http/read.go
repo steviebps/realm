@@ -170,9 +170,6 @@ type evaluation struct {
 	// revision is the revision of the view evaluated (0 when the storage
 	// does not track revisions).
 	revision uint64
-	// changesAt is the next time a schedule could change the values, or the
-	// zero time when none can.
-	changesAt time.Time
 }
 
 // Evaluate resolves every flag of the inherited view of the chamber at path
@@ -182,15 +179,9 @@ func (cr *chamberReader) Evaluate(ctx context.Context, path string, ec realm.Eva
 	var c *realm.Chamber
 	var rev uint64
 	if shared {
-		v, err := cr.views.view(ctx, path)
+		v, err := cr.views.served(ctx, path)
 		if err != nil {
 			return evaluation{}, err
-		}
-		if !v.Stored {
-			return evaluation{}, &storage.NotFoundError{Key: path}
-		}
-		if v.Err != nil {
-			return evaluation{}, v.Err
 		}
 		c, rev = v.Chamber, v.Revision
 	} else {
@@ -203,8 +194,24 @@ func (cr *chamberReader) Evaluate(ctx context.Context, path string, ec realm.Eva
 		}
 		rev = lin.Revision()
 	}
-	flags, changesAt := c.Evaluate(ec)
-	return evaluation{flags: flags, revision: rev, changesAt: changesAt}, nil
+	flags, _ := c.Evaluate(ec)
+	return evaluation{flags: flags, revision: rev}, nil
+}
+
+// Evaluated returns the event an evaluation stream of the chamber at path
+// sends for ec, built in buf from shared reads, and leaves in buf.values
+// what the event holds. It returns a NotFoundError when no chamber is stored
+// at path, so the stream waits for one.
+func (cr *chamberReader) Evaluated(ctx context.Context, path string, ec realm.EvaluationContext, buf *eventBuffer) (streamPayload, error) {
+	v, err := cr.views.served(ctx, path)
+	if err != nil {
+		return streamPayload{}, err
+	}
+	var changesAt time.Time
+	buf.values, changesAt = v.evaluator().Append(buf.values, ec)
+	payload := buf.writeFlags(v.Revision)
+	payload.changesAt = changesAt
+	return payload, nil
 }
 
 // Watched returns what a watch stream of the chamber at path sends: its
@@ -212,17 +219,11 @@ func (cr *chamberReader) Evaluate(ctx context.Context, path string, ec realm.Eva
 // returns a NotFoundError when no chamber is stored at path, so the stream
 // waits for one.
 func (cr *chamberReader) Watched(ctx context.Context, path string) (streamPayload, error) {
-	c, err := cr.views.encoded(ctx, path)
+	v, err := cr.views.served(ctx, path)
 	if err != nil {
 		return streamPayload{}, err
 	}
-	return streamPayload{data: c.data, revision: c.revision}, nil
-}
-
-// encodedChamber is a view encoded as storage.Chambers.View encodes it.
-type encodedChamber struct {
-	data     []byte
-	revision uint64
+	return v.chamberEvent()
 }
 
 // encodeChamber encodes c as storage.Chambers.View does, so streams send

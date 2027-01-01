@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -150,6 +152,45 @@ func TestEvaluateStreamSendsOnlyChanges(t *testing.T) {
 		{"clauses":[{"attribute":"tenantId","op":"in","values":["acme"]}],"value":"dark"}]}}}`)
 	if next := waitData(t, events, 2*time.Second); !strings.Contains(next, `"dark"`) {
 		t.Fatalf("next event = %s, want the change for acme", next)
+	}
+}
+
+// TestEvaluateStreamSendsWhatAnEvaluationReturns checks that an event of an
+// evaluation stream, which the server puts together from flags it encoded
+// before, holds the JSON that a single evaluation for the same context does.
+func TestEvaluateStreamSendsWhatAnEvaluationReturns(t *testing.T) {
+	for name, chamber := range map[string]string{
+		"no flags": `{"rules":{}}`,
+		"one flag": `{"rules":{"a":{"type":"boolean","value":true}}}`,
+		"keys and values that JSON escapes": `{"rules":{
+			"\"quoted\" \\ <b>&</b> \u2028 é": {"type":"string","value":"\"<&>\" \\ \n \u2028 é"},
+			"large": {"type":"number","value":1e21},
+			"small": {"type":"number","value":0.1},
+			"custom": {"type":"custom","value":{
+				"z": [1, 2.50, null, "<"],
+				"a": {"nested": "line\nbreak"}
+			}},
+			"targeted": {"type":"string","value":"no","targeting":[{"clauses":[{"attribute":"tenantId","op":"in","values":["acme"]}],"value":"yes"}]}
+		}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newInheritableTestServer(t)
+			putChamber(t, srv.URL, "app/", chamber)
+			const acme = `{"key":"u1","attributes":{"tenantId":"acme"}}`
+			status, single := call(t, nil, http.MethodPost, srv.URL+"/v1/evaluate/app/", acme, "")
+			if status != http.StatusOK {
+				t.Fatalf("status = %d (%v)", status, single.Errors)
+			}
+
+			stream, err := http.Post(srv.URL+"/v1/evaluate/app/?watch=true", "application/json", strings.NewReader(acme))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Body.Close()
+			if got := waitData(t, dataEvents(bufio.NewScanner(stream.Body)), 2*time.Second); got != string(single.Data) {
+				t.Errorf("the stream sent\n%s\nwant what an evaluation returns\n%s", got, single.Data)
+			}
+		})
 	}
 }
 
@@ -435,6 +476,49 @@ func TestEvaluateStreamSendsAtScheduleBounds(t *testing.T) {
 		t.Errorf("window closed early, %s before its end", end.Sub(now))
 	}
 }
+
+// endedBody is a request body that notes when it has been read to its end.
+type endedBody struct {
+	io.Reader
+	ended atomic.Bool
+}
+
+func (b *endedBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		b.ended.Store(true)
+	}
+	return n, err
+}
+
+// TestEvaluateStreamReadsItsWholeRequest checks that a stream reads its
+// request's body to the end before it sends anything: an HTTP/2 server keeps
+// the buffer of a body that it does not, for as long as the stream is open.
+func TestEvaluateStreamReadsItsWholeRequest(t *testing.T) {
+	h := newTestHandler(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	body := &endedBody{Reader: strings.NewReader(`{"key":"u1"}`)}
+	started := false
+	w := startWriter{discardWriter: discardWriter{header: http.Header{}}, start: func() {
+		started = true
+		if !body.ended.Load() {
+			t.Error("the stream started before its request was read to the end")
+		}
+		cancel()
+	}}
+	h.ServeHTTP(&w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/evaluate/app/?watch=true", body))
+	if !started {
+		t.Error("the stream did not start")
+	}
+}
+
+// startWriter calls start when a response starts.
+type startWriter struct {
+	discardWriter
+	start func()
+}
+
+func (w *startWriter) WriteHeader(int) { w.start() }
 
 // TestEvaluateContextLimits checks that a stream, which holds its context as
 // long as it is open, takes a smaller one than a single evaluation.
