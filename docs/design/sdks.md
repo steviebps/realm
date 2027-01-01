@@ -89,7 +89,8 @@ SDK's.
 
 - **A client must be told its path.** One made with neither a path nor a
   template is refused. A missing setting would otherwise read the root chamber
-  without a word.
+  without a word. So is a path with a `..` segment: what resolves it, on the way
+  to the server, would read another chamber than the one named.
 - **A start that `stop` cuts short fails.** Nothing was loaded, so it does not
   report success.
 - **A client says whether it is ready:** whether a chamber, or a subtree, has

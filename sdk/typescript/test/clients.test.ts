@@ -552,6 +552,47 @@ describe('BrowserClient', () => {
   });
 });
 
+describe('the address and path', () => {
+  it.each([
+    ['https://gw.example.com', 'https://gw.example.com'],
+    ['https://gw.example.com/', 'https://gw.example.com'],
+    ['https://gw.example.com//', 'https://gw.example.com'],
+    ['https://gw.example.com/realm', 'https://gw.example.com/realm'],
+    ['https://gw.example.com/realm/', 'https://gw.example.com/realm'],
+    ['https://gw.example.com/a%20b/realm/?x=1#y', 'https://gw.example.com/a%20b/realm'],
+    ['https://gw.example.com//realm/', 'https://gw.example.com//realm'],
+  ])('asks the server at %s below its path', async (address, base) => {
+    const asked: string[] = [];
+    const fetch = fetchFrom((url) => {
+      asked.push(url.href);
+      if (isWatch({ url: url.href })) return new Response(null, { status: 404 });
+      return Response.json({ data: url.href.includes('/v1/evaluate/') ? { flags: {} } : { rules: {} } });
+    });
+    const clients = [
+      new ServerClient({ address, path: '/prod/x?y/', fetch, streaming: false, onError: () => {} }),
+      new ServerClient({ address, path: '/prod/', fetch, onError: () => {} }),
+      new BrowserClient({ address, path: '/prod/', fetch, streaming: false, onError: () => {} }),
+    ];
+    for (const client of clients) {
+      cleanup.push(() => client.stop());
+      await client.start();
+    }
+    await vi.waitFor(() => expect(asked).toContain(`${base}/v1/chambers/prod/?watch=true`));
+    expect(asked).toContain(`${base}/v1/chambers/prod/x%3Fy/`);
+    expect(asked).toContain(`${base}/v1/evaluate/prod/`);
+    for (const url of asked) expect(url.startsWith(`${base}/v1/`), url).toBe(true);
+  });
+
+  it.each(['localhost:8080', 'realm.example.com', 'https://', ''])('refuses the address %j', (address) => {
+    expect(() => new ServerClient({ address, path: '/prod/' })).toThrow(TypeError);
+    expect(() => new BrowserClient({ address, path: '/prod/' })).toThrow(TypeError);
+  });
+
+  it('refuses a path with a parent reference in a BrowserClient too', () => {
+    expect(() => new BrowserClient({ address: 'https://realm.example.com', path: '/a/../b/' })).toThrow(TypeError);
+  });
+});
+
 describe('revision', () => {
   it('reports the ServerClient chamber revision, loaded and streamed', async () => {
     const realm = await setup();

@@ -14,6 +14,8 @@ import (
 	"io"
 	"maps"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -138,7 +140,7 @@ func WithHttpClient(c *client.HttpClient) RealmOption {
 
 // WithPath sets the path of the chamber realm serves flags from, such as
 // "/prod/tenants/". [NewRealm] requires either it or [WithPathTemplate], and
-// refuses both.
+// refuses both, and a path with a ".." segment.
 func WithPath(path string) RealmOption {
 	return realmOptionFunc(func(rc RealmConfig) RealmConfig {
 		rc.path = path
@@ -264,6 +266,10 @@ func NewRealm(options ...RealmOption) (*Realm, error) {
 		template = t
 	case cfg.path == "":
 		return nil, errors.New("path must not be empty")
+	case slices.Contains(strings.Split(cfg.path, "/"), ".."):
+		// The server would redirect to the path it resolves to, and so serve
+		// another chamber than the one named.
+		return nil, fmt.Errorf("invalid path %q: it has a \"..\" segment", cfg.path)
 	}
 
 	switch {
