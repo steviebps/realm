@@ -841,7 +841,7 @@ Both clients take these options:
 | `read(type, flag, context, fallback)` | The value of a flag of `type` (`'boolean'`, `'string'`, `'number'`, or `'custom'`), and why it is the fallback, if it is: `{ value, fallback }`. |
 | `allFlags(context)` | Every flag's value for `context`. |
 | `initialState(context)` | `{ context, flags, path, revision }` for a page rendered on the server. See [Server rendering](#server-rendering). |
-| `subscribe(listener)` | Calls `listener` when the data changes; returns a function that unsubscribes. |
+| `subscribe(listener)` | Calls `listener` when the data changes; returns a function that unsubscribes. An error `listener` throws is logged to the console. |
 | `revision(context?)` | The server's revision of the chamber (the context's chamber, with `pathTemplate`). |
 | `chamberPath(context?)` | The chamber a context is evaluated against. |
 | `pin(context?)` | Reads for `context` against one chamber, picked once: `bool`, `string`, `number`, `json`, `read`, `allFlags`, `revision`, and `chamberPath`, without the context, and `validUntil`: when a schedule in that chamber next starts or ends. |
@@ -864,7 +864,7 @@ Both clients take these options:
 | `number(flag, fallback)` | A number flag's value. |
 | `json<T>(flag, fallback)` | A custom (JSON) flag's value, as a copy. |
 | `allFlags()` | Every flag's value. The object is shared: treat it as read only. |
-| `subscribe(listener)` | Calls `listener` when a value or the source changes; returns a function that unsubscribes. |
+| `subscribe(listener)` | Calls `listener` when a value or the source changes; returns a function that unsubscribes. An error `listener` throws is logged to the console. |
 | `revision()` | The server's revision of the chamber the values came from. |
 
 ### Functions
