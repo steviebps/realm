@@ -1,7 +1,8 @@
 # What every SDK does
 
-Status: built, but for the capabilities whose entry in `api.json` is `open`,
-each of which links its issue.
+Status: built, but for [flags that survive a
+restart](#flags-that-survive-a-restart), and the capabilities whose entry in
+`api.json` is `open`, each of which links its issue.
 
 This is the contract, beyond evaluation, of every SDK that evaluates flags in
 the application's process, such as the Go SDK (`Realm`) and the TypeScript
@@ -159,6 +160,200 @@ lasts, so that a log's last hour shows an outage that began yesterday.
 - An SDK may hold back a failure that starts within five minutes of the last
   one it reported, so that a server that keeps failing and recovering does not
   fill the log. It may also report one that differs at once.
+
+## Flags that survive a restart
+
+Status: designed, not built.
+
+An application that restarts while realm is unreachable has no flags, so each
+read returns the caller's default. For a kill switch that is the wrong way
+round. The guide has its default [keep the feature
+running](../guide/flags.md#release-flags-and-kill-switches), so a restart turns
+a feature back on that someone had pulled.
+
+So an SDK can keep a copy of its flags where the application chooses, and an
+application can ask how old the flags it reads are, which [the
+goals](../GOALS.md#what-realm-promises) promise. One rule decides the rest:
+**saved flags change what reads return until the server's flags arrive, and
+nothing else.**
+
+### How old the flags are
+
+```go
+// LastCurrent returns when realm last knew its flags to be up to date, or the
+// zero time when it does not know.
+func (rlm *Realm) LastCurrent() time.Time
+```
+
+```ts
+/** When the client last knew its flags to be up to date, or undefined when it does not know. */
+lastCurrent(): Date | undefined;
+```
+
+It works with or without a saved copy. It is a time and not a duration, so that
+"not known" is not mistaken for "new".
+
+- **What moves it on:** a read that succeeds, changed or not, and an event or a
+  `: ping` heartbeat on a stream that has delivered the flags.
+- **What stops it:** an event the SDK cannot read, until the flags next arrive
+  whole. A view of a subtree that the server could not build does not: one
+  broken tenant would make every other look old, and it is reported as a
+  failure already.
+- **A server that may be behind says so.** Its streams now send the same
+  heartbeat whether or not it can vouch for what it sent, so old flags would
+  look new for as long as the stream lasts. It will send `: behind` in place of
+  `: ping` while it has lost its change feed
+  ([#350](https://github.com/steviebps/realm/issues/350)), while a read that a
+  stream needs is failing, and once the chamber is deleted. Either one keeps the
+  stream open, in older SDKs too, and only `: ping` counts.
+
+### The saved copy
+
+It is off unless the application gives the SDK a place to keep it: a store that
+loads and saves text by key. TypeScript's `ServerClient` takes the
+`StorageAdapter` that `BrowserClient` has, under the same option.
+
+```go
+// StorageAdapter keeps saved flags for a Realm.
+type StorageAdapter interface {
+	// Load returns what was last saved under key, or nil when nothing was.
+	Load(ctx context.Context, key string) ([]byte, error)
+	// Save replaces what is saved under key.
+	Save(ctx context.Context, key string, flags []byte) error
+}
+
+func WithStorage(s StorageAdapter) RealmOption
+
+// FileStorage keeps each key in a file of its own in dir.
+func FileStorage(dir string) StorageAdapter
+```
+
+```ts
+import { fileStorage } from '@steviebps/realm-sdk/node';
+
+new ServerClient({ address, path, storage: fileStorage('/var/lib/app/flags') });
+```
+
+- **Each SDK comes with a file store, and no other.** A file outlives a process,
+  and a container that restarts in place. It does not outlive a container that
+  is replaced, as in a deploy, unless its directory is on a volume that does.
+  For those, an application writes the two methods over the Redis or S3 it
+  already has.
+- **The file store is an entry of its own in TypeScript,** so that the main one
+  still loads in browsers and edge runtimes, which have no `node:fs`.
+- **The file store** writes a temporary file and renames it, so a reader never
+  sees half a copy, and only the file's owner can read it: rules can name
+  customers.
+- **Whoever can write to the store decides the flags.** The guide says so.
+
+The copy is a response of the HTTP API, with one more field:
+
+```json
+{"saved": {"from": "https://realm.example.com/v1/chambers/prod/checkout/",
+           "current": "2027-01-01T12:00:00Z", "revision": 42},
+ "data": {"rules": {}}}
+```
+
+- **The rules are the text the server sent,** and not the SDK's own encoding of
+  what it read. That would drop the fields this version does not know, which the
+  next version, started from the copy, might need.
+- **`from` is also the key:** the server, the path, and `?subtree=true` with a
+  path template. A copy from anywhere else is not used, so staging's flags never
+  serve production.
+- **A response without `saved` is used,** and its age is not known. An
+  application can therefore ship one, fetched with `curl` as it is built, from
+  an adapter that only loads.
+- **A copy that cannot be used is no copy:** one that is damaged, over the
+  [limits](#limits-and-timeouts), or from elsewhere. It is reported once.
+
+**Loading.** `Start` loads the copy before its first request, and waits for it
+up to 5 seconds. A server that hangs takes 15 seconds to fail, and reads have
+the saved flags meanwhile. A client that holds flags already, as after a stop,
+loads nothing.
+
+**Saving.** The SDK saves after a change, at most every 10 seconds, and every 15
+minutes without one if the flags are known to be newer than the copy. So after a
+restart the age is never too low, and at most about 15 minutes too high. It
+saves only flags that came from the server, so instances that share a store do
+not pass an old copy on as a new one. A save that fails is reported as a refresh
+is, and stops nothing. `stop` does not save: changes of its last 10 seconds can
+be missing from the copy.
+
+### While only saved flags are held
+
+| | |
+|---|---|
+| start | fails, and keeps trying, as it does without a copy |
+| ready | no: nothing has arrived from the server |
+| listeners | told when the saved flags are served, and again only if the server's differ |
+| reads | the saved value, and no reason, since it is not the caller's default |
+| revision, chamber path, validity | the saved chamber's |
+| failure reports | the same ones, which say that saved flags are served, and from when |
+| refresh counts | unchanged |
+
+An outage is then as visible as it is today. A service that would rather take
+traffic on saved flags than wait has its readiness probe accept a `LastCurrent`
+that is set.
+
+**A refused key (401, 403) and a missing chamber (404) are failures like any
+other,** so the saved flags stay. An application that is running keeps its flags
+then too, and a key that was badly rotated should not turn features back on. It
+costs this: revoking a key does not take the flags away from an application that
+saved them, even when it restarts.
+
+**Saved flags can be worse than defaults.** A flag that was turned off while the
+application was stopped is still on in the copy. realm takes [the old
+value](principles.md#an-old-value-beats-no-value), as it does in an application
+that is running. It sets no limit on the age, and an application that wants one
+reads `LastCurrent`.
+
+### What it changes in this contract
+
+No case changes. One sentence of [Changes](#changes) does: a listener is told at
+the first load, unless the saved flags it was told of are the same.
+
+`client.json` gains a store that two clients of a case can share, so that the
+second stands for the first after a restart, and a step that asks a client when
+its flags were last current. Its cases cover:
+
+- a restart while the server is down, and while it hangs
+- the server's flags replacing the saved ones, and a listener not told twice
+- a subtree
+- copies that are damaged, too large, or from another path, and one without
+  `saved`
+- a store that fails, or never answers
+- a refused key
+- what moves the age on, and what stops it, `: behind` included
+- the save without a change, and none while the server is down
+
+### Order of work
+
+1. Heartbeats that say when the server is behind, and the rest of
+   [#350](https://github.com/steviebps/realm/issues/350).
+2. `LastCurrent`, in both SDKs.
+3. The saved copy, in both SDKs, and its place in the guides.
+
+### Alternatives considered
+
+- **An application that saves responses itself,** in the transport it gives the
+  SDK. It misses what a stream delivers. In a test, a service went back to a
+  value from before the last change, without even restarting, and its client
+  said that all was well.
+- **Loading the copy only once the first request fails.** When the server hangs,
+  reads would return defaults for 15 seconds.
+- **Loading it during the first request.** The two would race, and `Start` would
+  still have to wait for the copy when the request fails first. Loading it
+  before costs well under a millisecond for a chamber of 50 flags. It costs a
+  Go service with 1,000 such chambers about 0.3 seconds at each start.
+- **A file only.** It is no help in most deploys.
+- **Stores for Redis and others.** Each is a dependency, and two methods for an
+  application that has its client already.
+- **On by default,** as in some SDKs. They write to a temporary directory, which
+  containers lose and applications share.
+- **Ready on saved flags.** It would hide that the server never answered.
+- **Saving [the position](subtree.md#resuming-a-stream) of a subtree.** It
+  would only make one reconnect cheaper.
+- **One record per flag,** as some SDKs have. A reader can see half of a change.
 
 ## Ready, changes, and reasons in each language
 
