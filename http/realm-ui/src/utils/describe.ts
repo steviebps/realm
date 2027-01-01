@@ -1,6 +1,6 @@
 import type { Catalog, Chamber, Clause, Flag, FlagValue, Operator, Schedule, TargetingRule } from '../models/response';
 import { jsonEqual, summarizeConstraints } from './constraints.ts';
-import { rulesOf, targetingPaused } from './flags.ts';
+import { isKnownType, rulesOf, targetingPaused } from './flags.ts';
 import { get, type NullFlag } from './provenance.ts';
 import { formatTime, scheduleEnded } from './schedule.ts';
 
@@ -121,14 +121,23 @@ const ruleLine = (rule: TargetingRule, i: number, paused: boolean, catalog: Cata
 const describeRules = (flag: Flag, catalog: Catalog) =>
   rulesOf(flag).map((r, i) => ruleLine(r, i, targetingPaused(flag), catalog));
 
-const describeFlag = (flag: Flag, catalog: Catalog) => [
-  `Default: ${formatValue(flag.value)}`,
-  ...(targetingPaused(flag) ? [TARGETING_OFF] : []),
-  ...describeRules(flag, catalog),
-];
+const describeWhole = (flag: Flag) => `Definition: ${JSON.stringify(flag)}`;
 
-/** A flag's definition in plain language: what every context gets, or its default and each rule. */
+const describeFlag = (flag: Flag, catalog: Catalog) => {
+  if (!isKnownType(flag)) return [describeWhole(flag)];
+  return [
+    `Default: ${formatValue(flag.value)}`,
+    ...(targetingPaused(flag) ? [TARGETING_OFF] : []),
+    ...describeRules(flag, catalog),
+  ];
+};
+
+/**
+ * A flag's definition in plain language: what every context gets, or its default and each rule. As JSON when its type
+ * is unknown (see isKnownType).
+ */
 export const describeDefinition = (flag: Flag, catalog: Catalog): string[] => {
+  if (!isKnownType(flag)) return [describeWhole(flag)];
   if (targetingPaused(flag)) {
     return [`Targeting off: every context gets ${formatValue(flag.value)}.`, ...describeRules(flag, catalog)];
   }
@@ -190,6 +199,10 @@ export const diffChambers = (
       changes.push({ flag: name, kind: 'removed', lines: nullRemoved(nulled, catalog) });
       continue;
     }
+    if (!was && now && !isKnownType(now)) {
+      changes.push({ flag: name, kind: 'added', lines: [{ kind: 'add', text: describeWhole(now) }] });
+      continue;
+    }
     if (!was && now) {
       changes.push({
         flag: name,
@@ -215,6 +228,18 @@ export const diffChambers = (
       continue;
     }
     if (!was || !now || same(was, now)) {
+      continue;
+    }
+
+    if (!isKnownType(was) || !isKnownType(now)) {
+      changes.push({
+        flag: name,
+        kind: 'changed',
+        lines: [
+          { kind: 'remove', text: describeWhole(was) },
+          { kind: 'add', text: describeWhole(now) },
+        ],
+      });
       continue;
     }
 

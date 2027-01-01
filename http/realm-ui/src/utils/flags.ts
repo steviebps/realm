@@ -14,15 +14,27 @@ export const defaultValueFor = (type: FlagType): FlagValue => {
   }
 };
 
+const KNOWN_TYPES: Record<FlagType, true> = { boolean: true, number: true, string: true, custom: true };
+
+/**
+ * Whether this version of realm knows the flag's type. The server sends a flag of another type, which a newer version
+ * saved, as it is stored, and refuses to save it: its value, rules, and constraints may be missing or have any shape.
+ */
+export const isKnownType = ({ type }: Pick<Flag, 'type'>): boolean => Object.hasOwn(KNOWN_TYPES, type);
+
 /**
  * Whether the flag's targeting is turned off: its rules are kept in `pausedTargeting`, which is never evaluated, so
- * every context gets the default. Rules in `targeting` win, as SDKs serve them.
+ * every context gets the default. Rules in `targeting` win, as SDKs serve them. False for a flag of an unknown type
+ * (see isKnownType).
  */
-export const targetingPaused = (flag: Flag): boolean => !flag.targeting?.length && !!flag.pausedTargeting?.length;
+export const targetingPaused = (flag: Flag): boolean =>
+  isKnownType(flag) && !flag.targeting?.length && !!flag.pausedTargeting?.length;
 
-/** The flag's targeting rules, whether targeting is on or off. */
-export const rulesOf = (flag: Flag): TargetingRule[] =>
-  (targetingPaused(flag) ? flag.pausedTargeting : flag.targeting) ?? [];
+/** The flag's targeting rules, whether targeting is on or off. None for a flag of an unknown type (see isKnownType). */
+export const rulesOf = (flag: Flag): TargetingRule[] => {
+  if (!isKnownType(flag)) return [];
+  return (targetingPaused(flag) ? flag.pausedTargeting : flag.targeting) ?? [];
+};
 
 /**
  * An id for a new targeting rule of flag, such as `r-k3x9q2`, that none of its rules (paused or not) has. SDKs and the

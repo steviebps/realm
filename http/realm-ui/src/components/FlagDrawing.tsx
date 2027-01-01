@@ -1,5 +1,6 @@
 import type { Catalog, Flag } from '../models/response';
 import { sayValue } from '../utils/describe';
+import { isKnownType } from '../utils/flags';
 import { stripesOf, type Stripe, type Tone } from '../utils/stripes';
 
 const FILL: Record<Tone, string> = {
@@ -27,9 +28,18 @@ const Cloth = ({ field, stripe }: { field: Tone; stripe: Omit<Stripe, 'value' | 
 
 /**
  * A flag drawn as a flag: a stripe for each rule in the order they are checked, then its default, each beside the words
- * for it. The rest of a rule's stripe has the default's color.
+ * for it. The rest of a rule's stripe has the default's color. A flag of an unknown type (see isKnownType) is not
+ * drawn: the words say why.
  */
 export const FlagDrawing = ({ name, flag, catalog }: { name: string; flag: Flag; catalog: Catalog }) => {
+  if (!isKnownType(flag)) {
+    return (
+      <p className="max-w-[60ch] text-slate [overflow-wrap:anywhere]">
+        This server doesn&rsquo;t know the flag type &ldquo;{flag.type}&rdquo;, so it can&rsquo;t show or edit what this
+        flag serves. A newer version of realm saved it.
+      </p>
+    );
+  }
   const stripes = stripesOf(flag, catalog);
   const field = stripes[stripes.length - 1].tone;
   return (

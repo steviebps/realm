@@ -12,6 +12,7 @@ import {
   parentBounds,
   formatValueError,
   parseConstraints,
+  summarizeConstraints,
   validate,
 } from './constraints.ts';
 
@@ -102,4 +103,10 @@ test('describeConstraints summarizes a schema in plain language', () => {
   assert.equal(describeConstraints({ minLength: 1, maxLength: 1 }, 'string'), '1 to 1 character');
   assert.equal(describeConstraints({}, 'number'), 'any value');
   assert.equal(describeConstraints({ type: 'object' }, 'custom'), 'matches {"type":"object"}');
+});
+
+test('summarizeConstraints gives the constraints of a flag of an unknown type as JSON', () => {
+  for (const type of ['integer', 'array', 'constructor']) {
+    assert.equal(summarizeConstraints({ minimum: 1 }, type as FlagType), '{"minimum":1}', type);
+  }
 });

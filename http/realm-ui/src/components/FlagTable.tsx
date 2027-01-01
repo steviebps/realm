@@ -2,7 +2,7 @@ import { Fragment, useId, useState } from 'react';
 import { Catalog, Flag } from '../models/response';
 import { summarizeConstraints } from '../utils/constraints';
 import { describeDefinition, same, sayValue } from '../utils/describe';
-import { rulesOf, targetingPaused } from '../utils/flags';
+import { isKnownType, rulesOf, targetingPaused } from '../utils/flags';
 import { aboutOf, Served } from '../utils/provenance';
 import { plural } from '../utils/strings';
 import { ChamberRef, Name, PathLink } from './ChamberName';
@@ -47,6 +47,13 @@ const Overrides = ({ served }: { served: Served }) => {
     return (
       <span title={`Changes to it in ${path} no longer reach this chamber.`}>
         Overrides <Name>{path}</Name> with the same definition
+      </span>
+    );
+  }
+  if (!isKnownType(was)) {
+    return (
+      <span>
+        Overrides <Name>{path}</Name>, whose type this server doesn&rsquo;t know ({was.type})
       </span>
     );
   }

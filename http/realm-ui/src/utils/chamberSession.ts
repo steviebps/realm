@@ -4,7 +4,7 @@
 
 import type { LoadedChamber } from '../api';
 import type { Chamber, Flag } from '../models/response';
-import { rulesOf, targetingPaused, withTargetingPaused } from './flags.ts';
+import { isKnownType, rulesOf, targetingPaused, withTargetingPaused } from './flags.ts';
 import { get, type Provenance, type Served } from './provenance.ts';
 
 /** A change the user is reviewing before it is saved. */
@@ -188,10 +188,10 @@ export const changes = {
     delete c.rules[name];
     return c;
   },
-  /** Pauses (or resumes) targeting, if the flag is still there. */
+  /** Pauses (or resumes) targeting, if the flag is still there and of a known type. */
   pause: (name: string, paused: boolean) => (c: Chamber) => {
     const flag = get(c.rules, name);
-    if (flag) setFlag(c, name, withTargetingPaused(flag, paused));
+    if (flag && isKnownType(flag)) setFlag(c, name, withTargetingPaused(flag, paused));
     return c;
   },
   replace: (chamber: Chamber) => () => structuredClone(chamber),

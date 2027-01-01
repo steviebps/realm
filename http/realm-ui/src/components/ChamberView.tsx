@@ -19,7 +19,7 @@ import {
   rowActions,
   type Proposal,
 } from '../utils/chamberSession';
-import { defaultValueFor, rulesOf } from '../utils/flags';
+import { defaultValueFor, isKnownType, rulesOf } from '../utils/flags';
 import { ancestorsOf } from '../utils/path';
 import { aboutOf, get, provenance, type Provenance, type Served } from '../utils/provenance';
 import { messageOf, plural } from '../utils/strings';
@@ -128,6 +128,9 @@ export const ChamberView = ({ path }: { path: string }) => {
 
   const own = data.own;
   const allNames = Object.keys(own.rules).sort();
+  // the server refuses to save a chamber that holds any of these, whichever flag the change is to
+  const unknown = allNames.filter((name) => !isKnownType(own.rules[name]));
+  const canSave = canEdit && unknown.length === 0;
   const here = lineage?.layers[0].path ?? path;
   const hasParents = ancestorsOf(here).length > 0;
   // a flag without a lifecycle of its own has that of the definition it overrides, as its row shows
@@ -206,6 +209,13 @@ export const ChamberView = ({ path }: { path: string }) => {
           requests for this path, fail until this is fixed.
         </Alert>
       )}
+      {canEdit && unknown.length > 0 && (
+        <Alert color="warning" className="[overflow-wrap:anywhere]">
+          This server can&rsquo;t save changes to this chamber while it has flags of a type the server doesn&rsquo;t
+          know: {unknown.join(', ')}. Update the server{unknown.length === 1 && `, or delete ${unknown[0]},`} to change
+          the chamber.
+        </Alert>
+      )}
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <TextInput
@@ -241,13 +251,13 @@ export const ChamberView = ({ path }: { path: string }) => {
           >
             History
           </Button>
-          {canEdit && !adding && (
+          {canSave && !adding && (
             <Button size="sm" onClick={() => setAdding(true)}>
               Add flag
             </Button>
           )}
         </div>
-        {adding && (
+        {canSave && adding && (
           <AddFlag
             check={(typed) => checkAdd(own, prov, typed)}
             onCancel={() => setAdding(false)}
@@ -300,9 +310,9 @@ export const ChamberView = ({ path }: { path: string }) => {
                     catalog={catalog}
                     hiddenBy={hiddenBy}
                     actions={
-                      canEdit && (
+                      (canSave || (canEdit && unknown.length === 1 && unknown[0] === name)) && (
                         <>
-                          {editable && (
+                          {canSave && editable && (
                             <Button
                               size="xs"
                               color="light"
@@ -363,7 +373,7 @@ export const ChamberView = ({ path }: { path: string }) => {
           onRetry={refetch}
           catalog={catalog}
           matches={filtering ? (name, served) => matches(name, served.flag, served) : undefined}
-          onOverride={canEdit ? override : undefined}
+          onOverride={canSave ? override : undefined}
         />
       )}
 

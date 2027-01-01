@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Alert, Button } from 'flowbite-react';
 import { Catalog, Flag } from '../models/response';
+import { isKnownType } from '../utils/flags';
 import { Provenance, Served, StackEntry } from '../utils/provenance';
 import { plural } from '../utils/strings';
 import { ChamberRef, Name, PathLink } from './ChamberName';
@@ -92,7 +93,9 @@ const ParentGroup = ({
 
   const detailActions = (served: Served) => (
     <p>
-      {served.sealedBy ? (
+      {!isKnownType(served.flag) ? (
+        'To change it, update this server.'
+      ) : served.sealedBy ? (
         <>
           <Name>{served.sealedBy}</Name> seals <Name>{served.name}</Name>, so this chamber can&rsquo;t override it. To
           change it, edit it in <PathLink path={served.sealedBy} />.
@@ -127,7 +130,8 @@ const ParentGroup = ({
             catalog={catalog}
             actions={
               onOverride &&
-              !served.sealedBy && (
+              !served.sealedBy &&
+              isKnownType(served.flag) && (
                 <Button
                   size="xs"
                   color="light"

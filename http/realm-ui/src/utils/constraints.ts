@@ -1,4 +1,5 @@
 import type { Flag, Lineage, FlagType, Schema } from '../models/response';
+import { isKnownType } from './flags.ts';
 import { get } from './provenance.ts';
 import { plural } from './strings.ts';
 
@@ -341,8 +342,9 @@ export const describeConstraints = (schema: Schema, type: FlagType): string => {
   return parts.length ? parts.join(', ') : 'any value';
 };
 
-/** A flag's constraints in plain language, or as JSON when this version cannot parse them. */
+/** A flag's constraints in plain language, or as JSON when this version cannot parse them or does not know the type. */
 export const summarizeConstraints = (constraints: Schema, type: FlagType): string => {
+  if (!isKnownType({ type })) return JSON.stringify(constraints);
   const parsed = parseConstraints(constraints, type);
   return parsed.schema ? describeConstraints(parsed.schema, type) : JSON.stringify(constraints);
 };

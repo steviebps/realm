@@ -20,6 +20,26 @@ test('diffChambers shows a change of type', () => {
   ]);
 });
 
+test('diffChambers shows the whole definition of a flag whose type it does not know', () => {
+  const date = (targeting: unknown) => ({ type: 'date', value: '2027-03-01', targeting }) as never;
+  const [eu, us] = [
+    'Definition: {"type":"date","value":"2027-03-01","targeting":{"eu":1}}',
+    'Definition: {"type":"date","value":"2027-03-01","targeting":{"us":1}}',
+  ];
+  const lines = (before: Chamber['rules'], after: Chamber['rules']) =>
+    diffChambers(chamber(before), chamber(after), {}).flatMap((c) => c.lines);
+  assert.deepEqual(lines({}, { launch: date({ eu: 1 }) }), [{ kind: 'add', text: eu }]);
+  assert.deepEqual(lines({ launch: date({ eu: 1 }) }, {}), [{ kind: 'remove', text: eu }]);
+  assert.deepEqual(lines({ launch: date({ eu: 1 }) }, { launch: date({ us: 1 }) }), [
+    { kind: 'remove', text: eu },
+    { kind: 'add', text: us },
+  ]);
+  assert.deepEqual(lines({ launch: date({ eu: 1 }) }, { launch: { type: 'string', value: 'soon' } }), [
+    { kind: 'remove', text: eu },
+    { kind: 'add', text: 'Definition: {"type":"string","value":"soon"}' },
+  ]);
+});
+
 test('diffChambers adds and removes flags named like Object.prototype members', () => {
   const flag = { type: 'boolean', value: true } as const;
   for (const name of ['constructor', 'toString', 'valueOf']) {

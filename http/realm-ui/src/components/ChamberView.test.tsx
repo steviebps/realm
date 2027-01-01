@@ -278,6 +278,78 @@ test('a flag a parent sealed after it was defined here cannot be edited, only de
   );
 });
 
+test('a flag of a type only a newer realm knows is the only one that can change, by deleting it', async () => {
+  const own = { type: 'date', targeting: { eu: '2027-03-02' } } as unknown as Flag;
+  const parents = {
+    type: 'date',
+    targeting: [{ when: 'weekend' }],
+    constraints: { after: '2027-01-01' },
+  } as unknown as Flag;
+  const server = new FakeRealm()
+    .seed({
+      '/': { rules: { launch: parents, window: parents } },
+      '/prod/': { rules: { launch: own, beta: off } },
+    })
+    .install();
+  const { user } = await renderProd(server);
+
+  const unknown =
+    'This server doesn’t know the flag type “date”, so it can’t show or edit what this flag serves. A newer version of realm saved it.';
+  assert.equal(screen.getAllByText(unknown).length, 2, 'the chamber’s own, and the one it inherits');
+  assert.ok(screen.getByText(/whose type this server doesn’t know/));
+  // the server refuses every save that keeps launch
+  assert.ok(
+    screen.getByText(
+      'This server can’t save changes to this chamber while it has flags of a type the server doesn’t know: launch. Update the server, or delete launch, to change the chamber.'
+    )
+  );
+  for (const name of ['Edit beta', 'More actions for beta', 'Edit launch', 'Override window', 'Add flag']) {
+    assert.ok(!screen.queryByRole('button', { name }), name);
+  }
+
+  const definition = `Definition: ${JSON.stringify(own)}`;
+  await user.click(await details('launch'));
+  assert.ok(screen.getByText(definition));
+  await user.click(await details('window'));
+  assert.ok(screen.getByText('To change it, update this server.'));
+
+  await user.click(screen.getByRole('button', { name: 'More actions for launch' }));
+  const items = await screen.findAllByRole('menuitem');
+  assert.deepEqual(
+    items.map((item) => item.textContent),
+    ['Delete']
+  );
+  await user.click(within(defined(items[0])).getByRole('button'));
+  const dialog = await review('Delete launch');
+  assert.match(dialog.getByText(/Definition:/).textContent, /"targeting":\{"eu":"2027-03-02"\}/);
+  await user.click(dialog.getByRole('button', { name: 'Confirm and save' }));
+  assert.ok(await screen.findByRole('button', { name: 'Edit beta' }));
+  assert.deepEqual(saved(server).body, { rules: { beta: off } });
+});
+
+test('no flag can change while several are of types only a newer realm knows', async () => {
+  const date = { type: 'date' } as unknown as Flag;
+  const server = new FakeRealm()
+    .seed({ '/': { rules: { theme: off } }, '/prod/': { rules: { launch: date, window: date } } })
+    .install();
+  await renderProd(server);
+  assert.ok(screen.getByText(/the server doesn’t know: launch, window\./));
+  for (const name of [/^Edit/, /^More actions/, /^Override/, 'Add flag']) {
+    assert.ok(!screen.queryByRole('button', { name }), String(name));
+  }
+});
+
+test('an inherited flag of a type only a newer realm knows cannot be overridden, but others can', async () => {
+  const date = { type: 'date' } as unknown as Flag;
+  const server = new FakeRealm()
+    .seed({ '/': { rules: { launch: date, theme: off } }, '/prod/': { rules: {} } })
+    .install();
+  await renderProd(server);
+  assert.ok(screen.getByRole('button', { name: 'Override theme' }));
+  assert.ok(!screen.queryByRole('button', { name: 'Override launch' }));
+  assert.ok(screen.getByRole('button', { name: 'Add flag' }));
+});
+
 test('overriding an inherited flag starts from the parent’s definition', async () => {
   const shared: Flag = { type: 'string', value: 'blue', description: 'the theme' };
   const server = new FakeRealm().seed({ '/': { rules: { shared } }, '/prod/': { rules: {} } }).install();

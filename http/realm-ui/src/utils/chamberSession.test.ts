@@ -208,3 +208,8 @@ test('rowActions hides edits for a sealed definition and offers pause only with 
 test('pausing a flag removed meanwhile changes nothing', () => {
   assert.deepEqual(changes.pause('gone', true)({ rules: { a: on(true) } }), { rules: { a: on(true) } });
 });
+
+test('re-applying a pause to a flag that became one of an unknown type leaves it as it is', () => {
+  const rules = { a: { type: 'date', value: 'x', targeting: { eu: 1 } } } as unknown as Chamber['rules'];
+  assert.deepEqual(changes.pause('a', true)({ rules: structuredClone(rules) }), { rules });
+});
