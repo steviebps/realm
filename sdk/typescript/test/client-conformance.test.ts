@@ -23,7 +23,7 @@ type Step =
       reason?: FallbackReason;
     }
   | { ready: string; answer: boolean }
-  | { subscribe: string; attributes?: Record<string, string> }
+  | { subscribe: string; attributes?: Record<string, string>; throws?: boolean }
   | { unsubscribe: string }
   | { told: string; served: string[] }
   | { validUntil: string; is: string | null }
@@ -57,6 +57,7 @@ describe('client conformance (sdk/conformance/client.json)', () => {
   afterEach(() => {
     for (const { client } of clients.values()) client.stop();
     clients.clear();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -123,8 +124,12 @@ describe('client conformance (sdk/conformance/client.json)', () => {
         expect(get(step.ready).client.isReady(), at).toBe(step.answer);
       } else if ('subscribe' in step) {
         const c = get(step.subscribe);
-        const { attributes } = step;
-        c.unsubscribe = c.client.subscribe(() => c.served.push(c.client.string('msg', { attributes }, 'default')));
+        const { attributes, throws } = step;
+        if (throws) vi.spyOn(console, 'error').mockImplementation(() => {}); // where the client reports it
+        c.unsubscribe = c.client.subscribe(() => {
+          c.served.push(c.client.string('msg', { attributes }, 'default'));
+          if (throws) throw new Error('boom');
+        });
       } else if ('unsubscribe' in step) {
         defined(get(step.unsubscribe).unsubscribe)();
       } else if ('told' in step) {

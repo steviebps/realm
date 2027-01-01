@@ -61,6 +61,7 @@ type clientStep struct {
 	Answer bool   `json:"answer"`
 
 	Subscribe   string   `json:"subscribe"`
+	Throws      bool     `json:"throws"`
 	Unsubscribe string   `json:"unsubscribe"`
 	Told        string   `json:"told"`
 	Served      []string `json:"served"`
@@ -116,13 +117,16 @@ type caseClient struct {
 }
 
 // subscribe subscribes a listener that reads msg for a context with
-// attributes.
-func (c *caseClient) subscribe(attributes map[string]string) {
+// attributes, and then panics if it throws.
+func (c *caseClient) subscribe(attributes map[string]string, throws bool) {
 	c.unsubscribe = c.Subscribe(func() {
 		got, _ := c.String(evaluating(attributes), "msg", "default")
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.served = append(c.served, got)
+		if throws {
+			panic("boom")
+		}
 	})
 }
 
@@ -196,7 +200,7 @@ func runClientCase(t *testing.T, tc clientCase) {
 			}
 		case s.Subscribe != "":
 			c := get(s.Subscribe)
-			c.subscribe(s.Attributes)
+			c.subscribe(s.Attributes, s.Throws)
 			defer c.unsubscribe()
 		case s.Unsubscribe != "":
 			get(s.Unsubscribe).unsubscribe()

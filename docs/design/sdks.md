@@ -106,7 +106,8 @@ An application can ask to be told when what it reads changes. It is told:
 - not when the server sends again what the client holds, as it can at a
   reconnect, and not when only the revision changed
 
-A slow listener never delays a refresh.
+A slow listener never delays a refresh. One that throws (or panics) ends only
+that call, and the SDK logs it.
 
 ### Pins
 
@@ -171,7 +172,8 @@ func (rlm *Realm) Subscribe(fn func()) (unsubscribe func())
 - Each subscription calls `fn` from a goroutine of its own, one call at a time,
   which lasts only while there are calls to make.
   Changes during a call lead to one more. `fn` may therefore block, or call
-  `Stop`.
+  `Stop`. In a goroutine of the SDK's, a panic would end an application that has
+  no way to recover it, so the SDK does.
 - To tell an unchanged chamber, each view keeps a digest of the JSON of its
   rules, without the whitespace: the server indents a read, and not a stream's
   events. It is computed when a view arrives, and never on a flag read.
