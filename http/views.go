@@ -2,7 +2,6 @@ package http
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"sync"
 	"time"
@@ -10,33 +9,32 @@ import (
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/helper/logging"
 	"github.com/steviebps/realm/internal/panics"
+	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 )
 
-// builtView is a view as subtree streams send it.
+// builtView is a view, with what streams of each kind send of it: made when
+// the first of them asks, and shared by the rest.
 type builtView struct {
 	storage.View
-	// data is the chamber event's data: the view's rules, or why it cannot
-	// be built.
-	data []byte
-	// id is the chamber event's id: the view's revision, or 0 (no id) when
-	// it cannot be built.
-	id uint64
-	// sum is data's hash, which streams compare with what they last sent.
-	sum [sha256.Size]byte
-	// hidden and hiddenSum are data and sum for principals that may not be
-	// told why the view cannot be built (see visibleError); nil when they
-	// may all be.
-	hidden    []byte
-	hiddenSum [sha256.Size]byte
+	// subtreeEvent is the event subtree streams send, without an id when the
+	// view cannot be built. hiddenEvent is the one for principals that may not
+	// be told why it cannot (see visibleError), and nil when it can.
+	subtreeEvent, hiddenEvent func() (streamPayload, error)
+	// chamberEvent is the event streams of the chamber send, and evaluator
+	// evaluates the view for evaluation streams. Both are nil when the view
+	// cannot be built.
+	chamberEvent func() (streamPayload, error)
+	evaluator    func() *realm.Evaluator[streamedValue]
 }
 
-// event returns the chamber event p is sent for the view, and its hash.
-func (b builtView) event(p *auth.Principal) ([]byte, [sha256.Size]byte) {
-	if b.hidden != nil && !mayKnowWhy(p, b.Err) {
-		return b.hidden, b.hiddenSum
+// event returns what subtree streams send p of the view: its rules, or why it
+// cannot be built.
+func (b builtView) event(p *auth.Principal) (streamPayload, error) {
+	if b.hiddenEvent != nil && !mayKnowWhy(p, b.Err) {
+		return b.hiddenEvent()
 	}
-	return b.data, b.sum
+	return b.subtreeEvent()
 }
 
 // sharedViewsTTL is how long the views and chambers read for the latest
@@ -86,10 +84,9 @@ func newSharedViews(chambers *storage.Chambers, brk *broker, timeout time.Durati
 
 // viewGeneration holds what was read since one change.
 type viewGeneration struct {
-	gen      uint64
-	layers   map[string]*sharedCall[storage.Layer]
-	views    map[string]*sharedCall[builtView]
-	chambers map[string]*sharedCall[encodedChamber]
+	gen    uint64
+	layers map[string]*sharedCall[storage.Layer]
+	views  map[string]*sharedCall[builtView]
 	// scans holds, by root, the scans that filled layers (see prefill).
 	scans map[string]*sharedCall[struct{}]
 	// listings holds, by root, what subtrees.sharedList returns.
@@ -110,7 +107,7 @@ func (s *sharedViews) generation() *viewGeneration {
 	if s.cur != nil && s.cur.gen >= gen {
 		return s.cur
 	}
-	s.cur = &viewGeneration{gen: gen, layers: map[string]*sharedCall[storage.Layer]{}, views: map[string]*sharedCall[builtView]{}, chambers: map[string]*sharedCall[encodedChamber]{}, scans: map[string]*sharedCall[struct{}]{}, listings: map[string]*sharedCall[listing]{}}
+	s.cur = &viewGeneration{gen: gen, layers: map[string]*sharedCall[storage.Layer]{}, views: map[string]*sharedCall[builtView]{}, scans: map[string]*sharedCall[struct{}]{}, listings: map[string]*sharedCall[listing]{}}
 	if s.expiry == nil {
 		s.expiry = time.AfterFunc(sharedViewsTTL, func() {
 			s.mu.Lock()
@@ -219,44 +216,40 @@ func (s *sharedViews) view(ctx context.Context, p string) (builtView, error) {
 			return builtView{}, err
 		}
 		b := builtView{View: v}
-		event := subtreeEvent{Path: p}
+		event := func(rev uint64, e subtreeEvent) func() (streamPayload, error) {
+			return sync.OnceValues(func() (streamPayload, error) {
+				data, err := json.Marshal(e)
+				return newStreamPayload("chamber", rev, data), err
+			})
+		}
 		if v.Err != nil {
-			event.Error = v.Err.Error()
-		} else {
-			event.Rules, b.id = v.Chamber.Rules, v.Revision
+			b.subtreeEvent = event(0, subtreeEvent{Path: p, Error: v.Err.Error()})
+			// it names a chamber that cannot be parsed, which some may not read
+			b.hiddenEvent = event(0, subtreeEvent{Path: p, Error: hiddenChamberError})
+			return b, nil
 		}
-		if b.data, err = json.Marshal(event); err != nil {
-			return builtView{}, err
-		}
-		b.sum = sha256.Sum256(b.data)
-		if v.Err != nil {
-			// it names a chamber that cannot be parsed, which some may
-			// not read
-			event.Error = hiddenChamberError
-			if b.hidden, err = json.Marshal(event); err != nil {
-				return builtView{}, err
-			}
-			b.hiddenSum = sha256.Sum256(b.hidden)
-		}
+		b.subtreeEvent = event(v.Revision, subtreeEvent{Path: p, Rules: v.Chamber.Rules})
+		b.chamberEvent = sync.OnceValues(func() (streamPayload, error) {
+			data, err := encodeChamber(v.Chamber)
+			return newStreamPayload("chamber", v.Revision, data), err
+		})
+		b.evaluator = sync.OnceValue(func() *realm.Evaluator[streamedValue] {
+			return realm.NewEvaluator(v.Chamber, newStreamedValue)
+		})
 		return b, nil
 	})
 }
 
-// encoded returns the view of p, encoded as Chamber returns it, built from
-// shared reads. It returns a NotFoundError when no chamber is stored at p,
-// and why the view cannot be built when it cannot.
-func (s *sharedViews) encoded(ctx context.Context, p string) (encodedChamber, error) {
-	return shared(ctx, s, func(g *viewGeneration) map[string]*sharedCall[encodedChamber] { return g.chambers }, p, func(ctx context.Context, _ *viewGeneration) (encodedChamber, error) {
-		v, err := s.view(ctx, p)
-		switch {
-		case err != nil:
-			return encodedChamber{}, err
-		case !v.Stored:
-			return encodedChamber{}, &storage.NotFoundError{Key: p}
-		case v.Err != nil:
-			return encodedChamber{}, v.Err
-		}
-		data, err := encodeChamber(v.Chamber)
-		return encodedChamber{data: data, revision: v.Revision}, err
-	})
+// served returns the view of the chamber at p, built from shared reads. It
+// returns a NotFoundError when no chamber is stored at p, and why the view
+// cannot be built when it cannot.
+func (s *sharedViews) served(ctx context.Context, p string) (builtView, error) {
+	v, err := s.view(ctx, p)
+	switch {
+	case err != nil:
+		return builtView{}, err
+	case !v.Stored:
+		return builtView{}, &storage.NotFoundError{Key: p}
+	}
+	return v, v.Err
 }

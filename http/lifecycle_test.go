@@ -75,12 +75,14 @@ func TestStalledStreamReaderLosesStream(t *testing.T) {
 	var sent atomic.Int64
 	streamed := make(chan struct{})
 	srv := httptest.NewServer(withLifecycle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		streamEvents(w, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
+		streamEvents(w, r, brk, "/a/", false, func(context.Context, *eventBuffer) (streamPayload, error) {
 			n := sent.Add(1)
 			if n == 1 {
 				close(streamed) // subscribed, and producing what it sends
 			}
-			return streamPayload{data: payloads[n%2], changesAt: time.Now()}, nil
+			payload := newStreamPayload("chamber", 0, payloads[n%2])
+			payload.changesAt = time.Now()
+			return payload, nil
 		})
 	}), logging.New(io.Discard), time.Second))
 	t.Cleanup(srv.Close)
@@ -126,9 +128,11 @@ func TestStalledStreamReaderLosesStreamOverHTTP2(t *testing.T) {
 	ended := make(chan struct{})
 	srv := httptest.NewUnstartedServer(withLifecycle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(ended)
-		streamEvents(w, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
+		streamEvents(w, r, brk, "/a/", false, func(context.Context, *eventBuffer) (streamPayload, error) {
 			n := sent.Add(1)
-			return streamPayload{data: payloads[n%2], changesAt: time.Now()}, nil
+			payload := newStreamPayload("chamber", 0, payloads[n%2])
+			payload.changesAt = time.Now()
+			return payload, nil
 		})
 	}), logging.New(io.Discard), time.Second))
 	srv.EnableHTTP2 = true
@@ -165,8 +169,8 @@ func TestIdleStreamOutlivesWriteTimeout(t *testing.T) {
 		t.Run(fmt.Sprintf("HTTP/%d", proto), func(t *testing.T) {
 			brk := newBroker(0)
 			srv := httptest.NewUnstartedServer(withLifecycle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				streamEvents(w, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
-					return streamPayload{data: []byte(`{"rules":{}}`)}, nil
+				streamEvents(w, r, brk, "/a/", false, func(context.Context, *eventBuffer) (streamPayload, error) {
+					return newStreamPayload("chamber", 0, []byte(`{"rules":{}}`)), nil
 				})
 			}), logging.New(io.Discard), time.Second))
 			srv.EnableHTTP2 = proto == 2
@@ -459,7 +463,7 @@ func TestSharedReadsNeverServeAReadBegunBeforeAChange(t *testing.T) {
 			before <- err.Error()
 			return
 		}
-		before <- string(c.data)
+		before <- string(c.event)
 	}()
 	<-gated.began
 
@@ -472,8 +476,8 @@ func TestSharedReadsNeverServeAReadBegunBeforeAChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(c.data), `"new"`) {
-		t.Errorf("a read after the change returned %s", c.data)
+	if !strings.Contains(string(c.event), `"new"`) {
+		t.Errorf("a read after the change returned %s", c.event)
 	}
 	close(gated.release)
 	if got := <-before; !strings.Contains(got, `"old"`) {
@@ -520,7 +524,7 @@ func TestStreamsSurviveStorageFailures(t *testing.T) {
 	var value atomic.Value
 	value.Store("one")
 	srv := httptest.NewServer(withLifecycle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		streamEvents(w, r, brk, "/a/", "chamber", false, func(context.Context) (streamPayload, error) {
+		streamEvents(w, r, brk, "/a/", false, func(context.Context, *eventBuffer) (streamPayload, error) {
 			if failing.Load() {
 				select {
 				case failed <- struct{}{}:
@@ -528,7 +532,7 @@ func TestStreamsSurviveStorageFailures(t *testing.T) {
 				}
 				return streamPayload{}, errors.New("storage unavailable")
 			}
-			return streamPayload{data: []byte(value.Load().(string))}, nil
+			return newStreamPayload("chamber", 0, []byte(value.Load().(string))), nil
 		})
 	}), logging.New(io.Discard), time.Second))
 	t.Cleanup(srv.Close)

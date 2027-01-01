@@ -20,6 +20,9 @@ the model; these hold the SDK:
   first read, and its span attributes on the first a span records, so later
   reads never allocate)
 - `template.go`: path templates (parse, resolve)
+- `evaluator.go`: `Evaluator`, which the server's evaluation streams share to
+  evaluate a chamber for many contexts (it serves what `Chamber.Evaluate`
+  does, held to it by `TestConformance`)
 - `subtree.go`: subtree reads and streams (what each stream event does to the
   views held is `subtreeSync`, which holds no lock and does no I/O)
 

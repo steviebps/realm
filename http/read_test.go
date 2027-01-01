@@ -74,8 +74,12 @@ func TestReadFailuresTellOnlyThoseWhoMayRead(t *testing.T) {
 				t.Errorf("response %d %s; want 500, told why: %v", rec.Code, body, pr.told)
 			}
 
-			data, _ := view.event(pr.p)
-			if strings.Contains(string(data), "could not parse parent chamber") != pr.told || !strings.Contains(string(data), "/prod/eu/") {
+			ev, err := view.event(pr.p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := string(ev.event)
+			if strings.Contains(data, "could not parse parent chamber") != pr.told || !strings.Contains(data, "/prod/eu/") {
 				t.Errorf("subtree event %s; want its path, told why: %v", data, pr.told)
 			}
 			if got := visibleError(pr.p, readErr); (got != hiddenChamberError) != pr.told {

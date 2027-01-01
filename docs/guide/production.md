@@ -213,11 +213,23 @@ metrics:
 
 ## Capacity
 
-An idle stream takes about 50 KiB of memory (70 KiB when its chamber has 200
-flags), and a change costs 40 to 260 µs of CPU per stream: allow about 10,000
-streams per GiB of memory, and set `maxStreams` to match. 10,000 streams
-receive a change within 0.1 to 0.5 seconds. See
-[Stream capacity](../capacity.md) for the measurements.
+How many streams a server holds depends on how clients reach it. Set
+`maxStreams` to match:
+
+| Clients reach realm | Streams per GiB of memory |
+|---|---|
+| Over HTTP/2, through a proxy that shares connections between streams | 25,000 |
+| Over HTTP/1.1, through a proxy that terminates TLS | 18,000 |
+| Over HTTP/2, each on its own connection | 9,000 |
+
+- To have a proxy share connections, set `certFile` and `keyFile`, and have it
+  speak HTTP/2 to realm's HTTPS port. realm offers HTTP/2 only over TLS.
+- Set `GOMEMLIMIT` a little below the container's memory limit, as a safety
+  net: a server that stays near it spends much more CPU.
+- A change costs 20 to 80 µs of CPU per stream, and reaches 10,000 streams
+  within 0.1 to 0.3 seconds.
+
+See [Stream capacity](../capacity.md) for the measurements.
 
 ## Limits
 

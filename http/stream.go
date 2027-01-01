@@ -1,16 +1,15 @@
 package http
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
+	"hash/maphash"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/steviebps/realm/helper/logging"
@@ -23,39 +22,70 @@ import (
 // whenever it changes. Clients evaluate the chamber themselves, so its
 // schedules need no pushes of their own.
 func streamChamber(w http.ResponseWriter, r *http.Request, reader *chamberReader, brk *broker, path string) {
-	streamEvents(w, r, brk, path, "chamber", false, func(ctx context.Context) (streamPayload, error) {
+	streamEvents(w, r, brk, path, false, func(ctx context.Context, _ *eventBuffer) (streamPayload, error) {
 		return reader.Watched(ctx, path)
 	})
 }
 
 // streamPayload is what a stream sends as one event.
 type streamPayload struct {
-	data []byte
-	// revision is the storage revision data was produced from, sent as the
-	// event's id; 0 when the storage does not track revisions.
-	revision uint64
-	// changesAt is when data changes by itself (a schedule boundary of an
+	// event is the whole event (see eventText). Streams may share it.
+	event []byte
+	// sum identifies the event's data, whatever its id (see payloadSum).
+	sum uint64
+	// changesAt is when the data changes by itself (a schedule boundary of an
 	// evaluated flag); zero when it changes only with writes.
 	changesAt time.Time
-	// sent, when set, is called once the stream has sent data, and not for
-	// data it leaves unsent because it is unchanged.
+	// sent, when set, is called once the stream has sent the event, and not
+	// for one it leaves unsent because its data is unchanged.
 	sent func()
+}
+
+// newStreamPayload returns data as an event, with id rev unless rev is 0.
+func newStreamPayload(event string, rev uint64, data []byte) streamPayload {
+	return streamPayload{event: eventText(event, rev, data), sum: payloadSum(data)}
+}
+
+var payloadSeed = maphash.MakeSeed()
+
+// payloadSum returns a hash of an event's data, which a stream keeps in place
+// of what it last sent. It differs from one process to the next, so nobody
+// can choose data whose hashes collide; any two collide once in 2^64.
+func payloadSum(data []byte) uint64 {
+	return maphash.Bytes(payloadSeed, data)
+}
+
+// eventBuffer is where a stream builds an event of its own. Streams borrow
+// one from eventBuffers only while they send, so an idle stream holds none.
+type eventBuffer struct {
+	text   []byte
+	values []*streamedValue
+}
+
+var eventBuffers = sync.Pool{New: func() any { return new(eventBuffer) }}
+
+// release returns b to eventBuffers.
+func (b *eventBuffer) release() {
+	clear(b.values) // or the pool would keep the JSON of chambers since changed
+	b.text, b.values = b.text[:0], b.values[:0]
+	eventBuffers.Put(b)
 }
 
 // streamEvents holds an SSE connection open and sends the payload produced by
 // current as a single event: once at the start, then again whenever the broker
 // signals a change at or above path and the payload differs from the last one
 // sent. It emits periodic heartbeats so dead connections and idle
-// intermediaries are handled. A payload spanning several lines is sent as
-// several data fields (see eventText).
+// intermediaries are handled.
 //
 // Each event's id is the revision its payload was produced from, when the
 // storage tracks revisions. A write that leaves the payload unchanged sends
 // nothing, so the last id names the first revision that produced the payload
 // the client holds, which may be older than storage's.
 //
-// current may also return a time at which the payload changes by itself (a
-// schedule boundary of an evaluated flag); the payload is produced again then.
+// current may build the payload's event in the buffer it is given, which is
+// reused once the event is sent. It may also return a time at which the
+// payload changes by itself (a schedule boundary of an evaluated flag); the
+// payload is produced again then.
 //
 // A payload whose source does not exist yet is not fatal: the stream waits for
 // it to be created. Neither is a failure to produce it (storage unreachable,
@@ -68,7 +98,7 @@ type streamPayload struct {
 //
 // public marks a stream anyone may open, which the broker limits to a share
 // of its streams (see broker.publicMax).
-func streamEvents(w http.ResponseWriter, r *http.Request, brk *broker, path, event string, public bool, current func(context.Context) (streamPayload, error)) {
+func streamEvents(w http.ResponseWriter, r *http.Request, brk *broker, path string, public bool, current func(context.Context, *eventBuffer) (streamPayload, error)) {
 	ctx := r.Context()
 	logger := logging.Ctx(ctx)
 	span := trace.SpanFromContext(ctx)
@@ -81,18 +111,17 @@ func streamEvents(w http.ResponseWriter, r *http.Request, brk *broker, path, eve
 		return
 	}
 	defer st.close()
-	retry := st.retry
+	retry := &st.retry
 
-	// recheck fires when the last payload produced changes by itself.
-	recheck := time.NewTimer(0)
-	recheck.Stop()
-	defer recheck.Stop()
-
-	var last []byte
+	// last is the sum of the payload last sent, once one was.
+	var last uint64
+	sentAny := false
 	// send writes the current payload unless it is unchanged. It returns
 	// false when the connection should be torn down.
 	send := func() bool {
-		payload, err := current(ctx)
+		buf := eventBuffers.Get().(*eventBuffer)
+		defer buf.release()
+		payload, err := current(ctx, buf)
 		if ctx.Err() != nil {
 			return false
 		}
@@ -101,7 +130,7 @@ func streamEvents(w http.ResponseWriter, r *http.Request, brk *broker, path, eve
 			if errors.As(err, &nfError) {
 				// wait for it to be created
 				retry.failures = 0
-				recheck.Stop()
+				st.recheck.stop()
 				return true
 			}
 			if errors.Is(err, storage.ErrInvalidPath) {
@@ -115,27 +144,30 @@ func streamEvents(w http.ResponseWriter, r *http.Request, brk *broker, path, eve
 		}
 		retry.succeed()
 		if payload.changesAt.IsZero() {
-			recheck.Stop()
+			st.recheck.stop()
 		} else {
-			recheck.Reset(time.Until(payload.changesAt))
+			st.recheck.set(time.Until(payload.changesAt))
 		}
-		if last != nil && bytes.Equal(payload.data, last) {
+		if sentAny && payload.sum == last {
 			return true
 		}
-		if !st.conn.write(eventText(event, payload.revision, payload.data)) {
+		if !st.conn.write(payload.event) {
+			// an HTTP/2 connection may still be reading what a failed write
+			// was given, so no other stream may have it
+			buf.text = nil
 			return false
 		}
 		if payload.sent != nil {
 			payload.sent()
 		}
-		last = payload.data
+		last, sentAny = payload.sum, true
 		return true
 	}
 
 	if !send() {
 		return
 	}
-	st.run(ctx, send, send, recheck.C)
+	st.run(ctx, send, send)
 }
 
 // eventStream is an open server-sent event stream, subscribed to the changes
@@ -145,9 +177,11 @@ type eventStream struct {
 	// signals receives the broker's signals of changes.
 	signals <-chan struct{}
 	// retry schedules a failed attempt to produce what the stream sends.
-	retry *streamBackoff
+	retry streamBackoff
+	// recheck goes off when what was last sent changes by itself.
+	recheck alarm
 	// beat, when not nil, returns what to send with each heartbeat.
-	beat func() string
+	beat func() []byte
 	// drain ends the stream when the server shuts down.
 	drain StreamDrain
 	// release undoes what opening the stream did, last first.
@@ -211,8 +245,7 @@ func openStream(ctx context.Context, w http.ResponseWriter, drain StreamDrain, s
 	if st.conn = startStream(w); st.conn == nil {
 		return nil
 	}
-	st.retry = newStreamBackoff()
-	st.release = append(st.release, st.conn.close, st.retry.stop)
+	st.release = append(st.release, st.conn.close, st.retry.stop, st.recheck.stop)
 	opened = true
 	return st
 }
@@ -227,10 +260,9 @@ func (st *eventStream) close() {
 // run serves the stream until ctx is done, its lifetime ends (sooner once
 // the server drains its streams), or a callback returns false: it calls
 // onSignal for each change the broker signals, and onRefresh when a failed
-// attempt is due again (see retry) or recheck fires (a nil recheck never
-// does), and sends heartbeats in between so dead connections and idle
-// intermediaries are noticed.
-func (st *eventStream) run(ctx context.Context, onSignal, onRefresh func() bool, recheck <-chan time.Time) {
+// attempt is due again (see retry) or recheck goes off, and sends heartbeats
+// in between so dead connections and idle intermediaries are noticed.
+func (st *eventStream) run(ctx context.Context, onSignal, onRefresh func() bool) {
 	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
 	drain := st.drain.Start
@@ -249,14 +281,14 @@ func (st *eventStream) run(ctx context.Context, onSignal, onRefresh func() bool,
 			continue
 		case <-st.signals:
 			ok = onSignal()
-		case <-recheck:
+		case <-st.recheck.c():
 			ok = onRefresh()
-		case <-st.retry.timer.C:
+		case <-st.retry.c():
 			ok = onRefresh()
 		case <-heartbeat.C:
-			text := ": ping\n\n"
+			text := []byte(": ping\n\n")
 			if st.beat != nil {
-				text += st.beat()
+				text = append(text, st.beat()...)
 			}
 			ok = st.conn.write(text)
 		}
@@ -293,7 +325,7 @@ func startStream(w http.ResponseWriter) *streamConn {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK) //nolint:forbidigo // a stream's response starts here, before its first event
-	if !c.write("") {
+	if !c.write(nil) {
 		c.close()
 		return nil
 	}
@@ -305,77 +337,97 @@ func (c *streamConn) close() {
 	c.lifetime.Stop()
 }
 
-// buffer writes s without flushing it, giving the client streamWriteTimeout
+// buffer writes b without flushing it, giving the client streamWriteTimeout
 // to take what the write sends. It returns false when the stream should end.
-func (c *streamConn) buffer(s string) bool {
-	c.armWrite()
-	_, err := io.WriteString(c.w, s)
-	c.disarmWrite()
-	return err == nil
+func (c *streamConn) buffer(b []byte) bool {
+	return c.timed(func() error {
+		_, err := c.w.Write(b)
+		return err
+	})
 }
 
 // flush sends what was buffered. It returns false when the stream should end.
 func (c *streamConn) flush() bool {
-	c.armWrite()
-	err := c.rc.Flush()
-	c.disarmWrite()
+	return c.timed(c.rc.Flush)
+}
+
+// write writes and flushes b. It returns false when the stream should end.
+func (c *streamConn) write(b []byte) bool {
+	// one deadline for both: over HTTP/2, setting or lifting one is a message
+	// to the connection's goroutine
+	return c.timed(func() error {
+		if _, err := c.w.Write(b); err != nil {
+			return err
+		}
+		return c.rc.Flush()
+	})
+}
+
+// timed runs send, which writes to the client, giving it streamWriteTimeout.
+// It returns false when send fails.
+func (c *streamConn) timed(send func() error) bool {
+	_ = c.rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+	err := send()
+	// Over HTTP/2 a write deadline is a timer that resets the stream when it
+	// fires, whether or not a write is under way, so a deadline left set would
+	// end a stream that sends nothing for streamWriteTimeout (as
+	// heartbeatInterval allows).
+	_ = c.rc.SetWriteDeadline(time.Time{})
 	return err == nil
 }
 
-// armWrite gives the write about to be made streamWriteTimeout to complete.
-func (c *streamConn) armWrite() {
-	_ = c.rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+// alarm is a timer that takes no memory until it is first set, as most of a
+// stream's never are.
+type alarm struct{ timer *time.Timer }
+
+// set has the alarm go off once d has passed, and not before.
+func (a *alarm) set(d time.Duration) {
+	if a.timer == nil {
+		a.timer = time.NewTimer(d)
+		return
+	}
+	a.timer.Reset(d)
 }
 
-// disarmWrite lifts the deadline of a write that has completed. Over HTTP/2
-// a write deadline is a timer that resets the stream when it fires, whether
-// or not a write is under way, so a deadline left set would end a stream
-// that sends nothing for streamWriteTimeout (as heartbeatInterval allows).
-func (c *streamConn) disarmWrite() {
-	_ = c.rc.SetWriteDeadline(time.Time{})
+// stop keeps the alarm from going off.
+func (a *alarm) stop() {
+	if a.timer != nil {
+		a.timer.Stop()
+	}
 }
 
-// write writes and flushes s. It returns false when the stream should end.
-func (c *streamConn) write(s string) bool {
-	return c.buffer(s) && c.flush()
+// c returns the channel the alarm goes off on, which changes when it is first
+// set: nil until then, and so never ready.
+func (a *alarm) c() <-chan time.Time {
+	if a.timer == nil {
+		return nil
+	}
+	return a.timer.C
 }
 
-// streamBackoff schedules a stream's next attempt after failures to produce
-// what it sends (see streamRetryDelay).
+// streamBackoff goes off when a stream's next attempt is due, after failures
+// to produce what it sends (see streamRetryDelay).
 type streamBackoff struct {
-	// timer fires when the next attempt is due.
-	timer    *time.Timer
+	alarm
 	failures int
-}
-
-// newStreamBackoff returns a backoff with nothing scheduled.
-func newStreamBackoff() *streamBackoff {
-	t := time.NewTimer(0)
-	t.Stop()
-	return &streamBackoff{timer: t}
 }
 
 // fail records a failure and schedules the next attempt, returning its delay.
 func (b *streamBackoff) fail() time.Duration {
 	b.failures++
 	delay := streamRetryDelay(b.failures)
-	b.timer.Reset(delay)
+	b.set(delay)
 	return delay
 }
 
 // succeed records a success and cancels any scheduled attempt.
 func (b *streamBackoff) succeed() {
 	b.failures = 0
-	b.timer.Stop()
-}
-
-// stop cancels any scheduled attempt.
-func (b *streamBackoff) stop() {
-	b.timer.Stop()
+	b.stop()
 }
 
 // jsonEvent returns v as one server-sent event without an id.
-func jsonEvent(event string, v any) string {
+func jsonEvent(event string, v any) []byte {
 	data, _ := json.Marshal(v) // the events' types always marshal
 	return eventText(event, 0, data)
 }
@@ -385,21 +437,28 @@ func jsonEvent(event string, v any) string {
 // newlines: a payload spanning lines (a chamber stored pretty-printed, say)
 // would otherwise end the event's fields at its first line, and clients would
 // drop the rest.
-func eventText(event string, rev uint64, data []byte) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "event: %s\n", event)
-	if rev != 0 {
-		var buf [20]byte
-		b.WriteString("id: ")
-		b.Write(strconv.AppendUint(buf[:0], rev, 10))
-		b.WriteByte('\n')
-	}
+func eventText(event string, rev uint64, data []byte) []byte {
+	b := appendEventStart(nil, event, rev)
 	text := newlines.Replace(string(data))
 	for line := range strings.SplitSeq(strings.TrimRight(text, "\n"), "\n") {
-		fmt.Fprintf(&b, "data: %s\n", line)
+		b = append(b, "data: "...)
+		b = append(b, line...)
+		b = append(b, '\n')
 	}
-	b.WriteByte('\n')
-	return b.String()
+	return append(b, '\n')
+}
+
+// appendEventStart appends the fields of an event that come before its data.
+func appendEventStart(b []byte, event string, rev uint64) []byte {
+	b = append(b, "event: "...)
+	b = append(b, event...)
+	b = append(b, '\n')
+	if rev != 0 {
+		b = append(b, "id: "...)
+		b = strconv.AppendUint(b, rev, 10)
+		b = append(b, '\n')
+	}
+	return b
 }
 
 // newlines makes every line of a text end with a newline alone.
