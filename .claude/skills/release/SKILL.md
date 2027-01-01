@@ -22,9 +22,12 @@ gh pr list --state merged --base master --limit 100 \
 ```
 
 It's worth a release if the commits include any fix, security fix, feature,
-or behavior change that a user would notice. Docs, tests, CI, or invisible
-refactors alone are not worth one. If it isn't worth a release, say why and
-stop.
+or behavior change that a user would notice, or a correction to what the
+website shows, which reaches it only with a release: `site/`, `docs/guide/`,
+the TypeScript SDK's README, and the README's "Quick start" and "Install".
+Corrections alone make a patch. Other docs, rewording that corrects nothing,
+tests, CI, or invisible refactors alone are not worth a release. If it isn't
+worth one, say why and stop.
 
 ## 2. Is master green?
 
@@ -84,6 +87,7 @@ any section that would be empty.
 - `## Behavior changes`: grouped under **Server**, **Go SDK**,
   **TypeScript SDK**, and **UI**. Say what callers see now, what they saw
   before, and whether stored data still reads.
+- `## Documentation`: each statement that was wrong, and what is true.
 
 Link docs at the tag (`blob/vX.Y.Z/...`). Keep consumer and company names
 out of the notes.
