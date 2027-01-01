@@ -158,7 +158,7 @@ A flag wins over its variable, and both win over the config file.
 | `-a`, `--address` | `REALM_ADDRESS` | The address of the realm server (`realm client`). Default: `client.address` in the config file. `realm health` takes only the flag. |
 | `--token` | `REALM_TOKEN` | The API key (`realm client`). Default: `client.token` in the config file. |
 | `-d`, `--debug` | | Log at the `debug` level, whatever `logLevel` says. |
-| `--traces` | `REALM_TRACES` | Export traces and metrics: `off` (default), `otlp`, or `stdout`. |
+| `--traces` | `REALM_TRACES` | `off` (default), `otlp` to export [traces and metrics](production.md#metrics-and-traces), or `stdout` to print traces only. |
 | | `REALM_LOG_FORMAT` | `json` or `console` [logs](production.md#logs). |
 
 `realm server` also accepts `--dev` (in-memory storage, no config file) and

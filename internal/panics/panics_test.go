@@ -63,6 +63,23 @@ func TestCatcher(t *testing.T) {
 	}
 }
 
+func TestCatch(t *testing.T) {
+	catch := func(f func() error) (err error) {
+		defer Catch(&err)
+		return f()
+	}
+	failed := errors.New("failed")
+	for _, want := range []error{nil, failed} {
+		if err := catch(func() error { return want }); err != want {
+			t.Errorf("err = %v, want %v", err, want)
+		}
+	}
+	err := catch(func() error { panic("boom") })
+	if got := fmt.Sprint(err); !strings.HasPrefix(got, "boom\n") || !strings.Contains(got, "TestCatch.func") {
+		t.Errorf("err = %v, want the panic's value and the stack it left", err)
+	}
+}
+
 // TestCatcherKeepsWhereAPanicBegan checks that what Repanic raises is the panic
 // as it began, even when another Catcher raised it on the way.
 func TestCatcherKeepsWhereAPanicBegan(t *testing.T) {

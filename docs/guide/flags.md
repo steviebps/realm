@@ -9,7 +9,7 @@ show the JSON behind them, which the CLI and the API take.
 | Term | Meaning |
 |---|---|
 | **Chamber** | A namespace of flags at a path, for example `/prod/checkout/`. In JSON, `rules` maps each flag key to its flag. When the server's [`inheritable`](server.md#server-settings) setting is on, a chamber inherits the flags of its parent chambers. A path has at most 10 levels (`/prod/checkout/` has two) and 512 bytes, slashes included, and is UTF-8 text without whitespace, control characters, or `..`. |
-| **Flag** | A `type` (`boolean`, `number`, `string`, or `custom`, which holds any JSON), a default `value` of that type, and an ordered list of `targeting` rules. A flag with `"sealed": true` cannot be overridden by the chambers below its chamber. While a flag's targeting is turned off, its rules are kept in `pausedTargeting` instead. |
+| **Flag** | A `type` (`boolean`, `number`, `string`, or `custom`, which holds any JSON), a default `value` of that type (not `null`), and an ordered list of `targeting` rules. A flag with `"sealed": true` cannot be overridden by the chambers below its chamber. While a flag's targeting is turned off, its rules are kept in `pausedTargeting` instead. |
 | **Targeting rule** | A `value`, with optional `clauses`, `rollout`, `schedule`, and `id`. All clauses must match, so a rule without clauses matches every context. |
 | **Clause** | `{ "attribute", "op", "values" }`. A clause on an attribute that is not set never matches. |
 | **Rollout** | `{ "percentage", "bucketBy", "seed" }`. Limits a rule to a sticky percentage of the matching contexts. |
@@ -100,13 +100,19 @@ of JSON Schema:
 ```
 
 The server refuses a write whose default or targeting rule values (paused
-too) fall outside a flag's constraints, or outside the constraints of the
-flag in any chamber above: a child chamber can tighten them but not loosen
-them. Changing a flag's constraints is refused while a chamber below holds a
-value they would refuse. The supported keywords are `type`, `enum`,
-`minimum`, `maximum`, `multipleOf`, `minLength`, `maxLength`, `properties`,
-`required`, `additionalProperties`, and `items`; refer to
-[docs/design/constraints.md](../design/constraints.md).
+too) fall outside a flag's constraints. With
+[`inheritable`](server.md#server-settings), a flag's constraints also bind the
+chambers below:
+
+- A child chamber can tighten them but not loosen them.
+- Changing them is refused while a chamber below serves a value they would
+  refuse. A value that a [seal](#sealed-flags) hides is checked when the flag
+  is unsealed.
+
+Without `inheritable`, they bind their own chamber only. The supported keywords
+are `type`, `enum`, `minimum`, `maximum`, `multipleOf`, `minLength`,
+`maxLength`, `properties`, `required`, `additionalProperties`, and `items`;
+refer to [docs/design/constraints.md](../design/constraints.md).
 
 ## Sealed flags
 
@@ -206,15 +212,15 @@ location, and read them all with one client. A layout that works well:
     └── <locationId>/           location overrides
 ```
 
-Use one chamber per location, not one targeting rule per location. In a
-shared chamber, every edit contends on one ETag (an edit made while someone
-else saved fails with `412`), and the change history keeps only the last 200
-edits of a chamber, so the edits of one location push out the history of the
-others. Separate chambers also let you scope an API key to one tenant. Flags
-that decide for many tenants at once, such as a release or an entitlement,
-belong in `/prod/` as targeting rules on `tenantId` or `locationId`. Chambers
-under `regions/` are not parents of the tenants' chambers, so a service that
-needs them reads them with a second client.
+Use one chamber per location, not one targeting rule per location. In a shared
+chamber, every edit contends on one ETag (an edit made in the UI, or sent with
+`If-Match`, fails with `412` if someone else saved first), and the change
+history keeps only the last 200 edits of a chamber, so the edits of one location
+push out the history of the others. Separate chambers also let you scope an API
+key to one tenant. Flags that decide for many tenants at once, such as a release
+or an entitlement, belong in `/prod/` as targeting rules on `tenantId` or
+`locationId`. Chambers under `regions/` are not parents of the tenants'
+chambers, so a service that needs them reads them with a second client.
 
 To read every tenant's and location's chamber, give the SDK a path template
 instead of a path. The SDK reads (or watches) every chamber below the

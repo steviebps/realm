@@ -76,22 +76,23 @@ As it starts, the server asks one member, and stops when that one is older.
 - Entries live under `prefix` (default `/realm`), so other applications, or
   other realm installations with their own prefix, can share the cluster.
   With etcd authentication, give realm's user read and write on that prefix.
-- `password` may name an environment variable as `${NAME}`. With `https://`
-  endpoints or `ca_file`, realm uses TLS; `cert_file` and `key_file` add a
-  client certificate for `--client-cert-auth`.
-- etcd caps each transaction at `--max-txn-ops` operations (128 by default)
-  and each request at `--max-request-bytes` (1.5 MiB). Deleting a chamber
-  together with the chambers below it takes two or three operations per
-  chamber, so a large tree may need deleting in parts, or a higher limit.
-  realm sends at most 2 MiB in one request, even when `--max-request-bytes`
-  is higher. A change over any of these is refused with 413, and nothing is
-  written.
+- `password` must be a reference, `${NAME}` or `${file:/path}`: realm refuses to
+  start with the password itself in the config. With `https://` endpoints or
+  `ca_file`, realm uses TLS; `cert_file` and `key_file` add a client certificate
+  for `--client-cert-auth`.
+- etcd caps each transaction at `--max-txn-ops` operations (128 by default) and
+  each request at `--max-request-bytes` (1.5 MiB). Deleting a chamber together
+  with the chambers below it takes three operations per chamber, or four once
+  its history is full (200 edits). By default, a tree of more than 32 to 42
+  chambers needs deleting in parts, or a higher limit. realm sends at most 2 MiB
+  in one request, even when `--max-request-bytes` is higher. A change over any
+  of these is refused with 413, and nothing is written.
 - If the cluster compacts away revisions a replica's watch still needed, every
   stream re-reads its chamber.
 - Turn on etcd's automatic compaction, for example with
   `--auto-compaction-retention=1h`. Without it, etcd keeps every old version
   of every key, including the one that
-  [webhooks write every few seconds](../design/webhooks.md#what-it-costs).
+  [webhooks write every 10 seconds](../design/webhooks.md#what-it-costs).
 
 ## Restore a backup
 

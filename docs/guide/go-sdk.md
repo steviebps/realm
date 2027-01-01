@@ -151,10 +151,13 @@ The SDK never stops your service: when realm is unreachable it keeps serving
 the last flags it loaded (or your fallbacks), and retries with jittered backoff,
 honoring `Retry-After`. `Ready` reports whether a chamber has ever arrived,
 for a health check, say; it stays true when realm becomes unreachable later.
-A refused key (401, 403) or a missing chamber (404) is
-retried after minutes rather than seconds. It logs at `info` and above (set
-your own logger with `WithLogger`), with a `component=realm` field: the first
-failure and the recovery, and repeated failures at most every 5 minutes.
+A refused key (401, 403) or a missing chamber (404) is retried less often: after
+30 to 60 seconds at first, then at growing intervals of up to 5 minutes.
+
+The SDK logs the first failure and the recovery, and repeated failures at most
+every 5 minutes. By default it logs at `info` and above, with a
+`component=realm` field. A logger you set with `WithLogger` keeps its own level
+and fields.
 
 ## Record what a request ran under
 

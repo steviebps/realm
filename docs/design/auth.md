@@ -342,7 +342,7 @@ secret, in the signed [access log](#the-access-log), and shows the token
 once, when the key is created.
 
 Admins (signed-in admins, or an admin key) manage keys in the UI ("API keys"
-in the header) or with the API:
+in the side menu) or with the API:
 
 ```text
 GET    /v1/keys           list keys (no secrets)

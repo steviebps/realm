@@ -91,6 +91,18 @@
       ]
     },
     {
+      "name": "the rules of a flag of an unknown type are not read, so a shape this version would refuse is no failure",
+      "server": {
+        "/a/": [{"body": "{\"data\":{\"rules\":{\"shape\":{\"type\":\"color\",\"value\":\"red\",\"targeting\":{\"hue\":1}},\"bound\":{\"type\":\"color\",\"value\":\"red\",\"targeting\":[{\"clauses\":[{\"attribute\":\"version\",\"op\":\"semverGte\",\"values\":[\"later\"]}],\"value\":\"blue\"}]}}}}"}]
+      },
+      "steps": [
+        {"new": "a", "path": "/a/", "pollingInterval": 600000},
+        {"start": "a"},
+        {"read": "a", "flag": "shape", "serves": "default"},
+        {"read": "a", "flag": "bound", "serves": "default"}
+      ]
+    },
+    {
       "name": "a pin keeps its chamber while the client moves on",
       "server": {"/a/": [{"chamber": "one"}, {"chamber": "two"}]},
       "steps": [

@@ -310,10 +310,11 @@ export function unsupportedFlags(chamber: Chamber): string[] {
   const keys: string[] = [];
   for (const [key, flag] of Object.entries(chamber.rules ?? {})) {
     if (!flag) continue;
-    const unknownOperator = (flag.targeting ?? []).some((rule) =>
-      (rule.clauses ?? []).some((clause) => !isOperator(clause.op)),
-    );
-    if (!isFlagType(flag.type) || unknownOperator) keys.push(key);
+    // The targeting of an unknown type may have any shape, so it is not read.
+    const supported =
+      isFlagType(flag.type) &&
+      (flag.targeting ?? []).every((rule) => (rule.clauses ?? []).every((clause) => isOperator(clause.op)));
+    if (!supported) keys.push(key);
   }
   return keys.sort();
 }
