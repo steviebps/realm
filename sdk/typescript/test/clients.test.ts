@@ -186,7 +186,8 @@ describe('ServerClient', () => {
 
   it('reports the flags it cannot serve once each, as the Go SDK logs them', async () => {
     const realm = await setup();
-    const future = { type: 'future', value: 1 };
+    // its rules have a shape this SDK cannot read
+    const future = { type: 'future', value: 1, targeting: { any: 'shape' } };
     const regex = {
       type: 'boolean',
       value: false,
