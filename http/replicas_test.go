@@ -78,6 +78,15 @@ func newReplicas(t *testing.T, n int, open func() (storage.Storage, error)) []*h
 	return servers
 }
 
+// catchUp returns once the server at base has heard of every change its storage
+// holds. Until then, it may give positions older than the views it sends, and
+// send a stream again what the client already has.
+func catchUp(t *testing.T, base string) {
+	t.Helper()
+	// resumeFrom waits for the feed even when it cannot use the position
+	visit(t, http.DefaultClient, since(base+"/v1/chambers/?subtree=true&watch=true", "none"))
+}
+
 func TestReplicasStreamEachOthersWrites(t *testing.T) {
 	forEachSharedBackend(t, testReplicasStreamEachOthersWrites)
 }
@@ -115,6 +124,7 @@ func testReplicasStreamSubtrees(t *testing.T, a, b *httptest.Server) {
 	putChamber(t, a.URL, "app/web", `{"rules":{}}`)
 	putChamber(t, a.URL, "app/web/eu", `{"rules":{"beta":{"type":"boolean","value":true}}}`)
 
+	catchUp(t, b.URL)
 	events := openSubtreeStream(t, b.URL+"/v1/chambers/app/?subtree=true&watch=true", "")
 	want := []string{"chamber /app/={beta:false}", "chamber /app/web/={beta:false}", "chamber /app/web/eu/={beta:true}"}
 	if got := untilSynced(t, events); !slices.Equal(got, want) {
@@ -164,6 +174,7 @@ func TestReplicasResumeEachOthersStreams(t *testing.T) {
 			}
 
 			// a's client is given a position with the change it is sent
+			catchUp(t, a)
 			events, end := openStreamOf(t, http.DefaultClient, a+watch)
 			untilSynced(t, events)
 			putChamber(t, a, "app/api", `{"rules":{"limit":{"type":"number","value":1}}}`)
@@ -172,6 +183,7 @@ func TestReplicasResumeEachOthersStreams(t *testing.T) {
 
 			// nothing changed but a chamber elsewhere
 			putChamber(t, a, "other", `{"rules":{}}`)
+			catchUp(t, b)
 			position := resume(b, last.data.Position, "resumed 4")
 
 			// changes made while it is away
@@ -214,17 +226,15 @@ func TestReplicasResumeFromReads(t *testing.T) {
 	forEachSharedBackend(t, func(t *testing.T, a, b *httptest.Server) {
 		const watch = "/v1/chambers/app/?subtree=true&watch=true"
 		putChamber(t, a.URL, "app/api", `{"rules":{}}`)
-		events, end := openStreamOf(t, http.DefaultClient, a.URL+watch)
-		untilSynced(t, events)
 		putChamber(t, a.URL, "app/web", `{"rules":{}}`)
-		eventsUntil(t, events, "position") // so a has heard of both writes
-		end()
+		catchUp(t, a.URL)
 
 		resp, views, _ := getSubtree(t, a.URL+"/v1/chambers/app/?subtree=true", "")
 		position := resp.Header.Get("X-Realm-Position")
 		if position == "" || len(views) != 3 {
 			t.Fatalf("read %d views at position %q", len(views), position)
 		}
+		catchUp(t, b.URL)
 		putChamber(t, b.URL, "app/api", `{"rules":{"beta":{"type":"boolean","value":true}}}`)
 		got, _ := visit(t, http.DefaultClient, since(b.URL+watch, position))
 		if want := []string{"chamber /app/api/={beta:true}", "resumed 3"}; !slices.Equal(got, want) {
