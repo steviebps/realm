@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/auth/authtest"
+	realmhttp "github.com/steviebps/realm/http"
 	"github.com/steviebps/realm/pkg/storage"
 )
 
@@ -222,6 +223,20 @@ func TestNewClientAddress(t *testing.T) {
 				t.Fatalf("request host = %q, want %q", req.URL.Host, tt.want)
 			}
 		})
+	}
+}
+
+// TestNewClientOutwaitsTheServer checks that the CLI is still waiting when the
+// server answers a write its storage never finished, so that it reports the
+// server's error rather than a timeout of its own.
+func TestNewClientOutwaitsTheServer(t *testing.T) {
+	isolateConfig(t)
+	c, err := newClient(testCmd(t, "--address", "http://realm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answered := realmhttp.DefaultHandlerTimeout + storage.UpdateGrace; c.Timeout() <= answered {
+		t.Errorf("the CLI waits %v, want longer than the %v the server may take", c.Timeout(), answered)
 	}
 }
 
