@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -125,7 +126,7 @@ func writeModule(b *bytes.Buffer, m module) error {
 		if e.IsDir() || kind == "" {
 			continue
 		}
-		text, err := os.ReadFile(m.Dir + string(os.PathSeparator) + e.Name())
+		text, err := os.ReadFile(filepath.Join(m.Dir, e.Name()))
 		if err != nil {
 			return fmt.Errorf("reading module %s: %w", m.Path, err)
 		}

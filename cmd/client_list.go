@@ -4,7 +4,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// clientList represents the client list command
 var clientList = &cobra.Command{
 	Use:          "list [path]",
 	Short:        "list chambers",
