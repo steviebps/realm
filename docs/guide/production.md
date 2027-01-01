@@ -143,6 +143,50 @@ self-signed, the check fails for up to a minute, until the server loads the new
 one. The [container image](server.md#docker) runs it as its health check, which
 Docker uses and Kubernetes does not.
 
+## Services that restart during an outage
+
+A service that is running when realm goes down keeps the flags it has. One that
+starts while realm is down has none, and every read returns your fallback until
+realm is back. So [a kill switch](flags.md#release-flags-and-kill-switches) that
+you have turned on is off again in that service, and the feature it stopped runs.
+
+To make that rare, run [several replicas](#run-several-replicas) and a highly
+available database. When the database is down, more replicas do not help: soon
+none of them can give flags to a new client.
+
+To limit what it does, have a new instance wait for its flags before it takes
+traffic. Answer your service's readiness probe from the SDK:
+
+```go
+started := time.Now()
+mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+	if !rlm.Ready() && time.Since(started) < 5*time.Minute {
+		http.Error(w, "waiting for flags", http.StatusServiceUnavailable)
+	}
+})
+```
+
+```ts
+const started = Date.now();
+app.get('/ready', (req, res) => {
+  const waiting = !realm.isReady() && Date.now() - started < 5 * 60_000;
+  res.status(waiting ? 503 : 200).end();
+});
+```
+
+A rolling update then keeps old instances, which still have their flags, until
+new ones have theirs.
+
+- **Set the limit to how long you would rather run fewer instances than run on
+  fallbacks.** Without a limit, if every instance restarts during an outage,
+  your service stays down for as long as realm does.
+- **Use it for readiness, never for liveness.** A failed liveness probe restarts
+  the service, which then has no flags at all.
+- **Serve your probes before you start the SDK,** or allow for the wait. When
+  the network drops packets, `Start` (`start()` in TypeScript) takes 15 seconds
+  to fail.
+- **Put off deploys while realm is down.**
+
 ## Shutdown
 
 On `SIGTERM` the server:
