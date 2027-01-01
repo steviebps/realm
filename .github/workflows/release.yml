@@ -175,6 +175,9 @@ jobs:
     # install. Skipped until the repository variable WEBSITE_PUBLISH is
     # "true", which needs the site set up on Cloudflare (docs/RELEASING.md).
     if: vars.WEBSITE_PUBLISH == 'true' && needs.version.outputs.newest == 'true'
+    # Its secrets publish the site. Set up as docs/RELEASING.md says, it
+    # withholds them until a reviewer approves the job.
+    environment: website
     runs-on: ubuntu-latest
     defaults:
       run:

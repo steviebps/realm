@@ -116,7 +116,8 @@ or `@^1`.
    git push origin v0.3.0
    ```
 
-3. Watch the `release` workflow. When it finishes, check the GitHub release
+3. Watch the `release` workflow. Once the website is enabled, its job waits
+   for you to approve it. When the workflow finishes, check the GitHub release
    notes and edit in the breaking changes (from 1.0) and behavior changes.
 
 ## Prereleases
@@ -150,6 +151,10 @@ patch version instead of moving the tag.
 - **GHCR.** The image is pushed with the workflow's own token. After the
   first push, set the package's visibility to public in its settings if it
   isn't already.
+- **Who can release.** Anyone who can push a version tag can release. To
+  limit that to yourself, add a tag ruleset under Settings → Rules →
+  Rulesets: target `v*`, restrict creations, updates, and deletions, and put
+  only the repository admin role on its bypass list.
 - **Required check.** In branch protection for `master`, require the `ci-ok`
   status check. It passes only when every CI job passed.
 
@@ -210,9 +215,17 @@ turn it on:
    servers for it.
 2. In Cloudflare, make an account API token from the **Edit Cloudflare
    Workers** template, limited to that account and domain.
-3. In this repository, under Settings → Secrets and variables → Actions, add
-   the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and the
-   variable `WEBSITE_PUBLISH` with the value `true`.
+3. In this repository, under Settings → Environments, create `website`:
+   - Add yourself as a required reviewer. Leave self-review allowed, or you
+     can't approve your own release.
+   - Don't let administrators bypass its rules.
+   - Under deployment branches and tags, choose the selected ones, and add a
+     tag rule for `v*`.
+   - Add the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` here,
+     not to the repository: a workflow on any pushed branch can read the
+     repository's secrets.
+4. Under Settings → Secrets and variables → Actions → Variables, add
+   `WEBSITE_PUBLISH` with the value `true`.
 
 The next release publishes the site. `site/wrangler.jsonc` names the Worker
 and the domain, and Wrangler creates both.
