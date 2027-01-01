@@ -100,12 +100,22 @@ git push origin vX.Y.Z
 
 ## 7. Watch the workflow
 
-Run this in the background. It takes about 10 minutes.
+Run this in the background. It takes about 10 minutes, and ends when every
+job has finished or only the website's job is left, waiting for approval
+(`gh run watch` would not end then).
 
 ```bash
 id=$(gh run list --workflow release.yml --branch vX.Y.Z --limit 1 --json databaseId -q '.[0].databaseId')
-gh run watch "$id" --exit-status --interval 30
+until gh run view "$id" --json status,jobs -q '.status == "completed" or
+  ([.jobs[] | select(.status != "completed")] | length > 0 and all(.status == "waiting"))' | grep -qx true
+do sleep 30; done
+gh run view "$id" --json url,jobs -q '.url, (.jobs[] | "\(.name): \(.status) \(.conclusion)")'
 ```
+
+If the `website` job is `waiting`, give the user the run's URL and ask them
+to approve it. Never approve it yourself: the approval is there so that only
+they can publish the site. Go on with step 8 meanwhile. If the job is
+`skipped`, the website is not enabled, or this is not the newest release.
 
 If a job fails, follow "If a release fails". Rerun with
 `gh run rerun "$id" --failed`.
@@ -120,6 +130,12 @@ docker manifest inspect ghcr.io/steviebps/realm:X.Y.Z >/dev/null && echo image-o
 gh release edit vX.Y.Z --notes "$(cat notes.md; echo; jq -r .body release.json)"
 ```
 
-The last command puts your notes above GoReleaser's `## Changelog`. Report
-the release URL, what was published where, and anything operators must act
-on.
+The last command puts your notes above GoReleaser's `## Changelog`. Once the
+`website` job has succeeded, check that the site answers:
+
+```bash
+curl -fsS -o /dev/null https://realmflags.com/ && echo website-ok
+```
+
+Report the release URL, what was published where, whether the website still
+waits for the user's approval, and anything operators must act on.
