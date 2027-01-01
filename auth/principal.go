@@ -26,7 +26,7 @@ const (
 	RoleViewer
 	// RoleEditor may also change chambers.
 	RoleEditor
-	// RoleAdmin may also manage API keys and the attribute catalog.
+	// RoleAdmin may also do what [Principal.IsAdmin] allows.
 	RoleAdmin
 )
 
@@ -228,12 +228,12 @@ func (p *Principal) RoleAt(path string) Role {
 	return role
 }
 
-// IsAdmin reports whether p may manage API keys and the catalog (keys may at
-// most label its values: see CanLabelCatalog). Stored API keys are never
-// administrators; the admin key declared in the config is. A user is one
-// only with the admin role on every chamber: keys and the catalog belong to
-// the whole realm, so a role on some paths never makes a user an
-// administrator.
+// IsAdmin reports whether p may manage API keys, stored grants, and the
+// catalog (keys may at most label its values: see CanLabelCatalog), and read
+// and repair the access log. Stored API keys are never administrators; an
+// admin key, whose hash the config lists, is. A user is one only with the
+// admin role on every chamber: what administrators manage belongs to the
+// whole realm, so a role on some paths never makes a user an administrator.
 func (p *Principal) IsAdmin() bool {
 	return p != nil && p.Kind != KindKey && p.Role >= RoleAdmin
 }

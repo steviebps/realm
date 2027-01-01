@@ -126,9 +126,9 @@ values, so reordering a schema is no change), or changes the type of a
 constrained flag must not leave a chamber below it serving a value the flag
 no longer allows. Once the chambers above have accepted the write (so a
 flag a parent seals is refused as sealed), the server lists the chambers
-below the path (`storage.ListTree`, one scan on Postgres, etcd, boltdb, S3,
-GCS, and bigcache), reads them (`storage.ReadLayers`: one scan there, one
-read each elsewhere), and **refuses** the write
+below the path (`storage.ListTree`) and reads them (`storage.ReadLayers`), in
+[as few round trips as the storage
+allows](subtree.md#cost-of-a-write-high-in-the-tree), and **refuses** the write
 when any serves a definition of the flag with another type or a refused
 value, naming up to ten of them:
 
@@ -142,7 +142,7 @@ stored (its lineage, with the new chamber in place of the old). Definitions a
 seal hides are skipped: they are not served. So are chambers that cannot be
 parsed, or that inherit from one, which fail every read until fixed.
 
-A write below a chamber that cannot be parsed is refused (409, naming it):
+A `POST` or `PATCH` below a chamber that cannot be parsed is refused (409, naming it):
 what that chamber seals and constrains cannot be known, and reads below it
 fail anyway.
 
@@ -201,8 +201,8 @@ only itself, and nothing is scanned.
   numbers"), and value inputs are bounded by all of them: a number input's
   `min`, `max`, and `step`, a dropdown for an enum. A refused value is
   explained under its input and blocks *Review changes*.
-- Flag rows show the description and lifecycle; the details panel shows
-  owner and allowed values. An override that says nothing about itself shows
+- Flag rows show the description, owner, and lifecycle; the details panel
+  adds the type and allowed values. An override that says nothing about itself shows
   what the definition it overrides says, marked "(from `/`)".
 - The flags table filters by lifecycle, and the review diff lists changes to
   each field.

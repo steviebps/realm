@@ -95,6 +95,9 @@ fi
 "$bin" client get /e2e/ --address "$addr" | grep -q '"beta"' || fail "client get"
 
 echo "== HTTP API"
+[ "$(curl -s --http2-prior-knowledge -o /dev/null -w '%{http_version} %{http_code}' "$addr/healthz")" = "2 200" ] || fail "HTTP/2 without TLS"
+# --http2 asks to upgrade, which the server must not (see serverProtocols in cmd/server.go)
+[ "$(curl -s --http2 -o /dev/null -w '%{http_version} %{http_code}' "$addr/healthz")" = "1.1 200" ] || fail "upgraded to HTTP/2"
 [ "$(status POST "$addr/v1/chambers/e2e/" '{"rulez":{}}')" = 400 ] || fail "unknown field accepted"
 code=$(status GET "$addr/v1/chambers/%252F_realm%252Fkeys?inherit=false")
 [ "$code" = 400 ] || [ "$code" = 404 ] || fail "reserved path reachable: $code"

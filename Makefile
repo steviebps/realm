@@ -12,7 +12,7 @@ GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
 
 .PHONY: help
 help: ## Show this help
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
 .PHONY: build
@@ -54,7 +54,7 @@ test-backends: ## Run what CI's postgres and etcd jobs run, against servers scri
 	./scripts/backends.sh go test -race -count=1 ./pkg/storage/... ./http/... ./webhooks/...
 
 .PHONY: sdk-test
-sdk-test: ## Lint, typecheck, and test the TypeScript SDK
+sdk-test: ## Lint, typecheck, test, and build the TypeScript SDK
 	cd sdk/typescript && npm ci && npm run lint && npm run typecheck && npm test && npm run build
 
 .PHONY: site-test

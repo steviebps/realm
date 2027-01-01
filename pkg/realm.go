@@ -510,9 +510,8 @@ func (rlm *Realm) ChamberPath(ctx context.Context) string {
 // does. With WithPathTemplate, it is the revision of the view pinned to ctx,
 // or that its evaluation context resolves to.
 //
-// It is 0 before a chamber has loaded, and when the server does not report
-// revisions: only servers on transactional storage (such as postgres, etcd,
-// or boltdb) do. Revisions identify a version of the chamber rather than
+// It is 0 before a chamber has loaded, and when the server's storage does not
+// track revisions. Revisions identify a version of the chamber rather than
 // order versions: deleting a parent chamber can lower it.
 func (rlm *Realm) Revision(ctx context.Context) uint64 {
 	c := rlm.chamberFromContext(ctx)

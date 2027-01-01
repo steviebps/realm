@@ -14,7 +14,7 @@ Most of what a stream costs depends on how its client reaches realm:
 
 | clients reach realm | memory / stream | CPU / stream, per change | CPU / reconnect |
 |---|---:|---:|---:|
-| over HTTP/2, through a proxy that shares connections | 23 KiB | 32 to 56 µs | 135 to 160 µs |
+| over HTTP/2, through a proxy that shares connections | 23 KiB | 32 to 61 µs | 130 to 170 µs |
 | over HTTP/2, each on its own connection | 75 to 85 KiB | 36 to 78 µs | 600 to 650 µs |
 | over HTTP/1.1, through a proxy that terminates TLS | 42 KiB | 22 to 40 µs | 125 to 155 µs |
 
@@ -25,7 +25,9 @@ Each range runs from a chamber of 20 flags to one of 200.
   value, and keep a hash of what they last sent in place of a copy.
 - **Share HTTP/2 connections where you can.** A proxy that does takes a third
   of the memory of clients that connect directly, and a quarter of the CPU
-  when they reconnect.
+  when they reconnect, whether or not it speaks TLS to realm. One that speaks
+  HTTP/2 and does not share takes more memory than over HTTP/1.1 (see
+  [Through real proxies](#through-real-proxies)).
 - **Every cost grows in a straight line** from 1,000 to 10,000 streams, so
   the figures above can be scaled to larger servers.
 - **`maxStreams`:** the default of 10,000 takes 0.4 to 1.1 GiB of memory,
@@ -55,13 +57,15 @@ Evaluation streams (`POST /v1/evaluate/<path>?watch=true`) are what browsers
 open, each stream for its own key. Chamber streams
 (`GET /v1/chambers/<path>?watch=true`) are what server SDKs open.
 
-The streams were opened in three ways:
+The streams were opened in these ways:
 
 - **HTTP/2, 100 each:** realm terminates TLS, and 100 streams share each
   connection, as behind a proxy that speaks HTTP/2 to realm.
 - **HTTP/2, 1 each:** realm terminates TLS, and each stream has its own
   connection, as browsers and SDKs that connect directly do. (A browser's
   tabs share one.)
+- **HTTP/2 without TLS, 100 each or 1 each:** as behind a proxy that
+  terminates TLS, and shares connections or does not.
 - **HTTP/1.1:** without TLS, each stream on its own connection, as behind a
   proxy that terminates TLS and speaks HTTP/1.1 to realm.
 
@@ -98,6 +102,9 @@ received each event, and the bytes it read.
 | 20 flags | HTTP/2, 100 each | 10,000 | 12.4 KiB | 8.3 KiB | 23.7 KiB | 277 MiB |
 | 20 flags, chamber streams | HTTP/2, 100 each | 10,000 | 11.6 KiB | 8.3 KiB | 22.9 KiB | 269 MiB |
 | 200 flags | HTTP/2, 100 each | 10,000 | 14.1 KiB | 8.3 KiB | 22.7 KiB | 266 MiB |
+| 20 flags | HTTP/2 without TLS, 100 each | 10,000 | 12.4 KiB | 8.2 KiB | 23.2 KiB | 271 MiB |
+| 200 flags | HTTP/2 without TLS, 100 each | 10,000 | 14.1 KiB | 8.2 KiB | 22.7 KiB | 266 MiB |
+| 20 flags | HTTP/2 without TLS, 1 each | 10,000 | 31.5 KiB | 20.9 KiB | 56.9 KiB | 601 MiB |
 | 20 flags | HTTP/2, 1 each | 10,000 | 30.3 KiB | 32.0 KiB | 73.5 KiB | 763 MiB |
 | 200 flags | HTTP/2, 1 each | 10,000 | 40.2 KiB | 32.1 KiB | 83.9 KiB | 864 MiB |
 | 20 flags | HTTP/1.1 | 10,000 | 19.4 KiB | 18.0 KiB | 40.9 KiB | 444 MiB |
@@ -115,6 +122,9 @@ stream has received its event.
 | 20 flags | HTTP/2, 100 each | 10,000 | 66 ms | 118 ms | 120 ms | 325 ms | 32 µs | 913 | 356 MiB |
 | 20 flags, chamber streams | HTTP/2, 100 each | 10,000 | 64 ms | 121 ms | 121 ms | 304 ms | 30 µs | 1,653 | 276 MiB |
 | 200 flags | HTTP/2, 100 each | 10,000 | 106 ms | 208 ms | 216 ms | 557 ms | 56 µs | 8,847 | 384 MiB |
+| 20 flags | HTTP/2 without TLS, 100 each | 10,000 | 69 ms | 127 ms | 128 ms | 349 ms | 35 µs | 913 | 348 MiB |
+| 200 flags | HTTP/2 without TLS, 100 each | 10,000 | 106 ms | 210 ms | 216 ms | 608 ms | 61 µs | 8,847 | 399 MiB |
+| 20 flags | HTTP/2 without TLS, 1 each | 10,000 | 70 ms | 137 ms | 138 ms | 359 ms | 36 µs | 913 | 699 MiB |
 | 20 flags | HTTP/2, 1 each | 10,000 | 76 ms | 137 ms | 139 ms | 360 ms | 36 µs | 913 | 882 MiB |
 | 200 flags | HTTP/2, 1 each | 10,000 | 141 ms | 264 ms | 272 ms | 779 ms | 78 µs | 8,847 | 1,044 MiB |
 | 20 flags | HTTP/1.1 | 10,000 | 41 ms | 73 ms | 73 ms | 217 ms | 22 µs | 920 | 449 MiB |
@@ -138,12 +148,35 @@ stream has received its event.
 | 20 flags | HTTP/2, 100 each | 10,000 | 412 ms | 587 ms | 588 ms | 1.3 s | 134 µs | 294 MiB |
 | 20 flags, chamber streams | HTTP/2, 100 each | 10,000 | 317 ms | 463 ms | 464 ms | 1.2 s | 117 µs | 294 MiB |
 | 200 flags | HTTP/2, 100 each | 10,000 | 412 ms | 668 ms | 674 ms | 1.6 s | 161 µs | 291 MiB |
+| 20 flags | HTTP/2 without TLS, 100 each | 10,000 | 330 ms | 499 ms | 500 ms | 1.3 s | 129 µs | 279 MiB |
+| 200 flags | HTTP/2 without TLS, 100 each | 10,000 | 437 ms | 721 ms | 724 ms | 1.7 s | 169 µs | 279 MiB |
+| 20 flags | HTTP/2 without TLS, 1 each | 10,000 | 935 ms | 1.1 s | 1.1 s | 2.4 s | 238 µs | 609 MiB |
 | 20 flags | HTTP/2, 1 each | 10,000 | 3.1 s | 3.6 s | 3.6 s | 6.0 s | 598 µs | 817 MiB |
 | 200 flags | HTTP/2, 1 each | 10,000 | 3.1 s | 3.8 s | 3.8 s | 6.5 s | 648 µs | 904 MiB |
 | 20 flags | HTTP/1.1 | 10,000 | 290 ms | 1.3 s | 1.3 s | 1.3 s | 126 µs | 445 MiB |
 | 200 flags | HTTP/1.1 | 10,000 | 378 ms | 1.3 s | 1.3 s | 1.5 s | 154 µs | 461 MiB |
 
 Every stream opened at its first try.
+
+### Through real proxies
+
+The load test does not make this comparison. 500 clients, each on its own
+connection to the proxy, held evaluation streams of 200 flags, and the proxy
+spoke to realm without TLS:
+
+| proxy | to realm | connections to realm | server RSS |
+|---|---|---:|---:|
+| Caddy | HTTP/1.1 | 529 | 63 MiB |
+| Caddy | HTTP/2 | 3 | 58 MiB |
+| HAProxy 2.8 | HTTP/1.1 | 501 | 63 MiB |
+| HAProxy 2.8 | HTTP/2 | 501 | 80 MiB |
+| HAProxy 2.8, `http-reuse always` | HTTP/2 | 9 | 57 MiB |
+
+The guide says [how to set each proxy up](guide/production.md#behind-a-proxy).
+
+Clients that stopped reading did not hold up the others that shared their
+connections: 60 changes of 0.4 MB each reached 100 streams within 0.12 s, beside
+20 clients that read nothing.
 
 ## Where the cost goes
 
@@ -212,9 +245,9 @@ reaches 100,000 streams in about a second.
 
 Four settings help a server that holds many streams:
 
-- **Have your proxy speak HTTP/2 to realm.** realm offers HTTP/2 only over
-  TLS, so give it a certificate (`certFile` and `keyFile`) and point the
-  proxy at its HTTPS port. realm takes up to 250 streams on one connection.
+- **Have your proxy speak HTTP/2 to realm,** and share the connections (see
+  [Behind a proxy](guide/production.md#behind-a-proxy)). realm takes up to 250
+  streams on one connection.
 - **Set `GOMEMLIMIT`** a little below the container's memory limit, as a
   safety net. The garbage collector then works harder near the limit instead
   of letting the container be killed. It does not replace memory: with 10,000
@@ -243,22 +276,14 @@ instead. Raising the cap is a sizing decision for each install.
 
 ## What to build next
 
-1. **HTTP/2 without TLS,** for proxies that terminate it.
-   - **Now:** realm speaks only HTTP/1.1 without TLS. So behind such a proxy
-     every stream takes a connection of its own, unless realm is given a
-     certificate too.
-   - **What it would save:** in an experiment, 100 streams to a connection
-     took 25 KiB each, against 42 KiB over HTTP/1.1, and no handshakes. It
-     would also spare the proxy a connection, and a port, for each stream.
-   - **What it costs:** a setting of Go's HTTP server.
-2. **Sending only the flags that changed** (delta events).
+1. **Sending only the flags that changed** (delta events).
    - **What it would save:** bytes, above all. Every change still sends every
      flag: 0.9 KB per stream at 20 flags and 8.8 KB at 200, although a change
      usually touches one flag. At 200 flags it would also save up to about
      half of a change's CPU, the difference from 20 flags. It would save no
      memory, as streams keep no payload.
    - **When:** for large chambers, or where bandwidth is what runs out.
-3. **Resuming streams after a reconnect.** Subtree streams do, because each
+2. **Resuming streams after a reconnect.** Subtree streams do, because each
    would otherwise send thousands of views again (see
    [Resuming a stream](design/subtree.md#resuming-a-stream)). The streams
    measured here hold one view each, and send it again.
@@ -271,7 +296,7 @@ instead. Raising the cap is a sizing decision for each install.
      streams make about 7 reconnects a second, which is a few
      milliseconds of CPU each second. A deploy's drain spreads its
      reconnects over 15 seconds.
-4. **A relay mode** is not needed for capacity.
+3. **A relay mode** is not needed for capacity.
    - **Scaling:** a server's cost grows in a straight line with its
      streams. Each replica on Postgres or etcd reads a change once and
      sends it to its own streams, so adding replicas adds capacity.

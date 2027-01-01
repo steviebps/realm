@@ -74,8 +74,7 @@ type Config struct {
 	// digits of the key's SHA-256 (`realm generate admin-key` prints both),
 	// written into the config or references. An admin key is presented as
 	// a bearer token like an API key: declared here rather than stored, so
-	// headless installs have a first credential, it may read and change
-	// every chamber, edit the catalog, and manage keys and stored grants.
+	// headless installs have a first credential, it has [RoleAdmin].
 	AdminKeyHashes []string `json:"adminKeyHashes,omitempty"`
 	// ExternalURL is the address users reach the server at; sign-in
 	// callbacks are registered with providers under it. Required with
@@ -148,8 +147,8 @@ type Grant struct {
 	// Paths limits the grant to the chambers at and beneath these paths, as
 	// it limits an API key: "/prod/" covers "/prod/" and "/prod/checkout/",
 	// but not "/production/". Without Paths the grant covers every chamber.
-	// Admin grants cannot have paths: administrators manage API keys and
-	// the attribute catalog, which belong to the whole realm.
+	// Admin grants cannot have paths: what administrators manage (see
+	// [Principal.IsAdmin]) belongs to the whole realm.
 	Paths []string `json:"paths,omitempty"`
 }
 

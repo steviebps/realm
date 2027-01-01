@@ -6,7 +6,7 @@
   "$ref": "#/$defs/Chamber",
   "$defs": {
     "Chamber": {
-      "description": "A namespace of flags, as `GET /v1/chambers/{path}` serves it (in the data of the response) and `POST /v1/chambers/{path}` takes it.",
+      "description": "A group of flags, as `GET /v1/chambers/{path}` serves it (in the data of the response) and `POST /v1/chambers/{path}` takes it.",
       "type": "object",
       "properties": {
         "rules": {

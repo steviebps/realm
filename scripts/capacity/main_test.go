@@ -23,10 +23,11 @@ func TestMain(m *testing.M) {
 func TestMeasure(t *testing.T) {
 	small := run{streams: 4, flags: 5, kind: evalStreams, proto: http1, perConn: 1, writes: 2}
 	for name, change := range map[string]func(*run){
-		"evaluation":    func(*run) {},
-		"chamber":       func(r *run) { r.kind = chamberStreams },
-		"HTTP/2":        func(r *run) { r.proto = http2 },
-		"shared HTTP/2": func(r *run) { r.proto, r.perConn = http2, 3 },
+		"evaluation":         func(*run) {},
+		"chamber":            func(r *run) { r.kind = chamberStreams },
+		"HTTP/2":             func(r *run) { r.proto = http2 },
+		"shared HTTP/2":      func(r *run) { r.proto, r.perConn = http2, 3 },
+		"HTTP/2 without TLS": func(r *run) { r.proto, r.perConn = h2c, 3 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := small

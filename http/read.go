@@ -80,8 +80,8 @@ type readResult struct {
 // who may reads its lineage, parents included). It returns a NotFoundError
 // when no chamber is stored at q.Path (lists are never refused for it), and
 // a ChamberError, which p may not be told unless p may read it (see
-// errorMessage), when the view cannot be built. errorStatus gives each
-// error's status.
+// errorMessage), when the view cannot be built, or the chamber as stored is
+// not JSON. errorStatus gives each error's status.
 func (cr *chamberReader) Read(ctx context.Context, p *auth.Principal, q readQuery) (res readResult, err error) {
 	if q.Mode == readLayers {
 		// as layers reads have always been marked on the request's span
@@ -106,7 +106,7 @@ func (cr *chamberReader) Read(ctx context.Context, p *auth.Principal, q readQuer
 		}
 		return readResult{Data: entry.Value, Revision: entry.Version}, nil
 	case readStored:
-		entry, err := cr.chambers.Store().Get(ctx, q.Path)
+		entry, err := cr.chambers.Stored(ctx, q.Path)
 		if err != nil {
 			return readResult{}, err
 		}

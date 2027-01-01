@@ -112,8 +112,8 @@ func contentEncoding(w http.ResponseWriter) string {
 }
 
 // varyByEncoding says that the response to the request depends on its
-// Accept-Encoding, as every response that compressible may compress does,
-// errors included.
+// Accept-Encoding, as every response that compressible may compress does. Call
+// it before what can fail, so that an error sent in its place says so too.
 func varyByEncoding(w http.ResponseWriter) {
 	w.Header().Add("Vary", "Accept-Encoding")
 }

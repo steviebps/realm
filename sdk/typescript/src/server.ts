@@ -222,9 +222,8 @@ export class ServerClient {
    * example to record on spans or logs which configuration a request ran
    * under. It is the highest revision among the chamber and the parents it
    * inherits from, so it changes whenever any of them does. It is undefined
-   * until a chamber arrives, and when the server does not report revisions
-   * (only servers on transactional storage, such as postgres, etcd, or
-   * boltdb, do). Revisions name a version of the chamber rather than order
+   * until a chamber arrives, and when the server's storage does not track
+   * revisions. Revisions name a version of the chamber rather than order
    * versions: deleting a parent chamber can lower it.
    *
    * With pathTemplate, it is the revision of the chamber context resolves

@@ -38,7 +38,7 @@ type run struct {
 	flags int
 	// kind is what the streams are of: evalStreams or chamberStreams.
 	kind string
-	// proto is what the streams are opened over: http1 or http2.
+	// proto is what the streams are opened over: http1, http2, or h2c.
 	proto string
 	// perConn is how many streams share each HTTP/2 connection. Over HTTP/1.1
 	// each stream has its own.
@@ -61,6 +61,8 @@ const (
 	http1 = "h1"
 	// http2 is HTTP/2 over TLS, which realm terminates.
 	http2 = "h2"
+	// h2c is HTTP/2 without TLS, as behind a proxy that terminates it.
+	h2c = "h2c"
 
 	// maxPerConn is how many streams net/http's server lets a client open on
 	// one HTTP/2 connection. Opening another waits for one to end.
@@ -86,6 +88,9 @@ func documented() []run {
 		typical(),
 		with(func(r *run) { r.kind = chamberStreams }),
 		with(func(r *run) { r.flags = 200 }),
+		with(func(r *run) { r.proto = h2c }),
+		with(func(r *run) { r.proto, r.flags = h2c, 200 }),
+		with(func(r *run) { r.proto, r.perConn = h2c, 1 }),
 		with(func(r *run) { r.perConn = 1 }),
 		with(func(r *run) { r.perConn, r.flags = 1, 200 }),
 		with(func(r *run) { r.proto = http1 }),
@@ -116,7 +121,7 @@ func runAll(ctx context.Context, out io.Writer) error {
 	flag.IntVar(&own.streams, "streams", own.streams, "how many streams to open")
 	flag.IntVar(&own.flags, "flags", own.flags, "how many flags each stream's chamber has")
 	flag.StringVar(&own.kind, "kind", own.kind, "what the streams are of: evaluation or chamber")
-	flag.StringVar(&own.proto, "proto", own.proto, "what the streams are opened over: h1 (HTTP/1.1 without TLS) or h2 (HTTP/2 over TLS)")
+	flag.StringVar(&own.proto, "proto", own.proto, "what the streams are opened over: h1 (HTTP/1.1 without TLS), h2 (HTTP/2 over TLS), or h2c (HTTP/2 without TLS)")
 	flag.IntVar(&own.perConn, "perconn", own.perConn, "how many streams share each HTTP/2 connection; over HTTP/1.1 each has its own")
 	flag.IntVar(&own.writes, "writes", own.writes, "how many changes to make")
 	flag.StringVar(&own.profiles, "profiles", "", "directory to write the server's heap.pprof and cpu.pprof to")
@@ -150,8 +155,8 @@ func (r run) check() error {
 		return fmt.Errorf("-perconn %d: the server lets at most %d streams share a connection", r.perConn, maxPerConn)
 	case r.kind != evalStreams && r.kind != chamberStreams:
 		return fmt.Errorf("-kind %q: want %s or %s", r.kind, evalStreams, chamberStreams)
-	case r.proto != http1 && r.proto != http2:
-		return fmt.Errorf("-proto %q: want %s or %s", r.proto, http1, http2)
+	case r.proto != http1 && r.proto != http2 && r.proto != h2c:
+		return fmt.Errorf("-proto %q: want %s, %s, or %s", r.proto, http1, http2, h2c)
 	}
 	return nil
 }
@@ -172,10 +177,14 @@ func (r run) chamber() string {
 
 // connections describes the connections the streams are opened on.
 func (r run) connections() string {
-	if r.proto == http1 {
+	switch r.proto {
+	case http1:
 		return "HTTP/1.1"
+	case h2c:
+		return fmt.Sprintf("HTTP/2 without TLS, %d each", r.perConn)
+	default:
+		return fmt.Sprintf("HTTP/2, %d each", r.perConn)
 	}
-	return fmt.Sprintf("HTTP/2, %d each", r.perConn)
 }
 
 // printTables prints the tables of docs/capacity.md.

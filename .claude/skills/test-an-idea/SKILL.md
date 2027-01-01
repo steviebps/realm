@@ -44,8 +44,10 @@ If the idea was already refused, or breaks a principle:
 
 List what must be true for the idea to work, and be worth it, and keep what
 would sink it if it were false. First answer what the code or a document can:
-the citation is the evidence. Then test the rest, the least certain first, and
-stop at the first that sinks the idea. For each:
+the citation is the evidence. When the idea relies on a dependency's feature or
+on other software (a proxy, a browser, a cloud service), read that feature's
+security advisories and that software's own documentation. Then test the rest,
+the least certain first, and stop at the first that sinks the idea. For each:
 
 1. **Write the prediction first:** what you will run, and the result that
    would make you drop or change the idea.

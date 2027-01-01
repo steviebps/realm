@@ -73,7 +73,7 @@ type sharedViews struct {
 	// cur holds what was read since the latest change; nil when nothing
 	// was read since, or it expired.
 	cur *viewGeneration
-	// expiry forgets cur sharedViewsTTL after the latest change.
+	// expiry forgets cur sharedViewsTTL after its first read.
 	expiry *time.Timer
 }
 
