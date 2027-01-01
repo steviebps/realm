@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/steviebps/realm/helper/logging"
 )
 
 // replayed is a history that takes a second to read, less the revisions
@@ -128,38 +131,54 @@ func TestEtcdReplaysShare(t *testing.T) {
 	}
 }
 
-// TestEtcdReplayRaisesItsPanic checks that a panic in a replay, which runs in a
-// goroutine of its own, reaches each call that shares it, and that the next
-// replay still has its turn.
-func TestEtcdReplayRaisesItsPanic(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		panicked := false
-		rs := newEtcdReplays(func(context.Context, int64, int64) (map[string]int64, error) {
-			time.Sleep(time.Second)
-			if !panicked {
-				panicked = true
-				panic("boom")
-			}
-			return nil, nil
+// TestEtcdReplayContainsItsPanic checks that a panic in a replay, which runs in
+// a goroutine of its own, fails each call that shares it, is logged once, even
+// when every call has left, and leaves the next replay its turn.
+func TestEtcdReplayContainsItsPanic(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		patience time.Duration // how long each call waits
+		want     string        // what its error says
+	}{
+		{"the calls wait", time.Minute, "boom"},
+		{"the calls have left", time.Millisecond, context.DeadlineExceeded.Error()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				panicked := false
+				rs := newEtcdReplays(func(context.Context, int64, int64) (map[string]int64, error) {
+					time.Sleep(time.Second)
+					if !panicked {
+						panicked = true
+						panic("boom")
+					}
+					return nil, nil
+				})
+				var logs bytes.Buffer
+				ctx, cancel := context.WithTimeout(logging.New(&logs).WithContext(t.Context()), tt.patience)
+				defer cancel()
+				rs.turn <- struct{}{} // another replay has its turn until both calls share the next
+				failed := make(chan error, 2)
+				for range cap(failed) {
+					go func() {
+						_, err := rs.get(ctx, 5, 9)
+						failed <- err
+					}()
+				}
+				synctest.Wait()
+				<-rs.turn
+				for range cap(failed) {
+					if err := <-failed; err == nil || !strings.Contains(err.Error(), tt.want) {
+						t.Errorf("get = %v, want %q", err, tt.want)
+					}
+				}
+				if _, err := rs.get(t.Context(), 5, 9); err != nil {
+					t.Errorf("the next get = %v", err)
+				}
+				if got := logs.String(); strings.Count(got, `"panic":"boom"`) != 1 || !strings.Contains(got, "etcd_replay_test.go") {
+					t.Errorf("logged %q, want the panic once, and where it was", got)
+				}
+			})
 		})
-		rs.turn <- struct{}{} // another replay has its turn until both calls share the next
-		raised := make(chan string, 2)
-		for range cap(raised) {
-			go func() {
-				defer func() { raised <- fmt.Sprint(recover()) }()
-				_, err := rs.get(t.Context(), 5, 9)
-				t.Errorf("get = %v, want the replay's panic", err)
-			}()
-		}
-		synctest.Wait()
-		<-rs.turn
-		for range cap(raised) {
-			if got := <-raised; !strings.Contains(got, "boom") || !strings.Contains(got, "etcd_replay_test.go") {
-				t.Errorf("recovered %q, want the replay's panic and where it was", got)
-			}
-		}
-		if _, err := rs.get(t.Context(), 5, 9); err != nil {
-			t.Errorf("the next get = %v", err)
-		}
-	})
+	}
 }

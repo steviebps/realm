@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"sync"
 	"time"
 
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/helper/logging"
+	"github.com/steviebps/realm/internal/panics"
 	"github.com/steviebps/realm/pkg/storage"
 )
 
@@ -147,14 +147,17 @@ func shared[T any](ctx context.Context, s *sharedViews, pick func(*viewGeneratio
 			// end before the others sharing it.
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
 			defer cancel()
-			c.val, c.err = recovered(rctx, func() (T, error) { return load(rctx, g) })
-			if c.err != nil {
-				s.mu.Lock()
-				if m[key] == c {
-					delete(m, key)
+			defer func() {
+				if c.err != nil {
+					s.mu.Lock()
+					if m[key] == c {
+						delete(m, key)
+					}
+					s.mu.Unlock()
 				}
-				s.mu.Unlock()
-			}
+			}()
+			defer panics.Contain(rctx, &c.err)
+			c.val, c.err = load(rctx, g)
 		}()
 	}
 	s.mu.Unlock()
@@ -165,19 +168,6 @@ func shared[T any](ctx context.Context, s *sharedViews, pick func(*viewGeneratio
 	case <-c.done:
 		return c.val, c.err
 	}
-}
-
-// recovered returns what f does, or an error when it panics, which it logs
-// with the stack. A goroutine needs it for what a handler leaves to
-// withLifecycle: a panic there would end the process.
-func recovered[T any](ctx context.Context, f func() (T, error)) (val T, err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			logPanic(ctx, v)
-			err = fmt.Errorf("panic: %v", v)
-		}
-	}()
-	return f()
 }
 
 // layer returns the chamber stored at p (see storage.Chambers.Layer).

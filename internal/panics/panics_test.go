@@ -1,9 +1,15 @@
 package panics
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/steviebps/realm/helper/logging"
 )
 
 // run returns what f does, or what c catches of it.
@@ -54,5 +60,66 @@ func TestCatcher(t *testing.T) {
 	}
 	if err := run(&c, func() error { return nil }); err != nil {
 		t.Errorf("err = %v, want nil", err)
+	}
+}
+
+// TestCatcherKeepsWhereAPanicBegan checks that what Repanic raises is the panic
+// as it began, even when another Catcher raised it on the way.
+func TestCatcherKeepsWhereAPanicBegan(t *testing.T) {
+	var inner, outer Catcher
+	_ = run(&outer, func() error {
+		_ = run(&inner, func() error { panic("boom") })
+		inner.Repanic()
+		return nil
+	})
+	defer func() {
+		if v := recover(); v == nil || v != inner.first {
+			t.Errorf("Repanic raised %v, want the first Catcher's panic as it is", v)
+		}
+	}()
+	outer.Repanic()
+}
+
+func TestContain(t *testing.T) {
+	contain := func(ctx context.Context, f func() error) (err error) {
+		defer Contain(ctx, &err)
+		return f()
+	}
+	var logs bytes.Buffer
+	ctx := logging.New(&logs).WithContext(t.Context())
+	failed := errors.New("failed")
+	for _, want := range []error{nil, failed} {
+		if err := contain(ctx, func() error { return want }); err != want || logs.Len() != 0 {
+			t.Errorf("err = %v with %q logged, want %v and nothing logged", err, &logs, want)
+		}
+	}
+
+	boom := func() error { panic("boom") }
+	tests := []struct {
+		name string
+		f    func() error
+	}{
+		{"a panic", boom},
+		{"a panic raised again", func() error {
+			var c Catcher
+			_ = run(&c, boom)
+			c.Repanic()
+			return nil
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs.Reset()
+			if err := contain(ctx, tt.f); fmt.Sprint(err) != "panic: boom" {
+				t.Errorf("err = %v, want the panic's value alone", err)
+			}
+			var line struct{ Level, Panic, Stack string }
+			if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
+				t.Fatalf("logged %q, want one line: %v", &logs, err)
+			}
+			if line.Level != "error" || line.Panic != "boom" || !strings.Contains(line.Stack, "TestContain") {
+				t.Errorf("logged %+v, want the panic's value and the stack it left", line)
+			}
+		})
 	}
 }

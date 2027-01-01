@@ -55,8 +55,6 @@ type etcdReplay struct {
 	// ask for. The replay is then for the others, and so is err.
 	compacted *etcdCompactedError
 	err       error
-	// caught holds the replay's panic, for each call that shares it to raise.
-	caught panics.Catcher
 }
 
 // etcdCompactedError reports that etcd no longer has the history a replay
@@ -73,7 +71,6 @@ func (e *etcdCompactedError) covers(since int64) bool { return since+1 < e.oldes
 // get returns a replay, which has ended, of the history after the revision
 // since or an earlier one, up to the revision head or a later one. Its error
 // wraps an etcdCompactedError when etcd no longer has the history after since.
-// The replay's panic is raised here (see [panics.Catcher]).
 func (rs *etcdReplays) get(ctx context.Context, since, head int64) (*etcdReplay, error) {
 	r := rs.join(ctx, since, head)
 	select {
@@ -81,7 +78,6 @@ func (rs *etcdReplays) get(ctx context.Context, since, head int64) (*etcdReplay,
 		return nil, ctx.Err()
 	case <-r.done:
 	}
-	r.caught.Repanic()
 	switch {
 	case r.compacted != nil && r.compacted.covers(since):
 		return nil, r.compacted
@@ -116,7 +112,8 @@ func (rs *etcdReplays) run(ctx context.Context, r *etcdReplay) {
 
 	ctx, cancel := context.WithTimeout(ctx, etcdReplayTimeout)
 	defer cancel()
-	defer r.caught.Catch(&r.err)
+	// the calls may all have left, with nobody to raise a panic in
+	defer panics.Contain(ctx, &r.err)
 	for len(r.asked) > 0 {
 		r.changed, r.err = rs.read(ctx, slices.Min(r.asked), r.head)
 		if !errors.As(r.err, &r.compacted) {
