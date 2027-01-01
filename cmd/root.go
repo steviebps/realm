@@ -57,7 +57,7 @@ const (
 
 // addTracesFlags registers --traces and the deprecated flags it replaces.
 func addTracesFlags(flags *pflag.FlagSet) {
-	flags.String("traces", tracesOff, "export traces and metrics: off, otlp, or stdout (or set $"+TracesEnv+")")
+	flags.String("traces", tracesOff, "off, otlp to export traces and metrics, or stdout to print traces only (or set $"+TracesEnv+")")
 	// Kept so existing invocations keep working; --traces replaces both.
 	flags.Bool("stdouttraces", false, "use stdout for trace exporter")
 	flags.Bool("notraces", false, "disable tracing")

@@ -7,11 +7,10 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
-	"runtime/debug"
 	"slices"
-	"sync"
 	"time"
 
+	"github.com/steviebps/realm/internal/panics"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 )
@@ -309,33 +308,21 @@ func readForUpdate(ctx context.Context, s Storage, key string) (*StorageEntry, e
 }
 
 // readEntries returns the entry at each of keys, nil when it does not exist.
-// A read's panic is raised here, with the stack it left: in the read's own
-// goroutine the caller could not recover it, and it would end the process.
+// A read's panic is raised here (see [panics.Catcher]).
 func readEntries(ctx context.Context, s Storage, keys []string) (map[string]*StorageEntry, error) {
 	entries := make([]*StorageEntry, len(keys))
-	var (
-		once     sync.Once
-		panicked error // the first read's to panic
-	)
+	var caught panics.Catcher
+	defer caught.Repanic()
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(scanFetchWindow)
 	for i, k := range keys {
 		g.Go(func() (err error) {
-			defer func() {
-				if v := recover(); v != nil {
-					err = fmt.Errorf("%v\n\n%s", v, debug.Stack())
-					once.Do(func() { panicked = err })
-				}
-			}()
+			defer caught.Catch(&err)
 			entries[i], err = readForUpdate(ctx, s, k)
 			return err
 		})
 	}
-	err := g.Wait()
-	if panicked != nil {
-		panic(panicked)
-	}
-	if err != nil {
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 	out := make(map[string]*StorageEntry, len(keys))

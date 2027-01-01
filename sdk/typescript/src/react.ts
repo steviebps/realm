@@ -11,7 +11,6 @@ import {
 import type { ReactNode } from 'react';
 import { contextKeyOf, readFlag, type BrowserClient, type FlagSource } from './browser.js';
 import { asError } from './transport.js';
-import { copyValue } from './evaluate.js';
 import type { EvaluatedFlags, EvaluationContext, FlagType } from './types.js';
 
 /** Props for a RealmProvider. */
@@ -234,27 +233,20 @@ export function useNumberFlag(flag: string, fallback: number): number {
   return useTypedFlag('useNumberFlag', flag, 'number', fallback);
 }
 
-// absent stands for a custom flag's missing value in useJsonFlag.
-const absent: unique symbol = Symbol('absent');
-
 /**
  * The value of a custom (JSON) flag, or fallback. The value is this
- * component's copy, made again only when the flag changes: changing it
- * changes neither the client's value nor what other components read.
+ * component's copy, the same object until the flag's value changes: changing
+ * it changes neither the client's value nor what other components read.
  */
 export function useJsonFlag<T>(flag: string, fallback: T): T {
-  // The client's own value, which stays the same object until it changes,
-  // as useSyncExternalStore requires; json would copy it on every call.
-  const shared = useClientValue(
+  // Compared as text: a change to any flag brings new objects for them all.
+  const text = useClientValue(
     'useJsonFlag',
-    (flags) => {
-      const f = Object.hasOwn(flags, flag) ? flags[flag] : undefined;
-      return f?.type === 'custom' ? f.value : absent;
-    },
-    absent,
+    (flags) => JSON.stringify(readFlag<unknown>(flags, flag, 'custom', undefined)) as string | undefined,
+    undefined,
   );
-  const value = useMemo(() => (shared === absent ? absent : copyValue(shared)), [shared]);
-  return value === absent ? fallback : (value as T);
+  const value = useMemo(() => (text === undefined ? undefined : (JSON.parse(text) as T)), [text]);
+  return text === undefined ? fallback : (value as T);
 }
 
 const noFlags: EvaluatedFlags = {};

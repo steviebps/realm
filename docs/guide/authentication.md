@@ -49,7 +49,7 @@ secret, refer to [Rotating](../design/auth.md#rotating).
 
 ## Make an API key
 
-Administrators who sign in make keys in the web UI (**API keys** in the header
+Administrators who sign in make keys in the web UI (**API keys** in the side
 menu). Without the UI, use the admin key with `realm client keys`, which calls
 the running server:
 
@@ -131,6 +131,6 @@ realm records every access change (a key created or revoked, a grant stored or
 removed, a config loaded) in a log that it signs with a key derived from the
 server secret. Its API keys and stored grants are what the log says, so someone
 who can write realm's storage but doesn't hold the secret cannot add an API
-key. Admins read the log on the UI's Access page (Access, in the user menu), or
-with `GET /v1/access`. Refer to
+key. Admins read the log on the UI's Access page (**Access**, in the side menu),
+or with `GET /v1/access`. Refer to
 [The access log](../design/auth.md#the-access-log).

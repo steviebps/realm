@@ -673,3 +673,20 @@ func TestConnectionOutlivesASlowRequest(t *testing.T) {
 		})
 	}
 }
+
+// TestRaisedPanicIsLoggedAsItBegan checks that a panic raised in a handler from
+// a goroutine it waits for is logged as the handler's own is: its value alone,
+// and the stack of where it began.
+func TestRaisedPanicIsLoggedAsItBegan(t *testing.T) {
+	stg := &panicOnce{Storage: newBigCache(t)}
+	h := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		err := storage.Update(r.Context(), stg, []string{"/a/"}, func(map[string]*storage.StorageEntry) ([]storage.Op, error) { return nil, nil })
+		t.Errorf("Update = %v, want its read's panic", err)
+	})
+	var logs lockedBuffer
+	withLifecycle(h, logging.New(&logs), time.Second).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	line := logs.lines(t)[0]
+	if stack, _ := line["stack"].(string); line["panic"] != "boom" || !strings.Contains(stack, "panicOnce") {
+		t.Errorf("logged panic %q with stack %q, want boom and where it began", line["panic"], stack)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/steviebps/realm/internal/panics"
 	"github.com/steviebps/realm/utils"
 )
 
@@ -116,13 +117,16 @@ const scanReadAhead = 2 * scanFetchWindow
 // ends, up to scanReadAhead keys past the one it yields next. A key get does
 // not find is skipped (it was deleted after it was listed). The first other
 // failure, in key order, ends it, and so does the end of ctx. When the caller
-// stops early, it cancels the reads in flight and waits for them.
+// stops early, it cancels the reads in flight and waits for them. A read's
+// panic is raised here (see [panics.Catcher]), once the others have ended.
 func getInOrder(ctx context.Context, keys []string, get func(context.Context, string) (*StorageEntry, error)) iter.Seq2[*StorageEntry, error] {
 	return func(yield func(*StorageEntry, error) bool) {
 		if len(keys) == 0 {
 			return
 		}
 		ctx, cancel := context.WithCancel(ctx)
+		var caught panics.Catcher
+		defer caught.Repanic()
 		var wg sync.WaitGroup
 		defer wg.Wait()
 		defer cancel()
@@ -155,9 +159,13 @@ func getInOrder(ctx context.Context, keys []string, get func(context.Context, st
 					return
 				}
 				wg.Go(func() {
-					e, err := optional(get(ctx, key))
-					<-inFlight
-					slots[i%len(slots)] <- result{e, err}
+					var r result
+					defer func() {
+						<-inFlight
+						slots[i%len(slots)] <- r
+					}()
+					defer caught.Catch(&r.err)
+					r.entry, r.err = optional(get(ctx, key))
 				})
 			}
 		})
@@ -171,6 +179,11 @@ func getInOrder(ctx context.Context, keys []string, get func(context.Context, st
 			}
 			free <- struct{}{}
 			if r.err != nil {
+				// a panic is raised rather than yielded, and is known only
+				// once every read has ended
+				cancel()
+				wg.Wait()
+				caught.Repanic()
 				yield(nil, r.err)
 				return
 			}
