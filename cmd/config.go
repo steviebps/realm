@@ -93,7 +93,7 @@ type ServerConfig struct {
 // and [TokenEnv], take precedence over it.
 type ClientConfig struct {
 	Address string `json:"address"`
-	// Token is an API key; it may reference an environment variable as ${NAME}.
+	// Token is an API key, or a reference to one (utils.ResolveRef).
 	Token string `json:"token,omitempty"`
 }
 

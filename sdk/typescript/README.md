@@ -788,7 +788,7 @@ While streaming, a write that changes nothing the client reads is not sent, so
 the revision can be older than the server's. Use it to tag logs and spans with
 the version of the flags that served a request. It is `undefined` until the
 server's data arrives, and when the server's storage doesn't track revisions
-(only `postgres`, `etcd`, and `boltdb` do). A revision identifies a version; it
+(only `postgres`, `etcd`, and `boltdb` without a cache do). A revision identifies a version; it
 doesn't order versions, since deleting a parent chamber can lower it.
 
 ## API reference

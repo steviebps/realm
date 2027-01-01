@@ -140,7 +140,7 @@ design is agreed.
   holds it still serve it.
 - **A guardrail over serving a value.** But a [broken
   chamber](../../GLOSSARY.md#chambers) might seal or constrain anything, so
-  nothing at or below it is served, and writes below it are
+  nothing at or below it is served, and writes below it, deletes aside, are
   [refused](constraints.md#adding-or-tightening-constraints). Applications
   keep the values they have meanwhile.
 - **Lenient reads over the same answer.** Because it skips a rule it does not

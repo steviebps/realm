@@ -1,4 +1,4 @@
-# Design: attribute targeting, S3 storage, and safe editing (phase 1)
+# Design: attribute targeting, S3 storage, and safe editing
 
 Status: **implemented** · Supersedes the `overrides` and `rollout` fields.
 
@@ -12,15 +12,11 @@ Status: **implemented** · Supersedes the `overrides` and `rollout` fields.
 - Let **non-engineers** edit targeting safely: human-readable pickers, a
   confirmed diff before save, no lost updates, and a revertable history.
 - Keep every SDK in sync within **seconds** (existing SSE streaming).
-- Run cheaply as a **single instance on S3**, with seams for Postgres and
-  multi-replica fanout later.
+- Run cheaply as a **single instance on S3**.
 
-## Non-goals (phase 2+)
+## Non-goals
 
-API keys and OIDC login · TypeScript SDK and the server-side evaluation
-endpoint for browsers · Postgres storage and cross-replica fanout · multi-way
-(A/B/n) variant splits · kill switch (since built: see
-[Turning targeting off](#turning-targeting-off)).
+Multi-way (A/B/n) variant splits.
 
 ## Data model
 
@@ -291,29 +287,32 @@ Metadata always goes to the chambers' storage as written (`Chambers.Store`).
   view, so editing a parent never invalidates a child's ETag).
   `POST`/`PATCH`/`DELETE` honor `If-Match` (and `If-None-Match: *` for
   create-only) and return `412 Precondition Failed` with the current `ETag` on
-  mismatch. The check runs under a per-path lock in the server, which is
-  correct for a single instance. Multi-instance safety arrives with the
-  Postgres backend (transactional compare-and-set); storage-level conditional
-  writes do not compose with the `cacheable` wrapper.
+  mismatch. The check runs within the write's `storage.Update`, which also
+  checks the version in the database on Postgres and etcd, so it holds across
+  replicas there. On other backends it holds within one server: realm does not
+  use their own conditional writes, which do not compose with the `cacheable`
+  wrapper.
 - **History.** Every successful write appends
-  `{revision, time, actor, operation, etag, chamber}` under
+  `{revision, time, actor, onBehalfOf, operation, etag, chamber}` under
   `_realm/history/<escaped path>/` (the most recent 200 are kept).
   `GET /v1/history/<path>` lists revisions; `GET …?revision=N` returns one.
   Revert is a normal write of an old revision (with `If-Match`), so it is
-  itself recorded. `actor` comes from an `X-Realm-Actor` header until OIDC
-  lands in phase 2.
+  itself recorded. `actor` is the authenticated caller, or, when auth is off,
+  what the `X-Realm-Actor` header says; `onBehalfOf` is the user a [delegate
+  key](auth.md#delegate-keys) named, if any.
 - **Confirm before save (UI).** The editor computes a per-flag diff (rules
   added/removed/reordered, clause and value changes, with catalog labels) and
-  requires confirmation. A 412 reloads and shows what changed underneath.
+  requires confirmation. After a 412 it applies the change to the newer
+  chamber, names the flags saving would overwrite, and asks again.
 
 ## S3 storage backend
 
 New `s3` backend mirroring `gcs`: config `bucket`, `region`, `prefix`, and
-optional `endpoint` + `forcePathStyle` (MinIO/LocalStack for tests and local
-dev). Recommended
-deployment: `cacheable` with `bigcache` in front of `s3`, single replica.
-Flag evaluation never touches storage — SDKs evaluate an in-memory snapshot —
-so S3 latency affects admin writes and cold start only.
+optional `endpoint` + `force_path_style` (MinIO/LocalStack for tests and local
+dev). Run it as a single replica, with `cacheable` and `bigcache` in front;
+[Storage backends](../guide/server.md#storage-backends) says when to use
+another. SDKs evaluate an in-memory snapshot, so S3 latency affects only
+writes, cold start, and the evaluation endpoint when the cache misses.
 
 ## Go SDK changes
 
@@ -326,9 +325,9 @@ so S3 latency affects admin writes and cold start only.
 
 ## UI
 
-- Flag editor: default value, ordered rules (drag to reorder), clause builder
-  with an attribute dropdown (from the catalog plus recently used names),
-  operator dropdown, and value pickers that search the catalog.
+- Flag editor: default value, ordered rules (**Move up** and **Move down**),
+  clause builder with an attribute field that suggests names (common ones, the
+  catalog's, and those the chamber's flags use), operator dropdown, and value pickers that search the catalog.
 - Rollout slider per rule with a "bucket by" selector.
 - Optional schedule per rule: start and end pickers in the editor's time zone.
 - Save → diff confirmation → `If-Match` write; history drawer with revert.
@@ -338,6 +337,6 @@ so S3 latency affects admin writes and cold start only.
 1. Rules engine in `pkg/` (types, validation, evaluation, benchmarks); remove
    overrides/rollout; SDK `WithAttributes`.
 2. ETag/`If-Match` + history + catalog endpoints in `http/`.
-3. `s3` storage backend (+ conditional writes), tested against MinIO.
+3. `s3` storage backend, tested against MinIO.
 4. UI: rule editor, catalog pickers, diff confirmation, history/revert.
 5. Docs: `ARCHITECTURE.md`, `CLAUDE.md`, an end-to-end example.

@@ -254,8 +254,8 @@ export class BrowserClient {
    * evaluated from, for example to record which configuration a page ran
    * under. It is the highest revision among the chamber and the parents it
    * inherits from. It is undefined while the values are not the server's or
-   * a server render's (see source), and when the server does not report revisions (only
-   * servers on transactional storage, such as postgres, etcd, or boltdb, do).
+   * a server render's (see source), and when the server's storage does not
+   * track revisions.
    * A write that leaves this context's values unchanged is not sent, so the
    * revision can be older than the chamber's while describing the same
    * values.

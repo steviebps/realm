@@ -66,7 +66,8 @@ realm client keys revoke <id>
 ```
 
 The server accepts a new key immediately. With several replicas, the others
-stop accepting a revoked key in 30 seconds or less.
+stop accepting a revoked key in 30 seconds or less. A stream the key already
+opened can go on for up to [25 minutes](production.md#streams).
 
 ## Use an API key
 
@@ -102,9 +103,9 @@ automation can name the tenants or locations it creates.
 
 | Role | Can |
 |---|---|
-| `viewer` | Read chambers and their history. |
+| `viewer` | Read chambers and their history, and, when not limited to `paths`, the attribute catalog. |
 | `editor` | Also create, change, delete, and restore chambers. |
-| `admin` | Also manage API keys, stored grants, and the attribute catalog, and read the access log. Admin grants cannot be limited to `paths`. |
+| `admin` | Also manage API keys, stored grants, and the attribute catalog, and read and repair the access log. Admin grants cannot be limited to `paths`. |
 
 ## Sign-in
 

@@ -111,7 +111,7 @@ export interface Flag {
   pausedTargeting?: TargetingRule[];
 }
 
-/** A namespace of flags, as served by `GET /v1/chambers/<path>`. */
+/** A group of flags, as served by `GET /v1/chambers/<path>`. */
 export interface Chamber {
   rules: Record<string, Flag | null>;
 }

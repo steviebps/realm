@@ -26,7 +26,8 @@ binary is three things at once:
 
 - **Server** — stores flag definitions and serves them over HTTP at
   `/v1/chambers/…`, with an embedded React UI at `/ui/`.
-- **CLI** — `realm server`, `realm health`, and `realm client {get,put,list,delete}`.
+- **CLI** — `realm server`, `realm health`, `realm generate`, and
+  `realm client {get,put,list,delete,keys}`.
 - **Go SDK** — an importable library (`github.com/steviebps/realm/pkg`) that an
   application embeds to read flags, with a local snapshot kept current by
   streaming or polling.
@@ -76,7 +77,7 @@ examples, and tests; use generic terms (tenant, location, service).
 | `http/` | The server: its handler, the chamber read and write modules, errors and responses, streams, evaluation, the auth middleware, and UI serving. More: `http/CLAUDE.md` |
 | `http/realm-ui/` | The React UI. More: `http/realm-ui/CLAUDE.md` |
 | `site/` | The website, realmflags.com: a landing page, and the guides of `docs/guide/` as pages. More: `site/CLAUDE.md` |
-| `api/response.go` | Shared HTTP response envelope |
+| `api/response.go` | Shared HTTP response envelope, and the names of realm's headers |
 | `trace/otel.go` | OpenTelemetry setup |
 | `helper/logging/` | zerolog `TracedLogger` (context-aware, trace-correlated) |
 | `utils/` | JSON read/write + path helpers; `ResolveRef`, the `${NAME}` / `${file:/path}` references the config gives secrets as |
@@ -260,11 +261,11 @@ user.
 |---|---|---|
 | A Go test does not wait on the real clock | `scripts/sleepcheck` | `make lint` |
 | A TypeScript SDK test does not sleep on a timer | ESLint, `sdk/typescript/eslint.config.js` | `make sdk-test` |
-| No bare `log`, `log/slog`, `fmt.Print*`, `print`, or `os.Stdout` / `os.Stderr` outside the loggers and `scripts/` | golangci-lint: depguard `logging`, forbidigo | `make lint` |
+| No bare `log`, `log/slog`, `fmt.Print*`, `print`, or `os.Stdout` / `os.Stderr`, with the exceptions in `.golangci.yml` | golangci-lint: depguard `logging`, forbidigo | `make lint` |
 | No assertion or mock library | golangci-lint: depguard `test-libraries` (a list: a library it does not name passes) | `make lint` |
 | Every exported Go name, interface method, and package has a doc comment that starts with the name (what it says is review's) | golangci-lint: revive `exported`, `package-comments` | `make lint` |
 | No Go `tls.Config` literal sets `InsecureSkipVerify`, or a `MinVersion` below TLS 1.2 (a field assigned later passes) | golangci-lint: gosec `G402` | `make lint` |
-| An exception to a check names the check and gives its reason, and one that excuses nothing is reported | nolintlint; sleepcheck; ESLint's `--report-unused-disable-directives` | `make lint`, `make sdk-test`, `make ui-test`, `make site-test` |
+| An exception to a check names the check and gives its reason (in TypeScript, both are review's), and one that excuses nothing is reported | nolintlint; sleepcheck; ESLint's `--report-unused-disable-directives` | `make lint`, `make sdk-test`, `make ui-test`, `make site-test` |
 | In `http/`, a failed request is answered by `respondErr`, and any other through `respond.go`, whose `handle…` functions take no status | golangci-lint: forbidigo, with the files that own a status in `.golangci.yml` and each other place under a `//nolint:forbidigo` with its reason | `make lint` |
 | In `http/`, storage changes only in `write.go` (chambers) and `meta.go` (`UpdateJSON` of metadata) | golangci-lint: forbidigo | `make lint` |
 | The UI calls the API only through `request` | ESLint, `http/realm-ui/eslint.config.js` | `make ui-test` |
