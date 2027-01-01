@@ -155,6 +155,11 @@ func (l *awaitedLog) Write(p []byte) (int, error) {
 }
 
 func TestShutdownDrainsStreams(t *testing.T) {
+	t.Run("HTTP/1.1", func(t *testing.T) { shutdownDrainsStreams(t, 1) })
+	t.Run("HTTP/2 without TLS", func(t *testing.T) { shutdownDrainsStreams(t, 2) })
+}
+
+func shutdownDrainsStreams(t *testing.T, protoMajor int) {
 	const streams = 3
 	port := freePort(t)
 	cmd := testCmd(t, "--dev", "--port", strconv.Itoa(port))
@@ -164,15 +169,24 @@ func TestShutdownDrainsStreams(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), serverTimeout)
 	defer cancel()
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(protoMajor == 1)
+	protocols.SetUnencryptedHTTP2(protoMajor == 2)
+	transport := &http.Transport{Protocols: protocols}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
 	ended := make(chan error, streams)
 	for range streams {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/v1/chambers/?watch=true", port), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := http.DefaultClient.Do(req)
+		res, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if res.ProtoMajor != protoMajor {
+			t.Errorf("the server answered over %s, want HTTP/%d", res.Proto, protoMajor)
 		}
 		if got := res.Header.Get("Content-Type"); got != "text/event-stream" {
 			t.Fatalf("the server answered %s with %q, want a stream", res.Status, got)

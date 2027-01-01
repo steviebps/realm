@@ -65,7 +65,7 @@ const changeTimeout = 2 * time.Minute
 func (r run) measure(ctx context.Context) (result, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	srv, err := startServer(ctx, r.streams, r.proto != http1)
+	srv, err := startServer(ctx, r.streams, r.proto == http2)
 	if err != nil {
 		return result{}, err
 	}
@@ -159,7 +159,7 @@ type load struct {
 
 func newLoad(r run, srv *server) *load {
 	l := &load{run: r, srv: srv, writer: &http.Client{}}
-	if r.proto == http2 {
+	if r.proto != http1 {
 		l.shared = make([]sharedConn, (r.streams+r.perConn-1)/r.perConn)
 	}
 	if srv.roots != nil {
@@ -375,7 +375,7 @@ func (l *load) open(ctx context.Context, i int) (io.ReadCloser, error) {
 	req.Header.Set("Accept", "text/event-stream")
 	// a browser's, as the server holds a stream's headers while it is open
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
-	if l.run.proto == http2 {
+	if l.run.proto != http1 {
 		return l.openHTTP2(req, i)
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", l.srv.address)
@@ -431,6 +431,7 @@ func (s *sharedConn) get(ctx context.Context, l *load) (*http.ClientConn, error)
 	}
 	protocols := new(http.Protocols)
 	protocols.SetHTTP2(true)
+	protocols.SetUnencryptedHTTP2(true)
 	transport := &http.Transport{TLSClientConfig: l.tls.Clone(), Protocols: protocols, DisableCompression: true}
 	conn, err := transport.NewClientConn(ctx, l.scheme(), l.srv.address)
 	if err != nil {
