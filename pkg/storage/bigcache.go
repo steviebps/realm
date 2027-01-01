@@ -150,9 +150,7 @@ func bigCacheConfig(conf map[string]string, defaultLife time.Duration, primary b
 	}
 
 	return bigcache.Config{
-		// number of shards (must be a power of 2)
-		Shards: shards,
-		// time after which an entry is evicted, counted from when it was written
+		Shards:     shards,
 		LifeWindow: lifeWindow,
 		// interval between removals of expired entries; <= 0 removes them
 		// only as new entries are written
@@ -206,8 +204,7 @@ func (f *BigCacheStorage) Get(ctx context.Context, logicalPath string) (*Storage
 		return nil, err
 	}
 
-	dir, key := f.expandPath(logicalPath + bigCacheEntryKey)
-	b, err := f.underlying.Get(path.Join(dir, key))
+	b, err := f.underlying.Get(bigCacheKey(logicalPath))
 	if err != nil {
 		recordError(span, err)
 		if errors.Is(err, bigcache.ErrEntryNotFound) {
@@ -216,11 +213,9 @@ func (f *BigCacheStorage) Get(ctx context.Context, logicalPath string) (*Storage
 		return nil, err
 	}
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return nil, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return nil, err
 	}
 
 	return &StorageEntry{Key: logicalPath, Value: b}, nil
@@ -239,16 +234,13 @@ func (f *BigCacheStorage) Put(ctx context.Context, e StorageEntry) error {
 		recordError(span, err)
 		return err
 	}
-	dir, key := f.expandPath(e.Key + bigCacheEntryKey)
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return err
 	}
 
-	return f.underlying.Set(path.Join(dir, key), e.Value)
+	return f.underlying.Set(bigCacheKey(e.Key), e.Value)
 }
 
 // Delete implements [Storage].
@@ -264,16 +256,13 @@ func (f *BigCacheStorage) Delete(ctx context.Context, logicalPath string) error 
 		recordError(span, err)
 		return err
 	}
-	dir, key := f.expandPath(logicalPath + bigCacheEntryKey)
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return err
 	}
 
-	if err := f.underlying.Delete(path.Join(dir, key)); err != nil {
+	if err := f.underlying.Delete(bigCacheKey(logicalPath)); err != nil {
 		recordError(span, err)
 		if errors.Is(err, bigcache.ErrEntryNotFound) {
 			return &NotFoundError{logicalPath}
@@ -323,17 +312,12 @@ func (f *BigCacheStorage) List(ctx context.Context, prefix string) ([]string, er
 		names = append(names, name)
 	}
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return nil, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return nil, err
 	}
 
-	if len(names) > 0 {
-		slices.Sort(names)
-	}
-
+	slices.Sort(names)
 	return names, nil
 }
 
@@ -406,9 +390,10 @@ func (f *BigCacheStorage) scan(ctx context.Context, name, prefix string, values 
 	}
 }
 
-// expandPath splits a logical key into its directory and entry name. Keys are
+// bigCacheKey returns where the entry at logicalPath is stored. Keys are
 // logical, slash-separated paths (not OS file paths), so they are built with
 // the path package to stay identical across platforms.
-func (f *BigCacheStorage) expandPath(k string) (string, string) {
-	return path.Dir(k), "_" + path.Base(k)
+func bigCacheKey(logicalPath string) string {
+	k := logicalPath + bigCacheEntryKey
+	return path.Join(path.Dir(k), "_"+path.Base(k))
 }
