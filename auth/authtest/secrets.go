@@ -49,8 +49,6 @@ func SecretRef(t testing.TB) string {
 func NewSecret(t testing.TB) string {
 	t.Helper()
 	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
+	_, _ = rand.Read(b) // never fails
 	return "realm_secret_" + hex.EncodeToString(b)
 }

@@ -22,13 +22,13 @@ import (
 )
 
 // The access log records every change to who may do what: an API key
-// created or revoked, a config loaded. It is append-only: each entry is
-// stored under its own key (entryKey), holds the hash of the entry before
-// it and a signature, with the key realm derives from auth.secret, so that
-// someone who can only write the storage cannot add to the log, change it,
-// or remove from it unnoticed. realm's API keys are what the log says: the state its entries
-// build, from the newest checkpoint on. See docs/design/auth.md, "The
-// access log".
+// created or revoked, a grant stored or removed, a config loaded. It is
+// append-only: each entry is stored under its own key (entryKey), holds the
+// hash of the entry before it and a signature, with the key realm derives
+// from auth.secret, so that someone who can only write the storage cannot
+// add to the log, change it, or remove from it unnoticed. realm's API keys
+// and stored grants are what the log says: the state its entries build, from
+// the newest checkpoint on. See docs/design/auth.md, "The access log".
 
 // accessKey is the log's head (logHead), beneath realm's reserved metadata
 // prefix; each entry is stored below it.
@@ -351,19 +351,17 @@ func openAccessLog(ctx context.Context, strg storage.Storage, cfg *Config) (*Acc
 		return l, nil
 	}
 	settings := cfg.accessSettings()
-	_, err := l.write(ctx, l.current, func(v *accessView, _ *logHead) ([]*Entry, error) {
+	_, err := l.write(ctx, func(v *accessView, _ *logHead) (*Entry, error) {
 		if v.problem != nil || v.state.Config == settings.hash() {
 			return nil, nil
 		}
-		return []*Entry{{Actor: actorConfig, Kind: EntryConfigLoaded, Config: settings}}, nil
+		return &Entry{Actor: actorConfig, Kind: EntryConfigLoaded, Config: settings}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return l, nil
 }
-
-func ptr[T any](v T) *T { return &v }
 
 // seqsAfter lists the entries after seq up to head's newest.
 func seqsAfter(seq uint64, head *logHead) []uint64 {
@@ -483,7 +481,7 @@ func (l *AccessLog) refreshLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	v, err := l.current(ctx, head)
+	v, err := l.advance(ctx, l.view.Load(), head)
 	if err != nil {
 		return err
 	}
@@ -491,21 +489,14 @@ func (l *AccessLog) refreshLocked(ctx context.Context) error {
 	return nil
 }
 
-// current returns this server's view brought up to date with the log
-// whose head is head.
-func (l *AccessLog) current(ctx context.Context, head *logHead) (*accessView, error) {
-	return l.advance(ctx, l.view.Load(), head)
-}
-
 // readHead reads the log's head; nil when there is no log yet.
 func (l *AccessLog) readHead(ctx context.Context) (*logHead, error) {
-	e, err := l.strg.Get(ctx, accessKey)
-	var nf *storage.NotFoundError
-	if errors.As(err, &nf) {
-		return nil, nil
-	}
+	e, err := storage.GetOptional(ctx, l.strg, accessKey)
 	if err != nil {
 		return nil, fmt.Errorf("could not read the access log: %w", err)
+	}
+	if e == nil {
+		return nil, nil
 	}
 	return decodeHead(e.Value), nil
 }
@@ -532,13 +523,12 @@ type record struct {
 // readRecord reads the entry at seq; nil when it is missing. Its error is
 // a failure to read the storage, never a fault of the entry.
 func (l *AccessLog) readRecord(ctx context.Context, seq uint64) (*record, error) {
-	e, err := l.strg.Get(ctx, entryKey(seq))
-	var nf *storage.NotFoundError
-	if errors.As(err, &nf) {
-		return nil, nil
-	}
+	e, err := storage.GetOptional(ctx, l.strg, entryKey(seq))
 	if err != nil {
 		return nil, fmt.Errorf("could not read entry %d of the access log: %w", seq, err)
+	}
+	if e == nil {
+		return nil, nil
 	}
 	var raw struct {
 		Body json.RawMessage `json:"body"`
@@ -692,9 +682,6 @@ func (l *AccessLog) checkpointView(ctx context.Context, seq uint64) (*accessView
 	if l.check(seq, r.entry.Prev, r) != nil {
 		return nil, nil
 	}
-	if r.entry.State == nil {
-		return nil, nil
-	}
 	v := emptyView()
 	v.apply(r.entry, hashBody(r.body), l.signer.id)
 	return v, nil
@@ -723,37 +710,37 @@ func (l *AccessLog) store(ctx context.Context, v *accessView) {
 	}
 }
 
-// write appends, in one storage.Update with the log's head, the entries
-// build returns from the view load gives for the head storage holds, and
-// makes the view after them this server's. build returns no entries to
-// write nothing, or an error to refuse.
-func (l *AccessLog) write(ctx context.Context, load func(context.Context, *logHead) (*accessView, error), build func(*accessView, *logHead) ([]*Entry, error)) ([]*Entry, error) {
+// write appends, in one storage.Update with the log's head, the entry build
+// returns from the current view, makes the view after it this server's, and
+// returns the entry. build returns a nil entry to write nothing, or an error
+// to refuse.
+func (l *AccessLog) write(ctx context.Context, build func(*accessView, *logHead) (*Entry, error)) (*Entry, error) {
 	if err := l.lock(ctx); err != nil {
 		return nil, err
 	}
 	defer l.mu.Release(1)
 	var loaded, sealed *accessView
-	var written []*Entry
+	var written *Entry
 	err := storage.Update(ctx, l.strg, []string{accessKey}, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
 		loaded, sealed, written = nil, nil, nil
 		var head *logHead
 		if e := cur[accessKey]; e != nil {
 			head = decodeHead(e.Value)
 		}
-		v, err := load(ctx, head)
+		v, err := l.advance(ctx, l.view.Load(), head)
 		if err != nil {
 			return nil, err
 		}
 		loaded = v
-		entries, err := build(v, head)
-		if err != nil || len(entries) == 0 {
+		entry, err := build(v, head)
+		if err != nil || entry == nil {
 			return nil, err
 		}
-		ops, n, err := l.seal(v, head, entries)
+		ops, n, err := l.seal(v, head, entry)
 		if err != nil {
 			return nil, err
 		}
-		sealed, written = n, entries
+		sealed, written = n, entry
 		return ops, nil
 	})
 	switch {
@@ -769,13 +756,13 @@ func (l *AccessLog) write(ctx context.Context, load func(context.Context, *logHe
 	return written, nil
 }
 
-// seal numbers entries after the newest of v and head, chains them, signs
-// them, and adds a checkpoint when one is due. It returns the ops that
-// store them, with the head, and the view after them, from v.
+// seal numbers entry after the newest of v and head, chains it, signs it,
+// and adds a checkpoint when one is due. It returns the ops that store them,
+// with the head, and the view after them, from v.
 //
 // No checkpoint is due while entries a fallback key signed wait for an
 // admin to confirm them: a checkpoint would adopt them unseen.
-func (l *AccessLog) seal(v *accessView, head *logHead, entries []*Entry) ([]storage.Op, *accessView, error) {
+func (l *AccessLog) seal(v *accessView, head *logHead, entry *Entry) ([]storage.Op, *accessView, error) {
 	n := v.clone()
 	if head != nil && head.Seq > v.seq {
 		n.seq, n.hash = head.Seq, head.Hash
@@ -796,13 +783,11 @@ func (l *AccessLog) seal(v *accessView, head *logHead, entries []*Entry) ([]stor
 		n.apply(e, hashBody(body), l.signer.id)
 		return nil
 	}
-	for _, e := range entries {
-		if err := add(e); err != nil {
-			return nil, nil, err
-		}
+	if err := add(entry); err != nil {
+		return nil, nil, err
 	}
 	if !n.foreign && n.seq-n.checkpoint >= checkpointEvery {
-		cp := &Entry{Actor: actorRealm, Kind: EntryCheckpoint, Reason: CheckpointPeriodic, State: ptr(n.state.clone())}
+		cp := &Entry{Actor: actorRealm, Kind: EntryCheckpoint, Reason: CheckpointPeriodic, State: new(n.state.clone())}
 		if err := add(cp); err != nil {
 			return nil, nil, err
 		}
@@ -817,20 +802,22 @@ func (l *AccessLog) seal(v *accessView, head *logHead, entries []*Entry) ([]stor
 	return ops, n, nil
 }
 
-// change appends the entries build returns from the current state, made
-// by actor, refusing while the log has a problem. build must not change
-// the state it is given.
-func (l *AccessLog) change(ctx context.Context, actor string, build func(st *AccessState) ([]*Entry, error)) ([]*Entry, error) {
-	return l.write(ctx, l.current, func(v *accessView, _ *logHead) ([]*Entry, error) {
+// change appends the entry build returns from the current state, made by
+// actor, refusing while the log has a problem. build returns an entry or an
+// error, and must not change the state it is given.
+func (l *AccessLog) change(ctx context.Context, actor string, build func(st *AccessState) (*Entry, error)) error {
+	_, err := l.write(ctx, func(v *accessView, _ *logHead) (*Entry, error) {
 		if v.problem != nil {
 			return nil, refused(v.problem)
 		}
-		entries, err := build(&v.state)
-		for _, e := range entries {
-			e.Actor = actor
+		entry, err := build(&v.state)
+		if err != nil {
+			return nil, err
 		}
-		return entries, err
+		entry.Actor = actor
+		return entry, nil
 	})
+	return err
 }
 
 // refused returns the error that refuses an access change because of p.
@@ -979,7 +966,7 @@ func (l *AccessLog) Repair(ctx context.Context, actor string) (LoggedEntry, erro
 		case v.problem.Reason == problemRollback:
 			return nil, refused(v.problem)
 		}
-		return &Entry{Actor: actor, Kind: EntryCheckpoint, Reason: CheckpointRepaired, State: ptr(v.state.clone()), Discarded: seqsAfter(v.seq, head)}, nil
+		return &Entry{Actor: actor, Kind: EntryCheckpoint, Reason: CheckpointRepaired, State: new(v.state.clone()), Discarded: seqsAfter(v.seq, head)}, nil
 	})
 }
 
@@ -996,22 +983,16 @@ func (l *AccessLog) Confirm(ctx context.Context, actor string) (LoggedEntry, err
 		case !v.foreign:
 			return nil, ErrNothingToConfirm
 		}
-		return &Entry{Actor: actor, Kind: EntryCheckpoint, Reason: CheckpointRotated, State: ptr(v.state.clone())}, nil
+		return &Entry{Actor: actor, Kind: EntryCheckpoint, Reason: CheckpointRotated, State: new(v.state.clone())}, nil
 	})
 }
 
 func (l *AccessLog) writeCheckpoint(ctx context.Context, span string, checkpoint func(*accessView, *logHead) (*Entry, error)) (LoggedEntry, error) {
 	ctx, s := otel.Tracer("github.com/steviebps/realm").Start(ctx, span)
 	defer s.End()
-	written, err := l.write(ctx, l.current, func(v *accessView, head *logHead) ([]*Entry, error) {
-		cp, err := checkpoint(v, head)
-		if err != nil {
-			return nil, err
-		}
-		return []*Entry{cp}, nil
-	})
+	written, err := l.write(ctx, checkpoint)
 	if err != nil {
 		return LoggedEntry{}, err
 	}
-	return logged(*written[0]), nil
+	return logged(*written), nil
 }

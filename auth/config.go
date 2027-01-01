@@ -228,8 +228,8 @@ const (
 	ProviderGitHub = "github"
 )
 
-// validate checks the configuration, expands environment references in
-// secrets, and fills defaults.
+// validate checks the configuration, resolves the references in it, and
+// fills defaults.
 func (c *Config) validate() error {
 	if err := c.parseSecrets(); err != nil {
 		return err
@@ -335,7 +335,6 @@ func (c *Config) validate() error {
 // grant with its role, and its paths and groups in canonical form, for
 // RolesFor, highest role first. It needs the providers validated.
 func (c *Config) validateAccess() error {
-	c.grants = nil
 	for _, role := range []struct {
 		name   string
 		role   Role
