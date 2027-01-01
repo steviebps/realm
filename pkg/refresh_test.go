@@ -512,6 +512,40 @@ func TestOutageLogs(t *testing.T) {
 	}
 }
 
+// TestSilentStreamIsLoggedAfterAFailedStart verifies that a stream that
+// delivers nothing is logged, though the first load failed for a reason of
+// its own.
+func TestSilentStreamIsLoggedAfterAFailedStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var up atomic.Bool
+		srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case !up.Load():
+				w.WriteHeader(http.StatusServiceUnavailable)
+			case !r.URL.Query().Has("watch"):
+				fmt.Fprintf(w, `{"data":%s}`, chamberJSON("one"))
+			default:
+				w.Header().Set("Content-Type", "text/event-stream")
+				for r.Context().Err() == nil {
+					fmt.Fprint(w, ": heartbeat\n\n")
+					w.(http.Flusher).Flush()
+					time.Sleep(10 * time.Second)
+				}
+			}
+		})
+		logs := &syncBuffer{}
+		rlm := testRealm(t, srv, logs, WithStreaming(true))
+		if err := rlm.Start(); err == nil {
+			t.Fatal("Start succeeded against a failing server")
+		}
+		up.Store(true)
+		time.Sleep(2 * time.Minute)
+		if n := logs.count("the chamber stream delivers nothing"); n != 1 {
+			t.Errorf("the silent stream was logged %d times, want 1:\n%s", n, logs)
+		}
+	})
+}
+
 // TestOutageLogsBeforeAStream verifies that an outage a start met is not logged
 // again while the client waits as long as the server asked to open a stream.
 func TestOutageLogsBeforeAStream(t *testing.T) {

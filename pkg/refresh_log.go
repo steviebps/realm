@@ -19,6 +19,10 @@ type refreshLog struct {
 	// loadsWork says that a load has worked since streams began to fail, so
 	// that a load that fails now has met something else, whatever its cause.
 	loadsWork bool
+	// streamOpen says that a stream is open, and silent is when one that
+	// delivered nothing was last logged.
+	streamOpen bool
+	silent     time.Time
 }
 
 // attempts is the loads, or the streams, of a refreshLog.
@@ -27,7 +31,8 @@ type attempts struct {
 	// of them was logged, here or for the other attempts.
 	failures int
 	reported bool
-	// logged is when a failure was last logged, and cause its failureCause.
+	// logged is when a failure was last logged, and cause the failureCause of
+	// the latest, logged or not.
 	logged time.Time
 	cause  string
 }
@@ -52,17 +57,22 @@ func (l *refreshLog) streamFailed(now time.Time, err error) (bool, int) {
 	return l.streams.fail(now, cause, l.loads.holds(now, cause))
 }
 
-// streamSilent reports whether to log that a stream has delivered nothing for
-// a while, though none has failed. That stream's end, for the same reason, is
-// then not logged.
+func (l *refreshLog) setStreamOpen(open bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.streamOpen = open
+}
+
+// streamSilent is called when streams have delivered nothing for a while, and
+// reports whether to log that: a stream is open, so none has failed to say so.
+// That stream's failure, if it ends with one, is then not logged.
 func (l *refreshLog) streamSilent(now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	cause := failureCause(errStreamIdle)
-	if l.loads.failures > 0 || l.streams.failures > 0 || l.streams.holds(now, cause) {
+	if !l.streamOpen || l.streams.failures > 0 || now.Sub(l.silent) < retry.RepeatLogInterval {
 		return false
 	}
-	l.streams.log(now, cause)
+	l.silent, l.streams.logged, l.streams.reported = now, now, true
 	return true
 }
 
@@ -88,6 +98,7 @@ func (l *refreshLog) delivered() (int, bool) {
 // fail counts a failure. known says that it was logged for the other attempts.
 func (a *attempts) fail(now time.Time, cause string, known bool) (bool, int) {
 	a.failures++
+	a.cause = cause
 	if known {
 		a.reported = true
 		return false, a.failures
@@ -95,16 +106,14 @@ func (a *attempts) fail(now time.Time, cause string, known bool) (bool, int) {
 	if a.recent(now) {
 		return false, a.failures
 	}
-	a.log(now, cause)
+	a.logged, a.reported = now, true
 	return true, a.failures
 }
 
-func (a *attempts) log(now time.Time, cause string) {
-	a.logged, a.cause, a.reported = now, cause, true
-}
-
+// holds reports whether the attempts are failing with cause, and that they
+// fail was logged lately.
 func (a *attempts) holds(now time.Time, cause string) bool {
-	return a.cause == cause && a.recent(now)
+	return a.failures > 0 && a.cause == cause && a.reported && a.recent(now)
 }
 
 func (a *attempts) recent(now time.Time) bool {

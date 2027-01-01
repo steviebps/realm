@@ -455,6 +455,8 @@ func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received
 	}
 
 	opening.Stop()
+	rlm.refreshLog.setStreamOpen(true)
+	defer rlm.refreshLog.setStreamOpen(false)
 	idle := time.AfterFunc(streamIdleTimeout, func() { cancel(errStreamIdle) })
 	defer idle.Stop()
 	err = readEvents(resp.Body, func() { idle.Reset(streamIdleTimeout) }, func(name, id string, data []byte) error {
