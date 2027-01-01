@@ -9,18 +9,6 @@ import (
 	"github.com/steviebps/realm/utils"
 )
 
-func createResponseWithErrors(data json.RawMessage, errors []string) api.HTTPErrorAndDataResponse {
-	response := api.HTTPErrorAndDataResponse{}
-	if data != nil {
-		response.Data = data
-	}
-	if len(errors) > 0 {
-		response.Errors = errors
-	}
-
-	return response
-}
-
 // A handler answers a request that succeeded with one of the handle
 // functions below. None takes a status, so that no handler picks a failure's
 // by hand: a failed request is answered with respondErr.
@@ -51,7 +39,7 @@ func handleCreatedJSON(ctx context.Context, w http.ResponseWriter, v any) {
 // handleOkRaw responds 200 with data, which is JSON already, as the
 // response's data.
 func handleOkRaw(w http.ResponseWriter, data json.RawMessage) {
-	respondJSON(w, http.StatusOK, createResponseWithErrors(data, nil))
+	respondJSON(w, http.StatusOK, api.HTTPErrorAndDataResponse{Data: data})
 }
 
 func respondData(ctx context.Context, w http.ResponseWriter, status int, v any) {
@@ -60,7 +48,7 @@ func respondData(ctx context.Context, w http.ResponseWriter, status int, v any) 
 		respondErr(ctx, w, err)
 		return
 	}
-	respondJSON(w, status, createResponseWithErrors(raw, nil))
+	respondJSON(w, status, api.HTTPErrorAndDataResponse{Data: raw})
 }
 
 func respondJSON(w http.ResponseWriter, status int, body any) {

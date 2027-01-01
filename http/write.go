@@ -167,15 +167,6 @@ func (e *busyError) Unwrap() error { return storage.ErrConflict }
 // The write is checked against the chambers above and below it first (see
 // prepare), and again within the Update (see writeGuard.check).
 func (cw *chamberWriter) write(ctx context.Context, req writeRequest, notes webhooks.Notes) (writeResult, error) {
-	switch req.Operation {
-	case PutOperation, PatchOperation:
-		if req.Body == nil {
-			return writeResult{}, errors.New("a PUT or PATCH needs a chamber")
-		}
-	case DeleteOperation:
-	default:
-		return writeResult{}, fmt.Errorf("cannot write a chamber with %s", req.Operation)
-	}
 	guard, err := cw.prepare(ctx, req)
 	if err != nil {
 		return writeResult{}, err

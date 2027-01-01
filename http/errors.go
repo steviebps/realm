@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/steviebps/realm/api"
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/pkg/storage"
 	"go.opentelemetry.io/otel/attribute"
@@ -193,7 +194,7 @@ func respondErr(ctx context.Context, w http.ResponseWriter, err error) {
 // Handlers respond with respondErr, which decides both.
 func writeError(ctx context.Context, w http.ResponseWriter, status int, msg string) {
 	errorCounter.Add(ctx, 1, metric.WithAttributes(attribute.Int("http.status_code", status)))
-	respondJSON(w, status, createResponseWithErrors(nil, []string{msg}))
+	respondJSON(w, status, api.HTTPErrorAndDataResponse{Errors: []string{msg}})
 }
 
 func chamberPath(r *http.Request, prefix string) (string, error) {
