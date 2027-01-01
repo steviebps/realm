@@ -239,6 +239,10 @@ change: it may send that view once, after a resume.
   the client should now know of: the root and each chamber below it, including
   those whose view cannot be built.
 
+A replica that is behind when the stream opens sends every change it hears of
+while it catches up, so the client may be sent views it already has, or all of
+them when one of those changes is at or above the root.
+
 From then on the stream is like any other, with one exception: it may send a
 view once although it did not change. The server has not read the views it
 left out, so the first time a write may have changed one, it sends it.
