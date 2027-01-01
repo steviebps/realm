@@ -201,6 +201,7 @@ Start it with `realm server --config realm.json`. Before you depend on it, read
 
 | To… | Read |
 |---|---|
+| Choose between realm, LaunchDarkly, Unleash, and Flagsmith | [Compare realm with other tools](docs/guide/compare.md) |
 | Write rules, rollouts, schedules, constraints, and kill switches | [Write flags](docs/guide/flags.md) |
 | Read flags in Go | [Go SDK](docs/guide/go-sdk.md) |
 | Read flags in Node, browsers, and React | [TypeScript SDK](sdk/typescript/README.md) |
