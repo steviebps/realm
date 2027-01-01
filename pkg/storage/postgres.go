@@ -221,7 +221,7 @@ func NewPostgresStorage(conf map[string]string) (Storage, error) {
 		return nil, fmt.Errorf("could not create postgres tables: %w", err)
 	}
 
-	p := &PostgresStorage{
+	return &PostgresStorage{
 		pool:   pool,
 		tracer: otel.Tracer("github.com/steviebps/realm"),
 		feed: newChangeFeed(feedConfig{
@@ -232,8 +232,7 @@ func NewPostgresStorage(conf map[string]string) (Storage, error) {
 			restarts:   feedReconnects,
 			age:        feedAgeGauge,
 		}),
-	}
-	return p, nil
+	}, nil
 }
 
 func postgresConfig(conf map[string]string) (*pgxpool.Config, error) {
@@ -379,8 +378,7 @@ func (p *PostgresStorage) Delete(ctx context.Context, logicalPath string) error 
 	return err
 }
 
-// List returns the names directly beneath prefix: "." when an entry exists at
-// prefix itself, and "<child>/" for each child that has entries.
+// List implements [Storage].
 func (p *PostgresStorage) List(ctx context.Context, prefix string) ([]string, error) {
 	ctx, span := p.tracer.Start(ctx, "PostgresStorage List", trace.WithAttributes(attribute.String("realm.postgres.prefix", prefix)))
 	defer span.End()
@@ -407,9 +405,6 @@ func (p *PostgresStorage) List(ctx context.Context, prefix string) ([]string, er
 	if err != nil {
 		recordError(span, err)
 		return nil, err
-	}
-	if names == nil {
-		names = []string{}
 	}
 	return names, nil
 }

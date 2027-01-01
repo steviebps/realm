@@ -57,6 +57,34 @@ func testBigCache(t testing.TB) Storage {
 	return s
 }
 
+// TestCancelledCallsFail checks that the local backends, which no client
+// library cancels for them, fail a call whose context is done and change
+// nothing.
+func TestCancelledCallsFail(t *testing.T) {
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	all := backends(t)
+	for _, name := range []string{"file", "boltdb", "bigcache"} {
+		s := all[name]
+		t.Run(name, func(t *testing.T) {
+			mustPut(t, s, "/kept/", `1`)
+			for call, do := range map[string]func() error{
+				"Get":    func() error { _, err := s.Get(done, "/kept/"); return err },
+				"List":   func() error { _, err := s.List(done, "/"); return err },
+				"Put":    func() error { return s.Put(done, StorageEntry{Key: "/kept/", Value: []byte(`2`)}) },
+				"Delete": func() error { return s.Delete(done, "/kept/") },
+			} {
+				if err := do(); !errors.Is(err, context.Canceled) {
+					t.Errorf("%s = %v, want context.Canceled", call, err)
+				}
+			}
+			if got := valueOf(t, s, "/kept/"); got != `1` {
+				t.Errorf("the entry is now %s, want it unchanged", got)
+			}
+		})
+	}
+}
+
 func TestDeleteMissingIsNotFound(t *testing.T) {
 	ctx := context.Background()
 	for name, s := range backends(t) {

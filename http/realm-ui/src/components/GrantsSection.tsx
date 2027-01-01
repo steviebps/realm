@@ -92,10 +92,10 @@ type Field = (typeof fields)[number]['name'];
 
 const noValues: Record<Field, string> = { emails: '', domains: '', githubOrgs: '', groups: '', paths: '' };
 
-/** The values a field lists, separated by commas or new lines. */
+/** The values a field lists, separated by commas. */
 const valuesOf = (text: string) =>
   text
-    .split(/[,\n]/)
+    .split(',')
     .map((v) => v.trim())
     .filter(Boolean);
 

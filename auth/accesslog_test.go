@@ -291,6 +291,10 @@ func TestAccessLogTampering(t *testing.T) {
 			}
 			writeHead(t, strg, logHead{Seq: 4, Hash: hashBody(storedBody(t, strg, 3))})
 		}, "chain", 4, 2, false},
+		{"a signed checkpoint without its state", func(t *testing.T, strg storage.Storage) {
+			writeEntry(t, strg, Entry{Seq: 4, Time: time.Now(), Actor: actorRealm, Kind: EntryCheckpoint}, authtest.Secret)
+			writeHead(t, strg, logHead{Seq: 4, Hash: hashBody(storedBody(t, strg, 4)), Checkpoint: 4})
+		}, "chain", 4, 2, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

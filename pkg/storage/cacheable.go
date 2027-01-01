@@ -327,7 +327,6 @@ func (c *CacheableStorage) fromCache(ctx context.Context, span trace.Span, key s
 		if span != nil {
 			span.RecordError(err, trace.WithAttributes(attribute.String("realm.cacheable.origin", "cache")))
 		}
-		// cache layer is expected to have missing records so let's only log other errors
 		if isNotFoundErr(err) {
 			logging.Ctx(ctx).DebugCtx(ctx).Str("key", key).Msg("cache miss")
 			if span != nil {
@@ -336,9 +335,6 @@ func (c *CacheableStorage) fromCache(ctx context.Context, span trace.Span, key s
 		} else {
 			logging.Ctx(ctx).DebugCtx(ctx).Str("key", key).Str("error", err.Error()).Msg("cache error")
 		}
-		return nil
-	}
-	if entry == nil {
 		return nil
 	}
 	if span != nil {

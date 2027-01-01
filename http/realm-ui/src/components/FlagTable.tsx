@@ -218,7 +218,7 @@ export const FlagRow = ({
             aria-expanded={open}
             aria-controls={panelId}
             onClick={() => setOpen(!open)}
-            className="group flex w-fit max-w-full cursor-pointer items-start gap-1 rounded text-left text-[17px] leading-snug font-semibold underline-offset-3 hover:underline"
+            className="flex w-fit max-w-full cursor-pointer items-start gap-1 rounded text-left text-[17px] leading-snug font-semibold underline-offset-3 hover:underline"
           >
             <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
             <span className="sr-only"> details</span>

@@ -39,9 +39,9 @@ type provider interface {
 	// authURL returns where to send the browser to sign in.
 	authURL(ctx context.Context, redirectURL, state, verifier, nonce string) (string, error)
 	// identify exchanges the callback's code for the user's identity.
-	// identify finishes a sign-in. readGroups says whether some grant
-	// names one of the provider's groups, without which a provider that
-	// must ask for them (GitHub, for teams) does not.
+	// readGroups says whether some grant names one of the provider's groups,
+	// without which a provider that must ask for them (GitHub, for teams)
+	// does not.
 	identify(ctx context.Context, redirectURL, code, verifier, nonce string, readGroups bool) (*Identity, error)
 	// allowsHostedDomain reports whether a user whose sign-in carried the
 	// hosted domain hd ("" when none) may still be signed in.

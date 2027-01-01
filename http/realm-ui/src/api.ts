@@ -76,7 +76,7 @@ const errorFrom = async (res: Response) => {
   }
 };
 
-export type RequestOptions<T> = {
+type RequestOptions<T> = {
   method?: 'GET' | 'POST' | 'DELETE';
   /** Sent as JSON. A POST also says who makes the change (see getActor). */
   body?: unknown;
@@ -89,7 +89,7 @@ export type RequestOptions<T> = {
  * What a request returned: the data in the response's envelope (undefined when it has none) or the fallback for its
  * status, its ETag, and its status.
  */
-export type Reply<T> = { data: T; etag: string | null; status: number };
+type Reply<T> = { data: T; etag: string | null; status: number };
 
 /**
  * Sends a request to realm's API. It returns the data the response carries, or the data `orElse` gives for its
@@ -118,12 +118,12 @@ export const request = async <T>(url: string, options: RequestOptions<T> = {}): 
     throw await errorFrom(res);
   }
   // a write's response may have no body, or a null one
-  const text = res.status === 204 ? '' : await res.text();
+  const text = await res.text();
   const envelope = text ? (JSON.parse(text) as { data?: T } | null) : null;
   return { data: envelope?.data as T, etag, status: res.status };
 };
 
-const apiURL = (route: string, path: string, query = '') =>
+const apiURL = (route: string, path: string, query: string) =>
   `/v1/${route}${encodePath(ensureTrailingSlash(path))}${query}`;
 const chamberURL = (path: string, query = '') => apiURL('chambers', path, query);
 const historyURL = (path: string, query = '') => apiURL('history', path, query);

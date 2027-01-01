@@ -10,10 +10,9 @@ export const Name = ({ children }: { children: React.ReactNode }) => (
 export const ChamberRef = ({ path, here }: { path: string; here: string }) =>
   path === here ? 'this chamber' : <Name>{path}</Name>;
 
-/** A link to the chamber at path, shown as its path after any children. */
-export const PathLink = ({ path, children }: { path: string; children?: React.ReactNode }) => (
+/** A link to the chamber at path, shown as its path. */
+export const PathLink = ({ path }: { path: string }) => (
   <Link to={chamberRoute(path)} className="link">
-    {children}
     <Name>{path}</Name>
   </Link>
 );

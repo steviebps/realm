@@ -77,8 +77,7 @@ type RealmConfig struct {
 	pathTemplate       *string
 	applicationVersion string
 	attributes         map[string]string
-	// pollingInterval is how often realm will refetch the chamber from the realm server
-	pollingInterval time.Duration
+	pollingInterval    time.Duration
 	// polling makes realm keep its chamber current only by polling, instead
 	// of a server-sent-events stream (with polling as an automatic fallback),
 	// the default
@@ -154,7 +153,7 @@ func WithPath(path string) RealmOption {
 // segments may be placeholders named after attributes, such as
 // "/prod/tenants/{tenantId}/{locationId}/".
 //
-// Realm reads (or, with WithStreaming, watches) every chamber below the
+// Realm watches (or, with WithStreaming(false), polls) every chamber below the
 // template's root: its literal prefix up to the first placeholder
 // ("/prod/tenants/"). A request gets the view of the deepest path, filling
 // placeholders in order from its attributes (as targeting clauses look them
@@ -242,7 +241,9 @@ func WithLogger(logger zerolog.Logger) RealmOption {
 	})
 }
 
-// NewRealm returns a new Realm struct that carries out all of the core features
+// NewRealm returns a Realm, which serves no flags until [Realm.Start]. It
+// returns an error without [WithHttpClient], without exactly one of [WithPath]
+// and [WithPathTemplate], or when the path or the template is invalid.
 func NewRealm(options ...RealmOption) (*Realm, error) {
 	cfg := RealmConfig{}
 
@@ -416,7 +417,7 @@ func (rlm *Realm) Stop() {
 // ever arrived from the server. It stays true after Stop, since flag reads
 // keep serving what arrived.
 func (rlm *Realm) Ready() bool {
-	return rlm.snap.loaded()
+	return rlm.views.loaded()
 }
 
 // Subscribe calls fn after the flags realm serves change: at the first load,
@@ -457,22 +458,6 @@ func (rlm *Realm) snapshotVersion() uint64 {
 	return rlm.views.currentVersion()
 }
 
-// refreshedAt returns when the snapshot last changed, or the zero time if it
-// never did.
-func (rlm *Realm) refreshedAt() time.Time {
-	return rlm.views.refreshedAt()
-}
-
-// pick returns the view flag reads with ec use (see snapshot.pick).
-func (rlm *Realm) pick(ec EvaluationContext) *ChamberEntry {
-	return rlm.snap.pick(ec)
-}
-
-// pinned returns the view NewContext pins (see snapshot.pinned).
-func (rlm *Realm) pinned() *ChamberEntry {
-	return rlm.snap.pinned()
-}
-
 // chamberFromContext returns the view pinned to ctx or, when it pins none,
 // the current chamber, or with a template the view the context's
 // EvaluationContext resolves to.
@@ -488,7 +473,7 @@ func (rlm *Realm) read(ctx context.Context) (*ChamberEntry, EvaluationContext) {
 	if c, _ := ctx.Value(pinKey{rlm}).(*ChamberEntry); c != nil {
 		return c, ec
 	}
-	return rlm.pick(ec), ec
+	return rlm.snap.pick(ec), ec
 }
 
 // NewContext pins the current chamber snapshot to ctx, so every flag read
@@ -498,7 +483,7 @@ func (rlm *Realm) read(ctx context.Context) (*ChamberEntry, EvaluationContext) {
 // A context holds a pin for each Realm that made one, and no Realm reads
 // another's.
 func (rlm *Realm) NewContext(ctx context.Context) context.Context {
-	return context.WithValue(ctx, pinKey{rlm}, rlm.pinned())
+	return context.WithValue(ctx, pinKey{rlm}, rlm.snap.pinned())
 }
 
 // ChamberPath returns the path of the chamber flag reads with ctx use: with
@@ -569,17 +554,14 @@ func (rlm *Realm) ValidUntil(ctx context.Context) time.Time {
 // The EvaluationContext is the context's, for every Realm that reads with it;
 // the pin is this Realm's (see NewContext).
 func (rlm *Realm) NewContextWithEvaluation(ctx context.Context, ec EvaluationContext) context.Context {
-	ctx = context.WithValue(ctx, pinKey{rlm}, rlm.pick(ec))
+	ctx = context.WithValue(ctx, pinKey{rlm}, rlm.snap.pick(ec))
 	return context.WithValue(ctx, EvaluationContextKey, ec)
 }
 
 // evaluationFromContext returns the EvaluationContext associated with ctx, or
 // the zero EvaluationContext (no targeting) when none is present.
 func evaluationFromContext(ctx context.Context) EvaluationContext {
-	ec, ok := ctx.Value(EvaluationContextKey).(EvaluationContext)
-	if !ok {
-		return EvaluationContext{}
-	}
+	ec, _ := ctx.Value(EvaluationContextKey).(EvaluationContext)
 	return ec
 }
 

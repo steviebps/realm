@@ -35,7 +35,6 @@ const io = (current: { value: LoadedChamber }, saved: Chamber[] = []): SessionIO
   },
   load: () => Promise.resolve(current.value),
   isConflict: (err) => err instanceof Conflict,
-  messageOf: (err) => (err instanceof Error ? err.message : String(err)),
 });
 
 const on = (value: boolean): Flag => ({ type: 'boolean', value });
@@ -184,6 +183,8 @@ test('overrideSeed keeps type, value, and targeting, and leaves the rest with th
     sealed: true,
   };
   assert.deepEqual(overrideSeed(parent), { type: 'number', value: 24, targeting: [{ value: 48 }] });
+  const paused: Flag = { type: 'number', value: 24, pausedTargeting: [{ value: 48 }] };
+  assert.deepEqual(overrideSeed(paused), paused);
 });
 
 test('rowActions hides edits for a sealed definition and offers pause only with rules', () => {

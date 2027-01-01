@@ -263,15 +263,12 @@ func (rlm *Realm) newView(path string, c *receivedChamber, rev uint64) *ChamberE
 // fully evaluate: a flag of an unknown type returns the caller's default, and
 // a rule with an unknown operator never matches.
 func (rlm *Realm) noteUnsupported(ctx context.Context, views ...subtreeView) {
-	var found map[string]string
+	found := make(map[string]string)
 	for _, v := range views {
 		if v.chamber == nil {
 			continue
 		}
 		for _, key := range v.chamber.unsupportedFlags() {
-			if found == nil {
-				found = make(map[string]string)
-			}
 			if _, ok := found[key]; !ok {
 				found[key] = v.path
 			}
@@ -302,7 +299,6 @@ func (rlm *Realm) noteUnsupported(ctx context.Context, views ...subtreeView) {
 // streamHandler applies what one stream sends: a single chamber, or a
 // subtree.
 type streamHandler interface {
-	// open opens the stream.
 	open(ctx context.Context) (*http.Response, error)
 	// answered handles an answer that is not an event stream, received while
 	// the snapshot was at version. It returns errNotStreaming when it applied
@@ -414,7 +410,6 @@ func (s *subtreeStream) chamber(ctx context.Context, id string, data []byte) err
 	return nil
 }
 
-// deleted applies a deleted event.
 func (s *subtreeStream) deleted(ctx context.Context, data []byte) error {
 	var e subtreeEntry
 	if err := json.Unmarshal(data, &e); err != nil {
@@ -479,7 +474,6 @@ func (s *subtreeStream) synced(data []byte) (err error) {
 	return err
 }
 
-// syncedData is the data of a synced event.
 type syncedData struct {
 	// Chambers is nil when the event does not count them.
 	Chambers *int   `json:"chambers"`

@@ -290,6 +290,32 @@ test('overriding an inherited flag starts from the parent’s definition', async
   await waitFor(() => assert.deepEqual(saved(server).body, { rules: { shared: { type: 'string', value: 'blue' } } }));
 });
 
+test('the editor suggests the attributes and seeds in use here and above, and the catalog’s attributes', async () => {
+  const rolledOut = (attribute: string, seed: string): Flag => ({
+    ...off,
+    targeting: [{ clauses: [{ attribute, op: 'in', values: ['x'] }], value: true, rollout: { percentage: 10, seed } }],
+  });
+  const server = new FakeRealm()
+    .seed({
+      '/': { rules: { theirs: rolledOut('plan', 'spring') } },
+      '/prod/': { rules: { ours: rolledOut('tier', 'autumn') } },
+    })
+    .install();
+  server.catalog = { floor: {} };
+  const { user } = await renderProd(server);
+  await user.click(screen.getByRole('button', { name: 'Edit ours' }));
+  const rule = within(await screen.findByRole('region', { name: 'Rule 1' }));
+  await user.click(rule.getAllByRole('button')[0]);
+  const suggested = (label: string) =>
+    Array.from(rule.getByLabelText<HTMLInputElement>(label).list?.options ?? [], (option) => option.value);
+  const attributes = suggested('Attribute');
+  assert.deepEqual(
+    ['floor', 'plan', 'tier', 'tenantId'].filter((name) => !attributes.includes(name)),
+    []
+  );
+  assert.deepEqual(suggested('Seed'), ['autumn', 'spring']);
+});
+
 test('the lifecycle filter shows the flags of one lifecycle', async () => {
   const server = new FakeRealm()
     .seed({
@@ -333,6 +359,11 @@ test('searching finds flags, own and inherited, by key, description, or owner', 
   await user.type(search, 'SEARCH');
   assert.deepEqual(shown(), ['banner', 'beta', 'search.ranking']);
   assert.ok(screen.getByRole('heading', { name: 'Defined here 1 of 2' }));
+
+  await user.clear(search);
+  await user.type(search, 'ranking');
+  assert.deepEqual(shown(), ['search.ranking']);
+  assert.ok(!screen.queryByText(/No flags here match/), 'an inherited flag that matches is a match');
 
   await user.clear(search);
   await user.type(search, 'gam');

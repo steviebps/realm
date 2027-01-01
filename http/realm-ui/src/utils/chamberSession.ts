@@ -6,6 +6,7 @@ import type { LoadedChamber } from '../api';
 import type { Chamber, Flag } from '../models/response';
 import { rulesOf, targetingPaused, withTargetingPaused } from './flags.ts';
 import { get, type Provenance, type Served } from './provenance.ts';
+import { messageOf } from './strings.ts';
 
 /** A change the user is reviewing before it is saved. */
 export type Proposal = {
@@ -42,11 +43,10 @@ export type SessionIO = {
   load: () => Promise<LoadedChamber>;
   /** Whether a save failed because the chamber changed since it was loaded (its ETag no longer matches). */
   isConflict: (err: unknown) => boolean;
-  messageOf: (err: unknown) => string;
 };
 
 /** What confirming a proposal led to. */
-export type Confirmed =
+type Confirmed =
   | { saved: true }
   /** Not saved: the proposal to show next, with why, or re-applied to the newer chamber a conflict loaded. */
   | { saved: false; proposal: Proposal; reloaded?: LoadedChamber };
@@ -62,7 +62,7 @@ export const confirm = async (proposal: Proposal, io: SessionIO): Promise<Confir
     return { saved: true };
   } catch (err) {
     if (!io.isConflict(err)) {
-      return { saved: false, proposal: { ...proposal, saving: false, error: io.messageOf(err) } };
+      return { saved: false, proposal: { ...proposal, saving: false, error: messageOf(err) } };
     }
   }
   let fresh: LoadedChamber;
@@ -74,7 +74,7 @@ export const confirm = async (proposal: Proposal, io: SessionIO): Promise<Confir
       proposal: {
         ...proposal,
         saving: false,
-        error: `Someone else changed this chamber, and loading their change failed: ${io.messageOf(err)}`,
+        error: `Someone else changed this chamber, and loading their change failed: ${messageOf(err)}`,
       },
     };
   }
@@ -142,14 +142,14 @@ export const checkAdd = (own: Chamber, prov: Provenance | null, typed: string): 
  * override shows until it sets its own, are left with the parent, so they keep following it.
  */
 export const overrideSeed = (flag: Flag): Flag => {
-  const seed: Flag = { type: flag.type, value: structuredClone(flag.value) };
-  if (flag.targeting) seed.targeting = structuredClone(flag.targeting);
-  if (flag.pausedTargeting) seed.pausedTargeting = structuredClone(flag.pausedTargeting);
+  const seed: Flag = { type: flag.type, value: flag.value };
+  if (flag.targeting) seed.targeting = flag.targeting;
+  if (flag.pausedTargeting) seed.pausedTargeting = flag.pausedTargeting;
   return seed;
 };
 
 /** What a row of the chamber's own flags lets the user do. */
-export type RowActions = {
+type RowActions = {
   /** The parent that seals the flag, when one does: this definition is not served and cannot change. */
   hiddenBy?: string;
   editable: boolean;
@@ -194,5 +194,5 @@ export const changes = {
     if (flag) setFlag(c, name, withTargetingPaused(flag, paused));
     return c;
   },
-  replace: (chamber: Chamber) => () => structuredClone(chamber),
+  replace: (chamber: Chamber) => () => chamber,
 };

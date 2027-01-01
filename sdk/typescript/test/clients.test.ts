@@ -1116,6 +1116,15 @@ describe('BrowserClient identify', () => {
     await client.identify({ key: 'u2' });
     expect(realm.requests.length).toBeGreaterThan(requests);
   });
+
+  it('reads a missing context as an empty one', async () => {
+    const realm = await setup();
+    const client = new BrowserClient({ address: realm.address, context: { key: 'u1' }, streaming: false });
+    cleanup.push(() => client.stop());
+    await client.start();
+    await client.identify(undefined as unknown as EvaluationContext);
+    expect(JSON.parse(defined(realm.requests.at(-1)).body)).toEqual({});
+  });
 });
 
 describe('contexts from JavaScript', () => {

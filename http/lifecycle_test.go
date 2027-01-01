@@ -21,6 +21,7 @@ import (
 
 	"github.com/steviebps/realm/auth"
 	"github.com/steviebps/realm/helper/logging"
+	"github.com/steviebps/realm/internal/evaluations/evaluationstest"
 	realm "github.com/steviebps/realm/pkg"
 	"github.com/steviebps/realm/pkg/storage"
 	"go.opentelemetry.io/otel"
@@ -604,6 +605,25 @@ func TestClientErrorsAreNotLoggedAsErrors(t *testing.T) {
 	got, _ = levels("/v1/chambers/missing/")
 	if got["error"] != 2 {
 		t.Errorf("storage failure logged %v, want the failure and the access line as errors", got)
+	}
+}
+
+// TestRequestsAreCounted checks that handler.counter counts every request,
+// whether it succeeds or fails.
+func TestRequestsAreCounted(t *testing.T) {
+	counted := func() (n int64) {
+		for _, dp := range evaluationstest.Points(t, "handler.counter") {
+			n += dp.Value
+		}
+		return n
+	}
+	before := counted()
+	h := newTestHandler(t)
+	for _, path := range []string{"/healthz", "/v1/chambers/missing/"} {
+		serve(t, h, http.MethodGet, path, nil)
+	}
+	if got := counted() - before; got != 2 {
+		t.Errorf("handler.counter rose by %d, want both requests", got)
 	}
 }
 

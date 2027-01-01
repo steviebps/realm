@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 )
 
 // Flag is a single feature flag: a typed default value plus an ordered list of
@@ -272,8 +271,8 @@ func (f *Flag) ValueFor(flagKey string, ec EvaluationContext) interface{} {
 // schedule of the flag is judged at one instant, as in the TypeScript SDK.
 func (f *Flag) resolve(flagKey string, ec EvaluationContext) (interface{}, int) {
 	for i, tr := range f.Targeting {
-		if tr.Schedule != nil && ec.at.IsZero() {
-			ec.at = time.Now()
+		if tr.Schedule != nil {
+			ec.at = ec.now()
 		}
 		if tr.Applies(flagKey, ec) {
 			return tr.Value, i

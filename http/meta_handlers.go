@@ -20,7 +20,6 @@ import (
 //	GET /v1/history/<path>?revision=<n>  → one revision including its chamber
 func handleHistory(meta *metaStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
 		ctx := r.Context()
 		fail := func(err error) { respondErr(ctx, w, err) }
 		if r.Method != http.MethodGet {
@@ -77,7 +76,6 @@ type catalogValues struct {
 // caller who may not read the catalog, with those of the values it sent.
 func handleCatalog(meta *metaStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
 		ctx := r.Context()
 		span := trace.SpanFromContext(ctx)
 

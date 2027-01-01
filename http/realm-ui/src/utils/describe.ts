@@ -23,7 +23,7 @@ const describeClause = (clause: Clause, catalog: Catalog) => {
   return `${clause.attribute} ${OPERATOR_LABELS[clause.op] ?? clause.op} ${values.join(', ')}`;
 };
 
-export const describeSchedule = ({ start, end }: Schedule) =>
+const describeSchedule = ({ start, end }: Schedule) =>
   [start && `from ${formatTime(start)}`, end && `until ${formatTime(end)}`].filter(Boolean).join(' ');
 
 /** A one-line, plain-language summary of a targeting rule. */
@@ -171,13 +171,13 @@ const nullRemoved = ({ inherits, unknown }: NullFlag, catalog: Catalog): FlagCha
  */
 export const diffChambers = (
   before: Chamber | null,
-  after: Chamber | null,
+  after: Chamber,
   catalog: Catalog,
   /** The flags the stored chamber writes as null, which before leaves out: saving after removes them. */
   nullFlags: NullFlag[] = []
 ): FlagChange[] => {
   const a = before?.rules ?? {};
-  const b = after?.rules ?? {};
+  const b = after.rules;
   const nulls = new Map(nullFlags.map((n) => [n.name, n]));
   const names = Array.from(new Set([...Object.keys(a), ...Object.keys(b), ...nulls.keys()])).sort();
   const changes: FlagChange[] = [];

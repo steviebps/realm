@@ -80,7 +80,7 @@ func scanTree(ctx context.Context, sc Scanner, root string, limit int) (paths, s
 			return nil, nil, err
 		}
 		rest, ok := strings.CutPrefix(key, root)
-		if !ok || (root == "/" && IsReservedPath(key)) {
+		if !ok || scanSkips(root, key) {
 			continue
 		}
 		p := root
@@ -158,12 +158,9 @@ func ReadLayer(ctx context.Context, s Storage, p string) (Layer, error) {
 
 // readLayerWith is ReadLayer, parsing what it reads with parse.
 func readLayerWith(ctx context.Context, s Storage, p string, parse func(string, *StorageEntry) Layer) (Layer, error) {
-	entry, err := s.Get(ctx, p)
-	if err != nil {
-		if isNotFoundErr(err) {
-			return Layer{Path: p}, nil
-		}
-		return Layer{}, err
+	entry, err := GetOptional(ctx, s, p)
+	if entry == nil || err != nil {
+		return Layer{Path: p}, err
 	}
 	return parse(p, entry), nil
 }
@@ -206,7 +203,7 @@ func ScanLayers(ctx context.Context, s Storage, paths []string) (layers map[stri
 // Scanner (see ScanLayers), and one read of s each otherwise. The
 // layers are held in memory together.
 func ReadLayers(ctx context.Context, s Storage, paths []string) (map[string]Layer, error) {
-	if layers, scanned, err := ScanLayers(ctx, s, paths); scanned || err != nil {
+	if layers, scanned, err := ScanLayers(ctx, s, paths); scanned {
 		return layers, err
 	}
 	layers := make(map[string]Layer, len(paths))

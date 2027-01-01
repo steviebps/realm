@@ -141,7 +141,7 @@ export interface Following {
   readonly started: Promise<void>;
   /**
    * Settles with the current state: as started does until the first load
-   * settles; after that, resolved once any data has reached the sink, and
+   * settles; after that, resolved once any data has reached the feed, and
    * otherwise rejected with the latest failure.
    */
   current(): Promise<void>;
@@ -182,7 +182,8 @@ export function endsStream(error: unknown): boolean {
   return error instanceof NotSubtreeError || error instanceof ResumeError;
 }
 
-// The constants below match the Go SDK's (pkg/refresh.go, pkg/realm.go).
+// The constants below match the Go SDK's (pkg/refresh.go,
+// internal/retry/retry.go, client/http.go).
 
 // The backoff after a transient failure: from a second, doubling up to 30.
 const initialBackoff = 1_000;
@@ -213,7 +214,7 @@ const streamRetryAfterFallback = 5 * 60_000;
 
 // The state the refresh loops of one follow share.
 interface FollowState {
-  // Whether data has reached the sink, and when it last did.
+  // Whether data has reached the feed, and when it last did.
   loaded: boolean;
   refreshed: number;
   // Why the latest refresh failed, unless one has succeeded since.
@@ -303,7 +304,7 @@ export class Transport {
     return `${this.#base}/v1/${route}${this.#path}${query}`;
   }
 
-  #init(init: RequestInit, accept: string, signal?: AbortSignal): RequestInit {
+  #init(init: RequestInit, accept: string, signal: AbortSignal): RequestInit {
     const headers = new Headers(init.headers);
     headers.set('Accept', accept);
     if (this.#token) headers.set('Authorization', `Bearer ${this.#token}`);
@@ -359,7 +360,7 @@ export class Transport {
         last[loop] = lasting;
         if (lasting.due()) this.report(error);
       },
-      refreshed: (loop) => current(loop),
+      refreshed: current,
       delivered: () => current('requests', 'stream'),
     };
   }

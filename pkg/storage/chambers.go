@@ -128,9 +128,25 @@ func (c *Chambers) Lineage(ctx context.Context, logicalPath string) (*Lineage, e
 	return lin, nil
 }
 
-// lineage is Lineage, untraced.
+// lineage is Lineage, untraced. It reads the chamber itself at logicalPath as
+// given, as a plain Get would.
 func (c *Chambers) lineage(ctx context.Context, logicalPath string) (*Lineage, error) {
-	return storedLineage(ctx, logicalPath, c.store.Get, c.cache.parseLayer, c.Layer, c.inheritable)
+	p, err := cleanChamberPath(logicalPath)
+	if err != nil {
+		return nil, err
+	}
+	return c.LineageFrom(ctx, func(ctx context.Context, q string) (Layer, error) {
+		if q != p {
+			return c.Layer(ctx, q)
+		}
+		entry, err := c.store.Get(ctx, logicalPath)
+		if err != nil {
+			return Layer{}, err
+		}
+		layer := c.cache.parseLayer(p, entry)
+		layer.Raw = entry.Value
+		return layer, nil
+	}, p)
 }
 
 // Layer returns the chamber stored at the canonical path p, as ReadLayer
