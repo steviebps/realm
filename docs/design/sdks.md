@@ -109,8 +109,10 @@ An application can ask to be told when what it reads changes. It is told:
 - not when the server sends again what the client holds, as it can at a
   reconnect, and not when only the revision changed
 
-A slow listener never delays a refresh. One that throws (or panics) ends only
-that call, and the SDK logs it.
+In Go, a slow listener never delays a refresh: each subscription has a goroutine
+of its own. In TypeScript, one that awaits doesn't either, but one that computes
+for long does, as it holds up the whole thread. A listener that throws (or
+panics) ends only that call, and the SDK logs it.
 
 ### Pins
 

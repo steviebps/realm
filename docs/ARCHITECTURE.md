@@ -536,8 +536,8 @@ together (`treeSubscription.Take`). See
 
 **Compression.** Subtree reads and watches are gzipped when the request's
 `Accept-Encoding` allows it (q-values honoured), with `Content-Encoding: gzip`;
-every subtree response, errors included, carries `Vary: Accept-Encoding`, and
-errors sent before the body are never compressed. Merged chambers repeat each
+every subtree response, except a 400, 401, or 403, carries
+`Vary: Accept-Encoding`, and errors sent before the body are never compressed. Merged chambers repeat each
 other, so a `/prod/` write fanning out to 500 views costs a stream about
 19 KB instead of 1.2 MB, for about 1.2 ms of CPU per stream at
 `flate.BestSpeed`. Every flush a subtree response makes (the read's every 64
