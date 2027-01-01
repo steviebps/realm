@@ -31,6 +31,7 @@ job's command:
 | `govulncheck` | `make vuln` |
 | `typescript sdk (…)` | `make sdk-test` |
 | `ui (and embedded build)` | `make ui-test`, then `make build-ui` |
+| `website` | `make site-test` |
 | `end to end` | `make e2e` |
 | `image` | `make docker` |
 | `analyze (…)`, `CodeQL` | the alert on the PR |

@@ -6,9 +6,11 @@ name: release
 #   - the container image, ghcr.io/<owner>/realm
 #   - the TypeScript SDK on npm, @steviebps/realm-sdk (when the repository
 #     variable NPM_PUBLISH is "true")
+#   - the website, realmflags.com (when the repository variable
+#     WEBSITE_PUBLISH is "true")
 # Only the newest release moves what users get by default ("Latest" on
-# GitHub, the cask, the latest image and npm tags), so an older line can
-# keep releasing. See docs/RELEASING.md.
+# GitHub, the cask, the latest image and npm tags, the website), so an older
+# line can keep releasing. See docs/RELEASING.md.
 
 on:
   push:
@@ -33,7 +35,8 @@ jobs:
       # Whether this is the highest release (not prerelease) of all, and of
       # its major version. A release of an older line (v1.4.3 after v2.0.0)
       # must not move what the newest release owns: the GitHub release
-      # marked latest, the Homebrew cask, and the latest image and npm tags.
+      # marked latest, the Homebrew cask, the latest image and npm tags, and
+      # the website.
       newest: ${{ steps.v.outputs.newest }}
       newest_in_major: ${{ steps.v.outputs.newest_in_major }}
       npm_tag: ${{ steps.v.outputs.npm_tag }}
@@ -165,3 +168,29 @@ jobs:
         run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version
       - name: Publish
         run: npm publish --access public --tag "${{ needs.version.outputs.npm_tag }}"
+
+  website:
+    needs: [ci, version]
+    # Published from the tag, so its guides describe the version people
+    # install. Skipped until the repository variable WEBSITE_PUBLISH is
+    # "true", which needs the site set up on Cloudflare (docs/RELEASING.md).
+    if: vars.WEBSITE_PUBLISH == 'true' && needs.version.outputs.newest == 'true'
+    # Its secrets publish the site. Set up as docs/RELEASING.md says, it
+    # withholds them until a reviewer approves the job.
+    environment: website
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: site/.node-version
+      - run: npm ci
+      - run: npm run build
+      - name: Publish
+        run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

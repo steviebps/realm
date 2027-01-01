@@ -1,0 +1,13 @@
+:root {
+  --sl-font: 'Atkinson Hyperlegible Next Variable';
+  --sl-font-mono: 'Atkinson Hyperlegible Mono Variable';
+  --sl-color-accent-low: #16275a;
+  --sl-color-accent: #2f6be0;
+  --sl-color-accent-high: #c3d6ff;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #dbe6fc;
+  --sl-color-accent: #1b55c4;
+  --sl-color-accent-high: #16306f;
+}
