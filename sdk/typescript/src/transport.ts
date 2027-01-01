@@ -4,11 +4,18 @@ import { readEvents, tooLarge } from './sse.js';
 
 /** Options shared by both clients. */
 export interface ClientOptions {
-  /** The realm server, for example `https://realm.example.com`. */
+  /**
+   * The realm server, for example `https://realm.example.com`. One behind a
+   * gateway can have a path, such as `https://gw.example.com/realm/`, which
+   * requests keep.
+   */
   address: string;
   /** An API key, sent as a bearer token. */
   token?: string;
-  /** The chamber to read, for example `/prod/checkout/`. Defaults to `/`. */
+  /**
+   * The chamber to read, for example `/prod/checkout/`. Defaults to `/`. The
+   * constructor throws a TypeError for one with a `..` segment.
+   */
   path?: string;
   /**
    * Keep values current with a server-sent event stream (the default), or
@@ -273,16 +280,22 @@ export class Transport {
       this.#onError = (e) => console.warn('[realm]', e.message);
       this.#onRecover = () => console.info('[realm] recovered: refreshing works again');
     }
+    const segments = canonicalPath(options.path ?? '/').split('/');
+    // URL would resolve it, and so read another chamber than the one named.
+    if (segments.includes('..')) {
+      throw new TypeError(`invalid path ${JSON.stringify(options.path)}: it has a ".." segment`);
+    }
     // canonical, with each segment escaped: "/prod/x%3Fy/"
-    this.#path = canonicalPath(options.path ?? '/')
-      .split('/')
-      .map(encodeURIComponent)
-      .join('/');
+    this.#path = segments.map(encodeURIComponent).join('/');
   }
 
   /** The URL of route for this chamber, with an optional query such as `?watch=true`. */
   url(route: 'chambers' | 'evaluate', query = ''): string {
-    return new URL(`/v1/${route}${this.#path}${query}`, this.#base).toString();
+    const url = new URL(this.#base);
+    url.pathname = `${url.pathname.replace(/\/$/, '')}/v1/${route}${this.#path}`;
+    url.search = query;
+    url.hash = '';
+    return url.toString();
   }
 
   #init(init: RequestInit, accept: string, signal?: AbortSignal): RequestInit {

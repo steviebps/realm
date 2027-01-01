@@ -797,9 +797,9 @@ Both clients take these options:
 
 | Option | Default | Description |
 |---|---|---|
-| `address` | required | The realm server, such as `https://realm.example.com`. |
+| `address` | required | The realm server, such as `https://realm.example.com`. One behind a gateway can have a path, such as `https://gw.example.com/realm/`. |
 | `token` | none | An API key, sent as a bearer token. |
-| `path` | required (`ServerClient`, unless `pathTemplate` is given), `/` (`BrowserClient`) | The chamber to read. Flags inherited from parent chambers are included. |
+| `path` | required (`ServerClient`, unless `pathTemplate` is given), `/` (`BrowserClient`) | The chamber to read. Flags inherited from parent chambers are included. A path with a `..` segment is refused. |
 | `streaming` | `true` | Receive changes over a server-sent event stream; `false` polls instead. |
 | `pollingInterval` | 15 min (server), 5 min (browser) | Milliseconds between polls when not streaming, or while the stream keeps failing. Each wait varies by up to a tenth either way. A value that isn't positive means the default; one under a second is raised to a second, as in the Go SDK. |
 | `requestTimeout` | 15 s | Milliseconds to wait for a response (or a stream's headers) before retrying; zero or less means the default. |

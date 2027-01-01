@@ -24,7 +24,8 @@ export interface ServerClientOptions extends ClientOptions {
   /**
    * The chamber to read, for example `/prod/checkout/`, or `/` for the root.
    * It is required unless pathTemplate is given: the constructor throws a
-   * TypeError without either, or for an empty one.
+   * TypeError without either, for an empty one, or for one with a `..`
+   * segment.
    */
   path?: string;
   /** Process-wide attributes, such as `environment`, used when a context does not set them. */

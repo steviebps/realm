@@ -132,12 +132,13 @@ export function RealmProvider({ client, context, children }: RealmProviderProps)
       providerUses.set(client, use);
     }
     use.count++;
+    const failed = (e: unknown) => {
+      if (active) setFailure({ client, contextKey, error: asError(e) });
+    };
     // identify re-evaluates a started client for a new context, and only
     // sets it on a stopped one, which start then evaluates for
-    if (keyed !== undefined) void client.identify(keyed);
-    client.start().catch((e: unknown) => {
-      if (active) setFailure({ client, contextKey, error: asError(e) });
-    });
+    if (keyed !== undefined) client.identify(keyed).catch(failed);
+    client.start().catch(failed);
     return () => {
       active = false;
       setFailure(undefined);
