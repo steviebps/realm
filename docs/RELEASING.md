@@ -8,6 +8,7 @@ One tag releases everything, at one version:
 | Homebrew cask | `steviebps/homebrew-realm` | GoReleaser |
 | Container image (`linux/amd64`, `linux/arm64`), with provenance and an SBOM | `ghcr.io/steviebps/realm` | `docker/build-push-action` |
 | TypeScript SDK, with npm provenance | [`@steviebps/realm-sdk`](https://www.npmjs.com/package/@steviebps/realm-sdk) | `npm publish`, once enabled (see [npm](#npm)) |
+| The website, for the newest release only | <https://realmflags.com> | Wrangler, once enabled (see [The website](#the-website)) |
 
 The archives and the image (in `/usr/share/doc/realm/`) also carry
 `THIRD_PARTY_NOTICES.md`: the licenses of the Go modules and UI packages built
@@ -17,8 +18,6 @@ running server serves the UI's part at `/ui/licenses.md`.
 Pushing a tag such as `v0.3.0` runs `.github/workflows/release.yml`. It runs
 every CI check again on the tagged commit (`ci.yml`), and only if they pass
 does it publish the artifacts above, in parallel.
-
-The website is not part of a release: see [The website](#the-website).
 
 ## Versions
 
@@ -201,17 +200,19 @@ version.
 
 ## The website
 
-Cloudflare builds `site/` and publishes it at <https://realmflags.com> on every
-push to `master`, so the guides there can be ahead of the last release. It
-builds a preview of every other branch.
-
-To set it up, once:
+The `website` job builds `site/` from the tag and publishes it at
+<https://realmflags.com>, so its guides describe the newest release, not
+`master`. A correction to a guide reaches the site with the next release. The
+job is skipped until the repository variable `WEBSITE_PUBLISH` is `true`. To
+turn it on:
 
 1. Add `realmflags.com` to a Cloudflare account, and use Cloudflare's name
    servers for it.
-2. Under Workers & Pages, create a Worker from this repository, named
-   `realmflags`, as `site/wrangler.jsonc` names it.
-3. In its build settings, set the root directory to `site`, the build command
-   to `npm run build`, and the deploy command to `npx wrangler deploy`. Leave
-   the build watch paths at their default, every file: the site is also made
-   of files outside `site/`.
+2. In Cloudflare, make an account API token from the **Edit Cloudflare
+   Workers** template, limited to that account and domain.
+3. In this repository, under Settings → Secrets and variables → Actions, add
+   the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and the
+   variable `WEBSITE_PUBLISH` with the value `true`.
+
+The next release publishes the site. `site/wrangler.jsonc` names the Worker
+and the domain, and Wrangler creates both.

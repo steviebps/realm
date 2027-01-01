@@ -3,8 +3,6 @@
   "name": "realmflags",
   "compatibility_date": "2026-12-01",
   "routes": [{ "pattern": "realmflags.com", "custom_domain": true }],
-  // The addresses pull requests are previewed at.
-  "preview_urls": true,
   "assets": {
     "directory": "./dist",
     "not_found_handling": "404-page"
