@@ -1,10 +1,11 @@
 import { byId } from './dom';
 import { drawField, ringAround, type Spot } from './field';
-import { describe, evaluate, firstPick, stores, type Controls } from './rollout';
+import { banner, describe, evaluate, firstPick, stores, type Controls } from './rollout';
 
 const field = byId('field', SVGSVGElement);
 const drawing = byId('drawing', SVGGElement);
 const ring = byId('ring', SVGCircleElement);
+const flag = byId('banner', HTMLElement);
 const percentage = byId('percentage', HTMLInputElement);
 const beta = byId('beta', HTMLInputElement);
 const targeting = byId('targeting', HTMLInputElement);
@@ -17,6 +18,7 @@ function read(): Controls {
 }
 
 function draw(): void {
+  if (spots.length) field.classList.remove('opening'); // or each new size would raise the flags again
   const { clientWidth: width, clientHeight: height } = field;
   field.setAttribute('viewBox', `0 0 ${width} ${height}`);
   const drawn = drawField(width, height, []); // show raises the flags
@@ -32,9 +34,9 @@ function show(): void {
 
   const words = describe(controls, has, pick);
   for (const [id, text] of Object.entries(words)) byId(id, HTMLElement).textContent = text;
-  byId('stripe', HTMLElement).style.width = words.rolled;
-  byId('rules', HTMLElement).classList.toggle('paused', !controls.targeting);
-  document.querySelectorAll<HTMLElement>('.beta-rule').forEach((e) => (e.hidden = !controls.beta));
+  const { share, classes } = banner(controls);
+  flag.style.setProperty('--share', String(share));
+  for (const [name, has] of Object.entries(classes)) flag.classList.toggle(name, has);
 
   field.setAttribute('aria-valuenow', String(pick + 1));
   field.setAttribute('aria-valuetext', `${words.store} ${words.verdict}`);
@@ -44,13 +46,17 @@ function show(): void {
 }
 
 field.addEventListener('click', (event) => {
-  const box = field.getBoundingClientRect();
-  const distances = spots.map(({ x, y, size }) =>
-    Math.hypot(x + size * 0.25 - (event.clientX - box.left), y - (event.clientY - box.top)),
-  );
-  pick = distances.indexOf(Math.min(...distances));
+  const hit = event.target instanceof Element && event.target.closest('.flag');
+  pick = hit ? [...drawing.querySelectorAll('.flag')].indexOf(hit) : nearest(event);
   show();
 });
+
+/** The store whose flag is the closest to where the visitor clicked. */
+function nearest(event: MouseEvent): number {
+  const box = field.getBoundingClientRect();
+  const distances = spots.map(({ x, y }) => Math.hypot(x - (event.clientX - box.left), y - (event.clientY - box.top)));
+  return distances.indexOf(Math.min(...distances));
+}
 
 const STEPS: Readonly<Record<string, number>> = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 };
 
@@ -63,6 +69,11 @@ field.addEventListener('keydown', (event) => {
   show();
 });
 
-for (const control of [percentage, beta, targeting]) control.addEventListener('input', show);
+for (const control of [percentage, beta, targeting]) {
+  control.addEventListener('input', () => {
+    field.classList.remove('opening'); // whose delays would hold back what the visitor changes
+    show();
+  });
+}
 // It also reports the size the field starts with.
 new ResizeObserver(draw).observe(field);

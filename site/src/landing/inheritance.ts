@@ -15,10 +15,10 @@ export interface Controls {
 /** A chamber, and the value it serves. */
 export interface Row {
   readonly path: string;
-  /** How many of the chambers shown it is below. */
-  readonly depth: number;
   readonly on: boolean;
   readonly sealed: boolean;
+  /** Whether the value is its own, rather than inherited. */
+  readonly own: boolean;
   /** Where the value comes from. */
   readonly why: string;
 }
@@ -27,16 +27,16 @@ export interface Row {
 export const initial: Controls = { on: true, override: true, sealed: false };
 
 /** The chambers under controls, parents first. */
-export function chambers({ on, override, sealed }: Controls): Row[] {
+export function chambers({ on, override, sealed }: Controls): [prod: Row, tenant: Row, location: Row, other: Row] {
   const overrides = override && !sealed;
-  const below = { on: overrides ? false : on, sealed: false, why: overrides ? 'from t-42' : 'from /prod' };
+  const below = { on: overrides ? false : on, sealed: false, own: false, why: overrides ? 'from t-42' : 'from /prod' };
   let tenant = below.why;
   if (overrides) tenant = 'defined here, overriding /prod';
   else if (override) tenant = 'sealed by /prod, so its own “off” is not served';
   return [
-    { path: '/prod/', depth: 0, on, sealed, why: sealed ? 'defined here, and sealed' : 'defined here' },
-    { path: '/prod/tenants/t-42/', depth: 1, ...below, why: tenant },
-    { path: '/prod/tenants/t-42/harbor-street/', depth: 2, ...below },
-    { path: '/prod/tenants/t-77/', depth: 1, on, sealed: false, why: 'from /prod' },
+    { path: '/prod/', on, sealed, own: true, why: sealed ? 'defined here, and sealed' : 'defined here' },
+    { path: '/prod/tenants/t-42/', ...below, own: overrides, why: tenant },
+    { path: '/prod/tenants/t-42/harbor-street/', ...below },
+    { path: '/prod/tenants/t-77/', on, sealed: false, own: false, why: 'from /prod' },
   ];
 }
