@@ -222,8 +222,6 @@ How many streams a server holds depends on how clients reach it. Set
 | Over HTTP/1.1, through a proxy that terminates TLS | 18,000 |
 | Over HTTP/2, each on its own connection | 9,000 |
 
-- To have a proxy share connections, set `certFile` and `keyFile`, and have it
-  speak HTTP/2 to realm's HTTPS port. realm offers HTTP/2 only over TLS.
 - Set `GOMEMLIMIT` a little below the container's memory limit, as a safety
   net: a server that stays near it spends much more CPU.
 - A change costs 20 to 80 µs of CPU per stream, and reaches 10,000 streams
@@ -231,10 +229,42 @@ How many streams a server holds depends on how clients reach it. Set
 
 See [Stream capacity](../capacity.md) for the measurements.
 
+### Behind a proxy
+
+realm's port takes HTTP/2 and HTTP/1.1, with TLS (`certFile` and `keyFile`) or
+without. Have your proxy speak HTTP/2 to it only if the proxy puts many streams
+on one connection. One that opens a connection for each stream takes more of
+realm's memory over HTTP/2 than over HTTP/1.1.
+
+- **Caddy** shares connections:
+
+  ```
+  reverse_proxy h2c://realm:8080
+  ```
+
+- **HAProxy** shares them only with `http-reuse always`. Set
+  `option http-no-delay` over HTTP/1.1 too: without it, HAProxy delays each
+  change by about 200 ms.
+
+  ```
+  backend realm
+    http-reuse always
+    option http-no-delay
+    server realm realm:8080 proto h2
+  ```
+
+- **nginx**: stay on HTTP/1.1. `proxy_http_version 2` came [without sharing
+  connections](https://blog.nginx.org/blog/nginx-open-source-1-29-3-and-1-29-4).
+- **Kubernetes**: [`appProtocol: kubernetes.io/h2c`](https://kubernetes.io/docs/concepts/services-networking/service/#application-protocol)
+  on the Service's port tells an ingress or gateway that supports it to speak
+  HTTP/2 without TLS. It must send to the pods themselves. A Service's cluster
+  IP spreads connections, not streams, so all the streams of a shared
+  connection would reach one pod.
+
 ## Limits
 
 Request bodies are limited to 4 MiB (evaluation contexts to 64 KiB, or 8 KiB for
-a stream). Request headers must arrive within 10 seconds, and the rest of a request within the
+a stream). Request headers must arrive within 10 seconds (2 minutes over HTTP/2), and the rest of a request within the
 10-second request timeout. A client has 60 seconds, from the start of its
 request, to take the response.
 

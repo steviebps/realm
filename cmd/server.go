@@ -173,6 +173,7 @@ func runServer(cmd *cobra.Command) error {
 		MaxHeaderBytes:    64 << 10,
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 		ErrorLog:          serverErrorLog(logger),
+		Protocols:         serverProtocols(),
 	}
 	if certs != nil {
 		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certs.GetCertificate}
@@ -208,6 +209,18 @@ func runServer(cmd *cobra.Command) error {
 		logger.ErrorCtx(ctx).Str("error", err.Error()).Msg("server did not shut down cleanly")
 	}
 	return nil
+}
+
+// serverProtocols returns net/http's defaults, and HTTP/2 without TLS: over
+// it, a proxy that terminates TLS can carry many watch streams on one
+// connection. Clients must start with HTTP/2: net/http ignores an Upgrade to
+// it, with which a request could slip past a proxy's rules.
+func serverProtocols() *http.Protocols {
+	p := new(http.Protocols)
+	p.SetHTTP1(true)
+	p.SetHTTP2(true)
+	p.SetUnencryptedHTTP2(true)
+	return p
 }
 
 // runInBackground starts run, and returns a function that ends it (its

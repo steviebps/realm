@@ -80,7 +80,7 @@ These go under `server` in the config file.
 |---|---|
 | `storage` | The storage backend. Refer to [Storage backends](#storage-backends). |
 | `options` | The settings of the storage backend. |
-| `port` | The HTTP port. Default: `8080`. |
+| `port` | The port, for HTTP/1.1 and HTTP/2. Default: `8080`. Refer to [Behind a proxy](production.md#behind-a-proxy). |
 | `inheritable` | If `true`, child chambers inherit the flags of their parents, up to the root chamber `/`. Default: `false` (`true` with `--dev`). |
 | `certFile`, `keyFile` | A TLS certificate and key. If you set both, the server uses HTTPS (TLS 1.2 or later). It checks the files every minute and loads a renewed certificate without a restart, and sends `Strict-Transport-Security`. |
 | `logLevel` | The minimum level logged: `debug`, `info` (default), `warn`, or `error`. `--debug` overrides it. |
