@@ -2,7 +2,7 @@ import type { Flag, LayerStatus, Lineage, WireChamber } from '../models/response
 import { ancestorsOf } from './path.ts';
 
 /** One chamber's definition of a flag. */
-export type Definition = { path: string; flag: Flag };
+type Definition = { path: string; flag: Flag };
 
 /**
  * A flag served at a chamber, where it comes from, the definitions it overrides (farther than its source), and the
@@ -23,8 +23,6 @@ export type StackEntry =
   | {
       kind: 'layer';
       path: string;
-      /** How many levels up: 1 for the parent. */
-      distance: number;
       status: LayerStatus;
       error?: string;
       /** How many flags it defines. */
@@ -36,7 +34,7 @@ export type StackEntry =
       /** The flags it defines that a farther chamber seals, hiding its definitions, sorted by key. */
       hidden: { name: string; by: string }[];
     }
-  | { kind: 'notInherited'; path: string; distance: number };
+  | { kind: 'notInherited'; path: string };
 
 export type Provenance = {
   /** Whether the server applies inheritance at all. */
@@ -52,7 +50,7 @@ export type Provenance = {
 };
 
 /** What a flag says about itself that its rows show. */
-export type About = 'description' | 'owner' | 'lifecycle';
+type About = 'description' | 'owner' | 'lifecycle';
 
 /**
  * What a flag says about key: its own, or else that of the nearest definition it overrides that says it, with that
@@ -71,7 +69,7 @@ export const aboutOf = (
 
 /** record[key] when record has its own key: a flag named "constructor" must not find Object.prototype's. */
 export const get = <T>(record: Record<string, T> | null | undefined, key: string): T | undefined =>
-  record && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+  record && Object.hasOwn(record, key) ? record[key] : undefined;
 
 /**
  * A flag a stored chamber writes as null, which writes now refuse. Unless a parent seals the flag, the chamber serves
@@ -144,17 +142,14 @@ export const provenance = (lineage: Lineage): Provenance => {
 
   const hides = (key: string, path: string) => get(hiddenAt, key)?.includes(path) === true;
 
-  // ancestorsOf is nearest first, so the index says how many levels up
-  const stack = ancestorsOf(layers[0].path).map((path, i): StackEntry => {
-    const distance = i + 1;
+  const stack = ancestorsOf(layers[0].path).map((path): StackEntry => {
     const at = indexOf.get(path);
     const layer = at === undefined ? undefined : layers[at];
-    if (!layer) return { kind: 'notInherited', path, distance };
+    if (!layer) return { kind: 'notInherited', path };
     const keys = Object.keys(layer.rules ?? {}).sort();
     return {
       kind: 'layer',
       path,
-      distance,
       status: layer.status,
       error: layer.error,
       defined: keys.length,

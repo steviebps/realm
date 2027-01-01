@@ -48,9 +48,9 @@ export const nextHour = (): Schedule => {
 };
 
 /** Whether a schedule has ended at now. */
-export const scheduleEnded = (schedule: Schedule, now = Date.now()): boolean =>
+export const scheduleEnded = (schedule: Schedule, now: number): boolean =>
   !!schedule.end && now >= Date.parse(schedule.end);
 
 /** Whether a rule with schedule applies at now: from its start until its end. */
-export const scheduleActive = (schedule: Schedule, now = Date.now()): boolean =>
+export const scheduleActive = (schedule: Schedule, now: number): boolean =>
   !scheduleEnded(schedule, now) && !(schedule.start && now < Date.parse(schedule.start));

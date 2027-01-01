@@ -22,8 +22,6 @@ const TYPE_KEYWORDS: Record<string, string[]> = {
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-const own = (o: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(o, key);
-
 /** Appends a member to a path: dotted when it is an identifier, quoted in brackets otherwise. */
 const joinPath = (at: string, name: string) => {
   if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) return `${at}[${JSON.stringify(name)}]`;
@@ -38,7 +36,7 @@ const describeValue = (v: unknown): string => {
 };
 
 /** A value a schema refuses: where in the value (empty for the value itself) and why. */
-export type ValueError = { path: string; reason: string };
+type ValueError = { path: string; reason: string };
 
 export const formatValueError = ({ path, reason }: ValueError) => (path ? `${path}: ${reason}` : reason);
 
@@ -73,7 +71,7 @@ export const jsonEqual = (a: unknown, b: unknown): boolean => {
   if (isObject(a) || isObject(b)) {
     if (!isObject(a) || !isObject(b)) return false;
     const keys = Object.keys(a);
-    return keys.length === Object.keys(b).length && keys.every((k) => own(b, k) && jsonEqual(a[k], b[k]));
+    return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && jsonEqual(a[k], b[k]));
   }
   return a === b;
 };
@@ -120,7 +118,7 @@ export const validate = (schema: Schema, value: unknown, at = ''): ValueError | 
     }
   } else if (isObject(value)) {
     for (const name of schema.required ?? []) {
-      if (!own(value, name)) return fail(`required property ${JSON.stringify(name)} is missing`);
+      if (!Object.hasOwn(value, name)) return fail(`required property ${JSON.stringify(name)} is missing`);
     }
     for (const name of Object.keys(value).sort()) {
       const property = get(schema.properties, name);
@@ -243,7 +241,7 @@ const parseSchema = (raw: unknown, at: string, implied: string): Parsed => {
   }
   if (s.additionalProperties === false) {
     for (const name of s.required ?? []) {
-      if (!s.properties || !own(s.properties, name)) {
+      if (!get(s.properties, name)) {
         return fail(
           `required property ${JSON.stringify(name)} is not in properties, and additionalProperties is false`
         );
