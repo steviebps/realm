@@ -2,6 +2,7 @@ package realm
 
 import (
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -31,8 +32,7 @@ type attempts struct {
 	// of them was logged, here or for the other attempts.
 	failures int
 	reported bool
-	// logged is when a failure was last logged, and cause the failureCause of
-	// the latest, logged or not.
+	// logged is when a failure was last logged, and cause its failureCause.
 	logged time.Time
 	cause  string
 }
@@ -64,15 +64,16 @@ func (l *refreshLog) setStreamOpen(open bool) {
 }
 
 // streamSilent is called when streams have delivered nothing for a while, and
-// reports whether to log that: a stream is open, so none has failed to say so.
-// That stream's failure, if it ends with one, is then not logged.
+// reports whether to log that: a stream is open, so no failure says so. That
+// stream's failure, if it ends with one, is then not logged, but a load's is.
 func (l *refreshLog) streamSilent(now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.streamOpen || l.streams.failures > 0 || now.Sub(l.silent) < retry.RepeatLogInterval {
+	if !l.streamOpen || now.Sub(l.silent) < retry.RepeatLogInterval {
 		return false
 	}
-	l.silent, l.streams.logged, l.streams.reported = now, now, true
+	l.silent = now
+	l.streams.logged, l.streams.cause, l.streams.reported = now, "", true
 	return true
 }
 
@@ -98,7 +99,6 @@ func (l *refreshLog) delivered() (int, bool) {
 // fail counts a failure. known says that it was logged for the other attempts.
 func (a *attempts) fail(now time.Time, cause string, known bool) (bool, int) {
 	a.failures++
-	a.cause = cause
 	if known {
 		a.reported = true
 		return false, a.failures
@@ -106,12 +106,12 @@ func (a *attempts) fail(now time.Time, cause string, known bool) (bool, int) {
 	if a.recent(now) {
 		return false, a.failures
 	}
-	a.logged, a.reported = now, true
+	a.logged, a.cause, a.reported = now, cause, true
 	return true, a.failures
 }
 
-// holds reports whether the attempts are failing with cause, and that they
-// fail was logged lately.
+// holds reports whether the attempts are failing, and that they fail with
+// cause was logged lately.
 func (a *attempts) holds(now time.Time, cause string) bool {
 	return a.failures > 0 && a.cause == cause && a.reported && a.recent(now)
 }
@@ -129,15 +129,14 @@ func (a *attempts) ok() (int, bool) {
 // failureCause names what err, a load's or a stream's, is about, so that a
 // failure both meet can be told from two. err's own text will not do: it says
 // which of them failed, and a network error's can name the request that met
-// it or the port it came from.
+// it or the port it came from. A lost server looks different to each attempt
+// (an open stream is cut or goes quiet, and the next is refused or times out),
+// so all of that is one cause.
 func failureCause(err error) string {
 	if e, ok := errors.AsType[*statusError](err); ok {
 		return e.Error()
 	}
-	if e, ok := errors.AsType[net.Error](err); ok {
-		if e.Timeout() {
-			return "timeout"
-		}
+	if _, ok := errors.AsType[net.Error](err); ok || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, errStreamIdle) {
 		return "unreachable"
 	}
 	for inner := errors.Unwrap(err); inner != nil; inner = errors.Unwrap(err) {

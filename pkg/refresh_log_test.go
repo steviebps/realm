@@ -1,8 +1,11 @@
 package realm
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -11,6 +14,8 @@ import (
 // are logged when they follow one another.
 func TestRefreshLog(t *testing.T) {
 	refused := &statusError{code: 503, status: "503 Service Unavailable"}
+	revoked := &statusError{code: 401, status: "401 Unauthorized"}
+	down := &url.Error{Op: "Get", URL: "http://realm.test", Err: errors.New("connection refused")}
 	type step struct {
 		name string
 		do   func(l *refreshLog, now time.Time) bool
@@ -36,11 +41,22 @@ func TestRefreshLog(t *testing.T) {
 			return log
 		}, log}
 	}
+	silent := func(log bool) step {
+		return step{"a silent stream", func(l *refreshLog, now time.Time) bool {
+			l.setStreamOpen(true)
+			defer l.setStreamOpen(false)
+			return l.streamSilent(now)
+		}, log}
+	}
 	tests := []struct {
 		name  string
 		steps []step // ten seconds apart
 	}{
-		{"an outage that cuts an open stream", []step{stream(io.ErrUnexpectedEOF, true), stream(refused, false), load(refused, false), load(nil, true)}},
+		{"an outage that cuts an open stream", []step{stream(io.ErrUnexpectedEOF, true), stream(down, false), load(down, false), load(nil, true)}},
+		{"a network that goes quiet", []step{stream(errStreamIdle, true), stream(context.DeadlineExceeded, false), load(context.DeadlineExceeded, false)}},
+		{"a key refused after another failure", []step{stream(refused, true), stream(revoked, false), load(revoked, true)}},
+		{"an outage after a silent stream", []step{silent(true), stream(errStreamIdle, false), load(down, true), stream(down, false)}},
+		{"a stream that opens silent after a failure", []step{stream(io.ErrUnexpectedEOF, true), silent(true), silent(false)}},
 		{"a server that comes and goes", []step{
 			load(refused, true), stream(nil, true),
 			stream(refused, true), stream(nil, true),
