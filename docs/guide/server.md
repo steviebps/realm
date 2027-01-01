@@ -56,7 +56,7 @@ know, so a misspelled one is never ignored.
 
 ## Where realm finds its config
 
-Every command (`server` and `client`) uses the first of:
+`realm server`, `realm client`, and `realm health` use the first of:
 
 1. `--config <file>`
 2. `$REALM_CONFIG`

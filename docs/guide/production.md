@@ -83,8 +83,9 @@ As it starts, the server asks one member, and stops when that one is older.
 - etcd caps each transaction at `--max-txn-ops` operations (128 by default) and
   each request at `--max-request-bytes` (1.5 MiB). Deleting a chamber together
   with the chambers below it takes three operations per chamber, or four once
-  its history is full (200 edits). By default, a tree of more than 32 to 42
-  chambers needs deleting in parts, or a higher limit. realm sends at most 2 MiB
+  its history is full (200 edits), and one more for each
+  [webhook](cached-pages.md) that hears of it. By default, a tree of more than
+  about 30 to 40 chambers needs deleting in parts, or a higher limit. realm sends at most 2 MiB
   in one request, even when `--max-request-bytes` is higher. A change over any
   of these is refused with 413, and nothing is written.
 - If the cluster compacts away revisions a replica's watch still needed, every
@@ -237,19 +238,22 @@ metrics:
 
 | Metric | What it says |
 |---|---|
+| `http.server.request.duration` | How long requests took, by method and status. Probes and streams are left out. |
+| `handler.counter` | Requests, probes and streams included. |
+| `handler.error.counter` | Requests answered with an error, by `http.status_code`. |
 | `realm.server.streams.active` | Streams open now. |
 | `realm.server.streams.resumes` | Subtree streams that a client asked to continue from where it was, by `outcome`: `resumed`, `behind` (told to try again), or why it was sent everything. |
 | `realm.postgres.feed.age`, `realm.etcd.feed.age` | Seconds since the server last had every change. Past 30, `/readyz` fails. |
 | `realm.postgres.feed.reconnects`, `realm.etcd.feed.restarts` | Times the change feed was lost, and started again. |
 | `realm.webhook.calls` | Webhook calls, by webhook and outcome. |
-| `realm.webhook.pending.age` | Seconds that a webhook's oldest unannounced change has waited. It grows while the website cannot be reached. |
+| `realm.webhook.pending.age` | Seconds since the server first saw the oldest change a webhook has yet to announce. It grows while the website cannot be reached. |
 | `realm.access.log.failures` | Entries of [the access log](../design/auth.md#the-access-log) that failed their checks, by `reason`. Look into any. |
 | `realm.flag.evaluations` | Flags the evaluation endpoint serves, by flag and the rule that served them (see [Measure who got what](go-sdk.md#measure-who-got-what)). A stream counts its first event, then a flag only when another rule serves it. |
 
 ## Streams
 
 - Beyond `maxStreams`, new streams get 503 and clients retry with backoff.
-- Streams close after about 20 to 25 minutes and clients reconnect, so a
+- Streams close after 20 to 25 minutes and clients reconnect, so a
   revoked key or expired session loses its stream within that time.
 - A stream whose client takes over 30 seconds to accept an event is closed.
 - When storage fails, streams stay open and retry with backoff; clients keep

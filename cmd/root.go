@@ -23,8 +23,8 @@ var Version = "development"
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
 	Use:               "realm",
-	Short:             "Local and remote configuration management",
-	Long:              `CLI for managing application configuration of local and remote JSON files`,
+	Short:             "Feature flags and configuration, served over HTTP",
+	Long:              `Runs a realm server, and reads and changes the flags of one.`,
 	PersistentPreRunE: persistentPreRunE,
 	DisableAutoGenTag: true,
 	Version:           Version,

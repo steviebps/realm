@@ -5,10 +5,11 @@ day-to-day workflow, and the conventions the codebase follows.
 
 ## Prerequisites
 
-- **Go** 1.27.3+, the version `go.mod` requires (CI uses the same).
+- **Go** 1.27.3+, the version `go.mod` requires.
 - **Node** and npm, for the web UI (`http/realm-ui`), the TypeScript SDK
   (`sdk/typescript`), the website (`site`), and `make e2e`: a current release of a line CI runs
-  (each job's `node-version` in `.github/workflows/ci.yml`).
+  (each job's `node-version` in `.github/workflows/ci.yml`; the website's is in
+  `site/.node-version`).
 - Nothing to install for `make lint`: the first time, it builds the
   golangci-lint version in `.golangci-lint-version`, the one CI runs, into
   `.bin/` (about a minute).
@@ -122,15 +123,14 @@ backend, a route) are in `.claude/skills/`:
 - Document the change in its guide (`docs/guide/`). The README is for someone
   new to realm, and stays within 250 lines.
 - Ensure `make test-race` and `make lint` are green.
-- CI (`.github/workflows/ci.yml`) must be green: the Go tests on three
-  operating systems, the storage backends, lint, the TypeScript SDK, the UI,
-  and an end-to-end run. Its `ci-ok` job passes only when every job in its
-  `needs` list has. `codeql-analysis.yml` and `docker.yml` run beside it.
+- CI (`.github/workflows/ci.yml`) must be green: its `ci-ok` job passes only
+  when every job in its `needs` list has. `codeql-analysis.yml` and
+  `docker.yml` run beside it.
 - Releases: see [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Where to start
 
-`docs/ARCHITECTURE.md` has a "Path to LaunchDarkly parity" table listing the
-capabilities not built yet, such as recurring schedules. Those are good first
-contributions, and the seams for several already exist. SDKs are added one
-language at a time: [Goals](docs/GOALS.md#what-comes-first) says which is next.
+The table [Path to LaunchDarkly
+parity](docs/ARCHITECTURE.md#path-to-launchdarkly-parity) marks what is not
+built yet "Next": good places to start. SDKs are added one language at a time: [Goals](docs/GOALS.md#what-comes-first) says
+which is next.

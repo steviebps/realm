@@ -4,7 +4,7 @@
     "title": "realm",
     "version": "1",
     "summary": "Feature flags in hierarchical chambers, served over HTTP.",
-    "description": "The HTTP API of a realm server. Flags live in chambers, at paths such as `/prod/web/`; a chamber inherits the flags of the chambers above it. The JSON types are defined by the wire schema, `realm.schema.json`, served beside this document at `/v1/realm.schema.json`, which this document refers to.\n\nSuccessful responses wrap their value as `{\"data\": …}`; failures carry `{\"errors\": [messages]}`. Server errors (500) carry only a generic message. Every response under `/v1/`, and of `/healthz` and `/readyz`, links to this document with `Link: </v1/openapi.json>; rel=\"describedby\"`, and carries an `X-Request-Id` (echoing a valid one the request sent).\n\nOperations need an API key or a session, except those whose `security` allows none (`[{}]`): health, readiness, this contract and its reference (`/v1/docs`), sign-in, and `/v1/auth/me`. A server without an `auth` config takes every request without credentials. Invalid credentials are refused (401) on every route.\n\nWrites are strict and reads are lenient: a write is refused when the wire schema would refuse it (and for more, see docs/ARCHITECTURE.md), while SDKs read chambers a newer server writes, so a response of a newer server may fail this document's schemas and still be read.\n\nStreams are server-sent events (`text/event-stream`), described by each response's `itemSchema` as OpenAPI 3.2 models events: `event`, `data` (JSON, as `contentSchema` describes), and `id`. Streams send a comment (`: ping`) every 30 seconds, never send `retry`, do not read `Last-Event-ID`, and close after 20 to 25 minutes, or sooner when the server shuts down, when clients reconnect.",
+    "description": "The HTTP API of a realm server. Flags live in chambers, at paths such as `/prod/web/`; a chamber inherits the flags of the chambers above it. The JSON types are defined by the wire schema, `realm.schema.json`, served beside this document at `/v1/realm.schema.json`, which this document refers to.\n\nSuccessful responses wrap their value as `{\"data\": …}`; failures carry `{\"errors\": [messages]}`. Server errors (500) carry only a generic message, except that a chamber that cannot be parsed is named, with the reason, to a caller who may read it. Every response under `/v1/`, and of `/healthz` and `/readyz`, links to this document with `Link: </v1/openapi.json>; rel=\"describedby\"`, and carries an `X-Request-Id` (echoing a valid one the request sent).\n\nOperations need an API key or a session, except those whose `security` allows none (`[{}]`): health, readiness, this contract and its reference (`/v1/docs`), sign-in, and `/v1/auth/me`. A server without an `auth` config takes every request without credentials. Invalid credentials are refused (401) on every route.\n\nWrites are strict and reads are lenient: a write is refused when the wire schema would refuse it (and for more, see docs/ARCHITECTURE.md), while SDKs read chambers a newer server writes, so a response of a newer server may fail this document's schemas and still be read.\n\nStreams are server-sent events (`text/event-stream`), described by each response's `itemSchema` as OpenAPI 3.2 models events: `event`, `data` (JSON, as `contentSchema` describes), and `id`. Streams send a comment (`: ping`) every 30 seconds, never send `retry`, do not read `Last-Event-ID`, and close after 20 to 25 minutes, or sooner when the server shuts down, when clients reconnect.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -25,7 +25,7 @@
     },
     {
       "name": "auth",
-      "description": "Sign-in, the caller, and API keys. The sign-in and key routes exist only when the server's config has an `auth` section."
+      "description": "Sign-in, the caller, API keys, stored grants, and the access log. All but `/v1/auth/me` exist only when the server's config has an `auth` section."
     },
     {
       "name": "operations",
@@ -466,6 +466,9 @@
                   }
                 }
               }
+            },
+            "400": {
+              "$ref": "#/components/responses/BadRequest"
             },
             "401": {
               "$ref": "#/components/responses/Unauthorized"
@@ -1138,7 +1141,7 @@
             }
           },
           "403": {
-            "description": "The config grants this identity no role.",
+            "description": "Neither the config nor a stored grant gives this identity a role.",
             "content": {
               "text/html": {
                 "schema": {
@@ -1495,7 +1498,7 @@
         ],
         "operationId": "readAccessLog",
         "summary": "Read the access log",
-        "description": "Admins only. The log of every access change (an API key created or revoked, a config loaded, a checkpoint), newest first, a page at a time. Its entries never show keys' hashes. It says whether the log failed its checks, which refuses access changes until an admin repairs it, and whether entries a fallback key signed wait for an admin to confirm them.",
+        "description": "Admins only. The log of every access change (an API key created or revoked, a grant stored or removed, a config loaded, a checkpoint), newest first, a page at a time. Its entries never show keys' hashes. It says whether the log failed its checks, which refuses access changes until an admin repairs it, and whether entries a fallback key signed wait for an admin to confirm them.",
         "parameters": [
           {
             "name": "before",
@@ -1677,7 +1680,7 @@
         ],
         "operationId": "ready",
         "summary": "Readiness",
-        "description": "Whether the server should receive traffic: its storage answers (checked at most once a second), and it is not shutting down.",
+        "description": "Whether the server should receive traffic: its storage answers (checked at most once a second), its change feed is current on `postgres` and `etcd`, and it is not shutting down.",
         "security": [
           {}
         ],
@@ -2547,7 +2550,7 @@
             "format": "date-time"
           },
           "actor": {
-            "description": "Who made the change, as chamber history names it: `config` for a config loaded, or what it set off, and `realm` for what realm does by itself.",
+            "description": "Who made the change, as chamber history names it: `config` for a config loaded, and `realm` for what realm does by itself.",
             "type": "string"
           },
           "kind": {
@@ -3309,7 +3312,7 @@
         }
       },
       "Conflict": {
-        "description": "A chamber above cannot be parsed, so chambers below it cannot be written until it is fixed; or the chamber kept changing under the write.",
+        "description": "A chamber above cannot be parsed, so chambers below it cannot be written, only deleted, until it is fixed; or the chamber kept changing under the write.",
         "content": {
           "application/json": {
             "schema": {

@@ -22,7 +22,8 @@ import (
 )
 
 // The access log records every change to who may do what: an API key
-// created or revoked, a config loaded. It is append-only: each entry is
+// created or revoked, a grant stored or removed, a config loaded. It is
+// append-only: each entry is
 // stored under its own key (entryKey), holds the hash of the entry before
 // it and a signature, with the key realm derives from auth.secret, so that
 // someone who can only write the storage cannot add to the log, change it,
