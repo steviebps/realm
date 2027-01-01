@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -128,16 +129,65 @@ func writeEntry(t *testing.T, strg storage.Storage, e Entry, secret string) {
 	writeHead(t, strg, logHead{Seq: e.Seq, Hash: hashBody(body)})
 }
 
-// writeHead stores head as the log's head.
-func writeHead(t *testing.T, strg storage.Storage, head logHead) {
+// noEntrysHash is a hash no entry has.
+var noEntrysHash = hashBody([]byte("no entry of the log"))
+
+// plant stores the unsigned entry of planted at seq, as the log's newest.
+func plant(t *testing.T, strg storage.Storage, seq uint64) {
+	t.Helper()
+	writeEntry(t, strg, Entry{Seq: seq, Time: time.Now(), Actor: "attacker", Kind: EntryKeyCreated, Key: &planted}, "")
+}
+
+// headOf returns the log's head, as a server of it reads it.
+func headOf(t *testing.T, a *Authenticator) logHead {
+	t.Helper()
+	head, err := a.AccessLog().readHead(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *head
+}
+
+func headJSON(t *testing.T, head logHead) []byte {
 	t.Helper()
 	b, err := json.Marshal(head)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := strg.Put(context.Background(), storage.StorageEntry{Key: accessKey, Value: b}); err != nil {
+	return b
+}
+
+// putHead stores value where the log's head is, or deletes the head when value
+// is nil.
+func putHead(t *testing.T, strg storage.Storage, value []byte) {
+	t.Helper()
+	var err error
+	if value == nil {
+		err = strg.Delete(context.Background(), accessKey)
+	} else {
+		err = strg.Put(context.Background(), storage.StorageEntry{Key: accessKey, Value: value})
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// checkKeys checks that a, called name, accepts the key good and refuses the
+// key revoked.
+func checkKeys(t *testing.T, name string, a *Authenticator, good, revoked string) {
+	t.Helper()
+	if _, err := a.Keys().Verify(context.Background(), good); err != nil {
+		t.Errorf("%s: the good key: %v", name, err)
+	}
+	if _, err := a.Keys().Verify(context.Background(), revoked); err == nil {
+		t.Errorf("%s accepts the revoked key", name)
+	}
+}
+
+// writeHead stores head as the log's head.
+func writeHead(t *testing.T, strg storage.Storage, head logHead) {
+	t.Helper()
+	putHead(t, strg, headJSON(t, head))
 }
 
 // plantedSecret and plantedToken belong to planted, a key someone wrote
@@ -499,25 +549,17 @@ func TestAccessLogDamagedHead(t *testing.T) {
 	ctx := context.Background()
 	cfg := Config{}
 	create := NewKeyRequest{Name: "x", Access: AccessRead}
-	wrong := hashBody([]byte("no entry of the log"))
-	marshal := func(head logHead) string {
-		b, err := json.Marshal(head)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
-	}
 
 	// Each case starts from a log of a config loaded (1), two keys created
 	// (2, 3), and the first of them revoked (4).
 	tests := []struct {
 		name   string
-		damage func(head logHead) string
+		damage func(head logHead) []byte
 	}{
-		{"another hash", func(head logHead) string { head.Hash = wrong; return marshal(head) }},
-		{"an earlier entry's number", func(head logHead) string { head.Seq = 3; return marshal(head) }},
-		{"no entry's number", func(head logHead) string { head.Seq = 0; return marshal(head) }},
-		{"not JSON", func(head logHead) string { return marshal(head)[1:] }},
+		{"another hash", func(head logHead) []byte { head.Hash = noEntrysHash; return headJSON(t, head) }},
+		{"an earlier entry's number", func(head logHead) []byte { head.Seq = 3; return headJSON(t, head) }},
+		{"no entry's number", func(head logHead) []byte { head.Seq = 0; return headJSON(t, head) }},
+		{"not JSON", func(head logHead) []byte { return headJSON(t, head)[1:] }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -537,23 +579,8 @@ func TestAccessLogDamagedHead(t *testing.T) {
 			// it next reads the log once it is repaired
 			idle := startServer(t, strg, cfg)
 
-			head, err := running.AccessLog().readHead(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := strg.Put(ctx, storage.StorageEntry{Key: accessKey, Value: []byte(tt.damage(*head))}); err != nil {
-				t.Fatal(err)
-			}
+			putHead(t, strg, tt.damage(headOf(t, running)))
 
-			checkKeys := func(name string, a *Authenticator) {
-				t.Helper()
-				if _, err := a.Keys().Verify(ctx, goodToken); err != nil {
-					t.Errorf("%s: the good key: %v", name, err)
-				}
-				if _, err := a.Keys().Verify(ctx, revokedToken); err == nil {
-					t.Errorf("%s accepts the revoked key", name)
-				}
-			}
 			checkDamaged := func(name string, a *Authenticator) {
 				t.Helper()
 				// the same on every read, not only the first
@@ -562,7 +589,7 @@ func TestAccessLogDamagedHead(t *testing.T) {
 						t.Errorf("%s: Problem = %+v, want chain at entry 5, after the newest", name, p)
 					}
 				}
-				checkKeys(name, a)
+				checkKeys(t, name, a, goodToken, revokedToken)
 				if page := logOf(t, a); len(page.Entries) != 4 || slices.ContainsFunc(page.Entries, func(e LoggedEntry) bool { return e.Ignored }) {
 					t.Errorf("%s: entries = %+v, want all 4, none ignored", name, page.Entries)
 				}
@@ -578,7 +605,7 @@ func TestAccessLogDamagedHead(t *testing.T) {
 			if p := refreshed(t, running).Problem(); p == nil || p.Reason != "rollback" || p.Seq != 4 {
 				t.Errorf("a running server: Problem = %+v, want a rollback from entry 4", p)
 			}
-			checkKeys("a running server", running)
+			checkKeys(t, "a running server", running, goodToken, revokedToken)
 
 			e, err := started.AccessLog().Repair(ctx, "admin@example.com")
 			if err != nil {
@@ -594,7 +621,7 @@ func TestAccessLogDamagedHead(t *testing.T) {
 				if p := refreshed(t, a).Problem(); p != nil {
 					t.Errorf("%s: Problem = %+v after the repair", name, p)
 				}
-				checkKeys(name, a)
+				checkKeys(t, name, a, goodToken, revokedToken)
 			}
 			if _, _, err := other.Keys().Create(ctx, create, "admin@example.com"); err != nil {
 				t.Errorf("Create after the repair: %v", err)
@@ -610,7 +637,7 @@ func TestAccessLogDamagedHead(t *testing.T) {
 		if _, err := a.AccessLog().Repair(ctx, "admin@example.com"); err != nil {
 			t.Fatal(err)
 		}
-		writeHead(t, strg, logHead{Seq: 3, Hash: wrong, Checkpoint: 3})
+		writeHead(t, strg, logHead{Seq: 3, Hash: noEntrysHash, Checkpoint: 3})
 		started := startServer(t, strg, cfg)
 		if p := refreshed(t, started).Problem(); p == nil || p.Reason != "chain" || p.Seq != 4 {
 			t.Errorf("Problem = %+v, want chain at entry 4", p)
@@ -620,6 +647,399 @@ func TestAccessLogDamagedHead(t *testing.T) {
 		}
 		if p := startServer(t, strg, cfg).AccessLog().Problem(); p != nil {
 			t.Errorf("Problem = %+v after the repair", p)
+		}
+	})
+}
+
+// TestAccessLogDamagedHeadPastFailures checks that a damaged head brings back
+// no revoked key when the log holds entries that fail their checks, which a
+// server passes by only from a checkpoint after them: the head names the
+// newest, and is not signed.
+func TestAccessLogDamagedHeadPastFailures(t *testing.T) {
+	ctx := context.Background()
+	admin := "admin@example.com"
+	// createKeys creates two keys, and returns the second's token, then the
+	// first's with its ID: the key to revoke.
+	createKeys := func(t *testing.T, a *Authenticator) (good, revoked, id string) {
+		t.Helper()
+		create := NewKeyRequest{Name: "x", Access: AccessRead}
+		k, revoked, err := a.Keys().Create(ctx, create, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, good, err = a.Keys().Create(ctx, create, admin); err != nil {
+			t.Fatal(err)
+		}
+		return good, revoked, k.ID
+	}
+	revoke := func(t *testing.T, a *Authenticator, id string) {
+		t.Helper()
+		if err := a.Keys().Revoke(ctx, id, admin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repair := func(t *testing.T, a *Authenticator) LoggedEntry {
+		t.Helper()
+		e, err := a.AccessLog().Repair(ctx, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	failAndRepair := func(t *testing.T, strg storage.Storage, a *Authenticator) {
+		t.Helper()
+		plant(t, strg, headOf(t, a).Seq+1)
+		repair(t, a)
+	}
+	// rotate starts a log with one secret and confirms its entries with
+	// another, and returns the config of a server that holds only that one.
+	rotate := func(t *testing.T, strg storage.Storage, start func(a *Authenticator)) Config {
+		t.Helper()
+		oldSecret, newSecret := authtest.NewSecret(t), authtest.NewSecret(t)
+		start(startServer(t, strg, secrets(t, oldSecret)))
+		if _, err := startServer(t, strg, secrets(t, newSecret, oldSecret)).AccessLog().Confirm(ctx, admin); err != nil {
+			t.Fatal(err)
+		}
+		return secrets(t, newSecret)
+	}
+
+	// Each history creates two keys, writes a checkpoint at entry 5 and
+	// another after it, and then revokes the first key. It returns the config
+	// to start servers with.
+	histories := []struct {
+		name string
+		run  func(t *testing.T, strg storage.Storage) (cfg Config, good, revoked string)
+	}{
+		{"two repairs", func(t *testing.T, strg storage.Storage) (cfg Config, good, revoked string) {
+			a := startServer(t, strg, cfg)
+			good, revoked, id := createKeys(t, a)
+			failAndRepair(t, strg, a)
+			failAndRepair(t, strg, a)
+			revoke(t, a, id)
+			return cfg, good, revoked
+		}},
+		{"a rotation and a repair", func(t *testing.T, strg storage.Storage) (cfg Config, good, revoked string) {
+			var id string
+			cfg = rotate(t, strg, func(a *Authenticator) { good, revoked, id = createKeys(t, a) })
+			a := startServer(t, strg, cfg)
+			failAndRepair(t, strg, a)
+			revoke(t, a, id)
+			return cfg, good, revoked
+		}},
+	}
+	damages := []struct {
+		name string
+		// damage returns what to store as the head, or nil to delete it
+		damage func(head logHead) []byte
+		// sound reports that the head still names the newest entry, so that
+		// nothing is wrong once a server finds the checkpoint itself
+		sound bool
+	}{
+		{"not JSON", func(logHead) []byte { return []byte("{") }, false},
+		{"an empty object", func(logHead) []byte { return []byte("{}") }, false},
+		{"deleted", func(logHead) []byte { return nil }, false},
+		{"another hash, and no checkpoint", func(h logHead) []byte {
+			return headJSON(t, logHead{Seq: h.Seq, Hash: noEntrysHash})
+		}, false},
+		{"no checkpoint", func(h logHead) []byte { return headJSON(t, logHead{Seq: h.Seq, Hash: h.Hash}) }, true},
+		{"an entry that is no checkpoint", func(h logHead) []byte { h.Checkpoint = 2; return headJSON(t, h) }, true},
+		{"an older checkpoint", func(h logHead) []byte { h.Checkpoint = 5; return headJSON(t, h) }, true},
+	}
+	for _, hist := range histories {
+		for _, tt := range damages {
+			t.Run(hist.name+", "+tt.name, func(t *testing.T) {
+				strg := newStorage(t)
+				cfg, good, revoked := hist.run(t, strg)
+				before := startServer(t, strg, cfg)
+				if p := before.AccessLog().Problem(); p != nil {
+					t.Fatalf("Problem before the damage = %+v", p)
+				}
+				head := headOf(t, before)
+				putHead(t, strg, tt.damage(head))
+
+				a := startServer(t, strg, cfg)
+				checkKeys(t, "a server started after", a, good, revoked)
+				if tt.sound {
+					if p := refreshed(t, a).Problem(); p != nil {
+						t.Errorf("Problem = %+v, want none: the head names the newest entry", p)
+					}
+					return
+				}
+				// the same on every read, not only the first
+				for range 2 {
+					if p := refreshed(t, a).Problem(); p == nil || p.Reason != "chain" || p.Seq != head.Seq+1 {
+						t.Errorf("Problem = %+v, want chain at entry %d, after the newest", p, head.Seq+1)
+					}
+				}
+				if e := repair(t, a); e.Seq != head.Seq+1 || e.Prev != head.Hash || len(e.Discarded) != 0 {
+					t.Errorf("repair = %+v, want a checkpoint at entry %d, following the newest and discarding none", e, head.Seq+1)
+				}
+				repaired := startServer(t, strg, cfg)
+				if p := repaired.AccessLog().Problem(); p != nil {
+					t.Errorf("Problem = %+v after the repair", p)
+				}
+				checkKeys(t, "a server started after the repair", repaired, good, revoked)
+			})
+		}
+	}
+
+	t.Run("a server that saw the failure", func(t *testing.T) {
+		strg := newStorage(t)
+		a := startServer(t, strg, Config{})
+		good, revoked, id := createKeys(t, a)
+		plant(t, strg, 4)
+		saw := startServer(t, strg, Config{})
+		if p := saw.AccessLog().Problem(); p == nil || p.Seq != 4 {
+			t.Fatalf("Problem = %+v, want entry 4 to fail", p)
+		}
+		repair(t, a)
+		revoke(t, a, id)
+		putHead(t, strg, []byte("{"))
+		if p := refreshed(t, saw).Problem(); p == nil || p.Seq != 7 {
+			t.Errorf("Problem = %+v, want chain at entry 7, after the newest", p)
+		}
+		checkKeys(t, "the server", saw, good, revoked)
+	})
+
+	// Each puts right what failed, with no repair.
+	t.Run("the head put back", func(t *testing.T) {
+		strg := newStorage(t)
+		a := startServer(t, strg, Config{})
+		good, revoked, id := createKeys(t, a)
+		failAndRepair(t, strg, a)
+		head := headOf(t, a)
+		putHead(t, strg, []byte("{"))
+		started := startServer(t, strg, Config{})
+		if started.AccessLog().Problem() == nil {
+			t.Fatal("no Problem with a damaged head")
+		}
+		writeHead(t, strg, head)
+		revoke(t, a, id)
+		if p := refreshed(t, started).Problem(); p != nil {
+			t.Errorf("Problem = %+v, want none", p)
+		}
+		checkKeys(t, "the server", started, good, revoked)
+	})
+	for name, seq := range map[string]uint64{"an entry put back": 7, "a checkpoint put back": 5} {
+		t.Run(name, func(t *testing.T) {
+			strg := newStorage(t)
+			a := startServer(t, strg, Config{})
+			good, revoked, id := createKeys(t, a)
+			failAndRepair(t, strg, a)
+			revoke(t, a, id)
+			createKeys(t, a)
+			stored, err := strg.Get(ctx, entryKey(seq))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := strg.Put(ctx, storage.StorageEntry{Key: entryKey(seq), Value: []byte("{")}); err != nil {
+				t.Fatal(err)
+			}
+			started := startServer(t, strg, Config{})
+			if refreshed(t, started).Problem() == nil {
+				t.Fatal("no Problem with a damaged entry")
+			}
+			if err := strg.Put(ctx, *stored); err != nil {
+				t.Fatal(err)
+			}
+			if p := refreshed(t, started).Problem(); p != nil {
+				t.Errorf("Problem = %+v, want none", p)
+			}
+			checkKeys(t, "the server", started, good, revoked)
+		})
+	}
+
+	// A backup restored without deleting what was written since leaves signed
+	// entries past the newest, which are no part of the log.
+	for _, rotated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("entries a restore abandoned, rotated=%v", rotated), func(t *testing.T) {
+			strg := newStorage(t)
+			cfg := Config{}
+			if rotated {
+				cfg = rotate(t, strg, func(*Authenticator) {})
+			}
+			a := startServer(t, strg, cfg)
+			good, revoked, id := createKeys(t, a)
+			backup := headOf(t, a)
+			createKeys(t, a)
+			failAndRepair(t, strg, a)
+			newest := headOf(t, a).Seq
+
+			writeHead(t, strg, backup)
+			revoke(t, startServer(t, strg, cfg), id)
+			putHead(t, strg, []byte("{"))
+			started := startServer(t, strg, cfg)
+			if p := started.AccessLog().Problem(); p == nil || p.Seq != backup.Seq+2 {
+				t.Errorf("Problem = %+v, want one at entry %d, after the revocation", p, backup.Seq+2)
+			}
+			checkKeys(t, "the server", started, good, revoked)
+			if e := repair(t, started); e.Seq != newest+1 {
+				t.Errorf("repair at entry %d, want %d, after every entry stored", e.Seq, newest+1)
+			}
+			checkKeys(t, "a server started after the repair", startServer(t, strg, cfg), good, revoked)
+		})
+	}
+
+	// A repair must not overwrite an entry that the head leaves out.
+	t.Run("the newest entry and the head damaged", func(t *testing.T) {
+		strg := newStorage(t)
+		createKeys(t, startServer(t, strg, Config{}))
+		plant(t, strg, 4)
+		putHead(t, strg, []byte("{"))
+		a := startServer(t, strg, Config{})
+		page := logOf(t, a)
+		if p := page.Problem; p == nil || p.Reason != "signature" || p.Seq != 4 {
+			t.Errorf("Problem = %+v, want a signature failure at entry 4", p)
+		}
+		if len(page.Entries) != 4 || !page.Entries[0].Ignored || page.Entries[1].Ignored {
+			t.Errorf("entries = %+v, want all 4, only entry 4 ignored", page.Entries)
+		}
+		if e := repair(t, a); e.Seq != 5 || !slices.Equal(e.Discarded, []uint64{4}) {
+			t.Errorf("repair = %+v, want a checkpoint at entry 5, discarding entry 4", e)
+		}
+	})
+
+	// Entries are numbered one by one, so no damage makes a repair list, or go
+	// on from, a number far past them.
+	for name, damage := range map[string]func(t *testing.T, strg storage.Storage){
+		"a stray number": func(t *testing.T, strg storage.Storage) {
+			if err := strg.Put(ctx, storage.StorageEntry{Key: entryKey(math.MaxUint64), Value: []byte("{}")}); err != nil {
+				t.Fatal(err)
+			}
+			putHead(t, strg, nil)
+		},
+		"a head far past the entries": func(t *testing.T, strg storage.Storage) {
+			writeHead(t, strg, logHead{Seq: math.MaxUint64, Hash: noEntrysHash})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			strg := newStorage(t)
+			createKeys(t, startServer(t, strg, Config{}))
+			damage(t, strg)
+			a := startServer(t, strg, Config{})
+			if page := logOf(t, a); page.Problem == nil || len(page.Entries) != 3 {
+				t.Fatalf("Problem = %+v with entries %v, want one, with all 3", page.Problem, kinds(page))
+			}
+			if e := repair(t, a); e.Seq != 4 || len(e.Discarded) != 0 {
+				t.Errorf("repair = %+v, want a checkpoint at entry 4, discarding none", e)
+			}
+		})
+	}
+
+	// What a repair discards is judged on what is stored when it is made.
+	t.Run("a repair once the checkpoint is put back", func(t *testing.T) {
+		strg := newStorage(t)
+		a := startServer(t, strg, Config{})
+		good, revoked, id := createKeys(t, a)
+		failAndRepair(t, strg, a)
+		revoke(t, a, id)
+		cp, err := strg.Get(ctx, entryKey(5))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := strg.Put(ctx, storage.StorageEntry{Key: entryKey(5), Value: []byte("{")}); err != nil {
+			t.Fatal(err)
+		}
+		putHead(t, strg, []byte("{"))
+		started := startServer(t, strg, Config{})
+		if err := strg.Put(ctx, *cp); err != nil {
+			t.Fatal(err)
+		}
+		if e := repair(t, started); e.Seq != 7 || len(e.Discarded) != 0 {
+			t.Errorf("repair = %+v, want a checkpoint at entry 7, discarding none", e)
+		}
+		checkKeys(t, "a server started after the repair", startServer(t, strg, Config{}), good, revoked)
+	})
+
+	t.Run("a rollback to the last good entry", func(t *testing.T) {
+		strg := newStorage(t)
+		oldSecret, newSecret := authtest.NewSecret(t), authtest.NewSecret(t)
+		_, _, id := createKeys(t, startServer(t, strg, secrets(t, oldSecret)))
+		behind := startServer(t, strg, secrets(t, oldSecret))
+		backup := headOf(t, behind)
+		// what the new secret's key signs, a server without it cannot check
+		revoke(t, startServer(t, strg, secrets(t, newSecret, oldSecret)), id)
+		if p := refreshed(t, behind).Problem(); p == nil || p.Reason != "signature" {
+			t.Fatalf("Problem = %+v, want a signature failure", p)
+		}
+		writeHead(t, strg, backup)
+		if p := refreshed(t, behind).Problem(); p == nil || p.Reason != "rollback" {
+			t.Errorf("Problem = %+v, want a rollback", p)
+		}
+	})
+
+	t.Run("a head that names an abandoned checkpoint", func(t *testing.T) {
+		strg := newStorage(t)
+		a := startServer(t, strg, Config{})
+		good, revoked, id := createKeys(t, a)
+		backup := headOf(t, a)
+		createKeys(t, a)
+		failAndRepair(t, strg, a)
+		abandoned := headOf(t, a)
+		writeHead(t, strg, backup)
+		running := startServer(t, strg, Config{})
+		revoke(t, running, id)
+		writeHead(t, strg, abandoned)
+		for range 2 {
+			if p := refreshed(t, running).Problem(); p == nil || p.Reason != "chain" {
+				t.Errorf("Problem = %+v, want a chain failure", p)
+			}
+		}
+		checkKeys(t, "a running server", running, good, revoked)
+	})
+
+	t.Run("a log begun as the server reads it", func(t *testing.T) {
+		strg := newStorage(t)
+		createKeys(t, startServer(t, strg, Config{}))
+		if p := startServer(t, &missesHeadOnce{Storage: strg}, Config{}).AccessLog().Problem(); p != nil {
+			t.Errorf("Problem = %+v, want none", p)
+		}
+	})
+
+	// The head is stored last, so what follows the entry a sound one names is
+	// of a write that never finished.
+	t.Run("a repair cut short", func(t *testing.T) {
+		strg := newStorage(t)
+		a := startServer(t, strg, Config{})
+		createKeys(t, a)
+		plant(t, strg, 4)
+		unfinished := headOf(t, a)
+		repair(t, a)
+		writeHead(t, strg, unfinished)
+		if p := startServer(t, strg, Config{}).AccessLog().Problem(); p == nil || p.Reason != "signature" || p.Seq != 4 {
+			t.Errorf("Problem = %+v, want a signature failure at entry 4, still to repair", p)
+		}
+	})
+	t.Run("a first write cut short", func(t *testing.T) {
+		strg := newStorage(t)
+		startServer(t, strg, Config{})
+		putHead(t, strg, nil)
+		a := startServer(t, strg, Config{})
+		if page := logOf(t, a); page.Problem != nil || len(page.Entries) != 1 {
+			t.Errorf("Problem = %+v with entries %v, want none, and entry 1 written again", page.Problem, kinds(page))
+		}
+	})
+
+	t.Run("reads a bounded number of entries, once", func(t *testing.T) {
+		defer func(n uint64) { checkpointEvery = n }(checkpointEvery)
+		checkpointEvery = 2
+		strg := newStorage(t)
+		a := startServer(t, strg, secrets(t, authtest.NewSecret(t)))
+		for range 20 {
+			createKeys(t, a)
+		}
+		// no entry passes its checks with another secret
+		counted := &countsGets{Storage: strg}
+		started := startServer(t, counted, secrets(t, authtest.NewSecret(t)))
+		if p := started.AccessLog().Problem(); p == nil || p.Reason != "signature" || p.Seq != 1 {
+			t.Fatalf("Problem = %+v, want a signature failure at entry 1", p)
+		}
+		if n, stored := counted.n.Swap(0), headOf(t, a).Seq; n > 30 || stored < 40 {
+			t.Errorf("starting read %d of %d entries, want at most 30", n, stored)
+		}
+		refreshed(t, started)
+		if n := counted.n.Load(); n > 5 {
+			t.Errorf("the next read of the log read %d entries, want at most 5", n)
 		}
 	})
 }
@@ -866,6 +1286,31 @@ func age(l *AccessLog, d time.Duration) {
 	aged := *l.view.Load()
 	aged.loadedAt = time.Now().Add(-d)
 	l.view.Store(&aged)
+}
+
+// missesHeadOnce has no head of the access log the first time it is read, as
+// before another server writes the log's first entries.
+type missesHeadOnce struct {
+	storage.Storage
+	read atomic.Bool
+}
+
+func (s *missesHeadOnce) Get(ctx context.Context, key string) (*storage.StorageEntry, error) {
+	if key == accessKey && !s.read.Swap(true) {
+		return nil, &storage.NotFoundError{Key: key}
+	}
+	return s.Storage.Get(ctx, key)
+}
+
+// countsGets counts the entries read from it.
+type countsGets struct {
+	storage.Storage
+	n atomic.Int64
+}
+
+func (s *countsGets) Get(ctx context.Context, key string) (*storage.StorageEntry, error) {
+	s.n.Add(1)
+	return s.Storage.Get(ctx, key)
 }
 
 // failingGets is storage whose reads fail, counting them.
