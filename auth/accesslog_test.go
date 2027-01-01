@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -986,4 +987,35 @@ func TestAccessLogGivesUpWaiting(t *testing.T) {
 	if _, err := a.Keys().List(context.Background()); err != nil {
 		t.Errorf("listing the keys afterwards = %v", err)
 	}
+}
+
+// panicsOnEntries is storage that panics when an entry of the access log is
+// read, and not when its head is.
+type panicsOnEntries struct{ storage.Storage }
+
+func (s panicsOnEntries) Get(ctx context.Context, key string) (*storage.StorageEntry, error) {
+	if key != accessKey {
+		panic("boom")
+	}
+	return s.Storage.Get(ctx, key)
+}
+
+// TestAccessLogPageRaisesAReadsPanic checks that a panic in a read of a page's
+// entries, which run in goroutines of their own, reaches the caller, which can
+// recover it, and does not end the process.
+func TestAccessLogPageRaisesAReadsPanic(t *testing.T) {
+	strg := newStorage(t)
+	a := startServer(t, strg, Config{})
+	if _, err := a.Grants().Add(t.Context(), editorOf()("dev@other.io"), grantAdmin); err != nil {
+		t.Fatal(err)
+	}
+	l := a.AccessLog()
+	l.strg = panicsOnEntries{strg}
+	defer func() {
+		if got := fmt.Sprint(recover()); !strings.Contains(got, "boom") || !strings.Contains(got, "panicsOnEntries") {
+			t.Errorf("recovered %q, want the read's panic and where it was", got)
+		}
+	}()
+	_, err := l.Entries(t.Context(), 0, 0)
+	t.Errorf("Entries = %v, want the read's panic", err)
 }
