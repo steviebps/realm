@@ -188,6 +188,24 @@ describe('RealmProvider', () => {
     await vi.waitFor(() => expect(view.text()).toBe('ready beta=true'), { timeout: 3000 });
   });
 
+  it('reports a context that a running client cannot evaluate, without an unhandled rejection', async () => {
+    const realm = await setup();
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    cleanup.push(() => process.off('unhandledRejection', unhandled));
+    const client = new BrowserClient({ address: realm.address, context: { key: 'vip' }, onError: () => {} });
+    cleanup.push(() => client.stop());
+    // started by the application, so a provider's new context does not restart it
+    await client.start();
+    const view = render(app(client, { key: 'vip' }));
+    await vi.waitFor(() => expect(view.text()).toBe('ready beta=true'));
+
+    realm.setStatus(500);
+    view.rerender(app(client, { key: 'u1' }));
+    await vi.waitFor(() => expect(view.text()).toBe('error: not allowed beta=false'));
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
   it('is never ready with the previous context\'s values', async () => {
     const realm = await setup();
     const client = new BrowserClient({ address: realm.address, onError: () => {} });

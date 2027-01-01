@@ -526,6 +526,14 @@
       ]
     },
     {
+      "name": "a path with a parent reference is refused",
+      "server": {},
+      "steps": [
+        {"new": "a", "path": "/a/../b/", "refused": true},
+        {"new": "b", "path": "..", "refused": true}
+      ]
+    },
+    {
       "name": "a start that a stop cuts short fails",
       "server": {"/a/": [{"hang": true}]},
       "steps": [

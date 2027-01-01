@@ -4,11 +4,19 @@ import { readEvents, tooLarge } from './sse.js';
 
 /** Options shared by both clients. */
 export interface ClientOptions {
-  /** The realm server, for example `https://realm.example.com`. */
+  /**
+   * The realm server, for example `https://realm.example.com`. One behind a
+   * gateway can have a path, such as `https://gw.example.com/realm/`, which
+   * requests keep. The constructor throws a TypeError for one without a
+   * scheme and a host.
+   */
   address: string;
   /** An API key, sent as a bearer token. */
   token?: string;
-  /** The chamber to read, for example `/prod/checkout/`. Defaults to `/`. */
+  /**
+   * The chamber to read, for example `/prod/checkout/`. Defaults to `/`. The
+   * constructor throws a TypeError for one with a `..` segment.
+   */
   path?: string;
   /**
    * Keep values current with a server-sent event stream (the default), or
@@ -255,13 +263,21 @@ export class Transport {
   readonly #onError: (error: Error) => void;
   readonly #onRecover: () => void;
   readonly #fetch: typeof fetch;
-  readonly #base: URL;
+  // The address, without a slash at its end.
+  readonly #base: string;
   readonly #path: string;
   readonly #token: string | undefined;
   readonly #timeout: number;
 
   constructor(options: ClientOptions) {
-    this.#base = new URL(options.address);
+    const base = new URL(options.address);
+    // "localhost:8080" parses, as a URL of the scheme "localhost".
+    if (base.host === '') {
+      throw new TypeError(`invalid address ${JSON.stringify(options.address)}: it must have a scheme and a host, such as "https://realm.example.com"`);
+    }
+    base.search = '';
+    base.hash = '';
+    this.#base = base.href.replace(/\/+$/, '');
     this.#token = options.token;
     const { requestTimeout = 0 } = options;
     this.#timeout = requestTimeout > 0 ? requestTimeout : defaultRequestTimeout;
@@ -273,16 +289,18 @@ export class Transport {
       this.#onError = (e) => console.warn('[realm]', e.message);
       this.#onRecover = () => console.info('[realm] recovered: refreshing works again');
     }
+    const segments = canonicalPath(options.path ?? '/').split('/');
+    // URL would resolve it, and so read another chamber than the one named.
+    if (segments.includes('..')) {
+      throw new TypeError(`invalid path ${JSON.stringify(options.path)}: it has a ".." segment`);
+    }
     // canonical, with each segment escaped: "/prod/x%3Fy/"
-    this.#path = canonicalPath(options.path ?? '/')
-      .split('/')
-      .map(encodeURIComponent)
-      .join('/');
+    this.#path = segments.map(encodeURIComponent).join('/');
   }
 
   /** The URL of route for this chamber, with an optional query such as `?watch=true`. */
   url(route: 'chambers' | 'evaluate', query = ''): string {
-    return new URL(`/v1/${route}${this.#path}${query}`, this.#base).toString();
+    return `${this.#base}/v1/${route}${this.#path}${query}`;
   }
 
   #init(init: RequestInit, accept: string, signal?: AbortSignal): RequestInit {
