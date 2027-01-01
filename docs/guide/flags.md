@@ -200,6 +200,10 @@ chamber can override it. To pull the feature, set its `value` to `true` in
 too; to keep a switch from them, seal it in a chamber that only your services
 inherit from.
 
+While realm is unreachable, a service that restarts gets the fallback, and so
+runs a feature that you have pulled. To make that rare, refer to
+[Services that restart during an outage](production.md#services-that-restart-during-an-outage).
+
 ## Serve many tenants and locations
 
 A service that serves many tenants can keep one chamber per tenant and per
