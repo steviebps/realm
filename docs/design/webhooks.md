@@ -456,7 +456,11 @@ Purging twice must do no harm, since realm may repeat a call.
 
 Each call that succeeds is logged. Failures are logged as the SDKs log theirs:
 the first, the recovery, and repeats at most every 5 minutes. A webhook that
-fails does not fail `/readyz`: the server can still serve flags.
+fails does not fail `/readyz`: the server can still serve flags. For the same
+reason, a panic of the storage under the sender does not end the server. It is
+one more failure, logged with its stack and tried again. As after any other, the
+sender keeps the lease, so a replica that alone fails holds the calls up until
+it recovers or stops.
 
 ## What it costs
 

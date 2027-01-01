@@ -14,12 +14,15 @@ import (
 	"io"
 	"maps"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/steviebps/realm/client"
 	"github.com/steviebps/realm/helper/logging"
+	"github.com/steviebps/realm/internal/panics"
 	"github.com/steviebps/realm/internal/retry"
 	"github.com/steviebps/realm/utils"
 	"go.opentelemetry.io/otel"
@@ -137,7 +140,7 @@ func WithHttpClient(c *client.HttpClient) RealmOption {
 
 // WithPath sets the path of the chamber realm serves flags from, such as
 // "/prod/tenants/". [NewRealm] requires either it or [WithPathTemplate], and
-// refuses both.
+// refuses both, and a path with a ".." segment.
 func WithPath(path string) RealmOption {
 	return realmOptionFunc(func(rc RealmConfig) RealmConfig {
 		rc.path = path
@@ -226,12 +229,12 @@ func WithStreaming(streaming bool) RealmOption {
 	})
 }
 
-// WithLogger sets the logger realm reports refresh failures and reconnects
-// to. By default realm writes its lines at Info and above to standard error,
-// as JSON (human-readable on a terminal; REALM_LOG_FORMAT=json or console
-// chooses), without changing zerolog's global settings; pass zerolog.Nop() to
-// silence it. Failures are logged when they start, at most every few minutes
-// while they last, and when they end.
+// WithLogger sets the logger realm reports refresh failures, reconnects, and
+// panics of Subscribe's functions to. By default realm writes its lines at Info
+// and above to standard error, as JSON (human-readable on a terminal;
+// REALM_LOG_FORMAT=json or console chooses), without changing zerolog's global
+// settings; pass zerolog.Nop() to silence it. Refresh failures are logged when
+// they start, at most every few minutes while they last, and when they end.
 func WithLogger(logger zerolog.Logger) RealmOption {
 	return realmOptionFunc(func(rc RealmConfig) RealmConfig {
 		rc.logger = logging.FromZerolog(logger)
@@ -263,6 +266,10 @@ func NewRealm(options ...RealmOption) (*Realm, error) {
 		template = t
 	case cfg.path == "":
 		return nil, errors.New("path must not be empty")
+	case slices.Contains(strings.Split(cfg.path, "/"), ".."):
+		// The server would redirect to the path it resolves to, and so serve
+		// another chamber than the one named.
+		return nil, fmt.Errorf("invalid path %q: it has a \"..\" segment", cfg.path)
 	}
 
 	switch {
@@ -421,10 +428,19 @@ func (rlm *Realm) Ready() bool {
 //
 // fn runs in a goroutine of the subscription's own, one call at a time, so it
 // may block, or call Stop or unsubscribe. Changes during a call lead to one
-// more. The subscription lasts through Stop and a later Start, until
-// unsubscribe is called, which does not wait for a call already under way.
+// more. A panic of fn is logged (see WithLogger) and ends only that call. The
+// subscription lasts through Stop and a later Start, until unsubscribe is
+// called, which does not wait for a call already under way.
 func (rlm *Realm) Subscribe(fn func()) (unsubscribe func()) {
-	return rlm.views.listeners.add(fn)
+	ctx := rlm.logger.WithContext(context.Background())
+	return rlm.views.listeners.add(func() {
+		defer func() {
+			if v := recover(); v != nil {
+				panics.Log(ctx, v, "a subscriber panicked")
+			}
+		}()
+		fn()
+	})
 }
 
 // noteFailure records the outcome of a load or a stream attempt: why it

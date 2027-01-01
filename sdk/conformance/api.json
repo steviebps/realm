@@ -115,7 +115,8 @@
       "name": "server",
       "does": "Names the server to ask.",
       "go": ["WithHttpClient", "HttpClientConfig.Address"],
-      "typescript": ["ServerClientOptions.address"]
+      "typescript": ["ServerClientOptions.address"],
+      "differs": "TypeScript keeps a path in the address, for a server behind a gateway. Go uses only its scheme and host."
     },
     {
       "name": "API key",

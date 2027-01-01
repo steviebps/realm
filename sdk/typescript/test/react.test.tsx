@@ -188,6 +188,24 @@ describe('RealmProvider', () => {
     await vi.waitFor(() => expect(view.text()).toBe('ready beta=true'), { timeout: 3000 });
   });
 
+  it('reports a context that a running client cannot evaluate, without an unhandled rejection', async () => {
+    const realm = await setup();
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    cleanup.push(() => process.off('unhandledRejection', unhandled));
+    const client = new BrowserClient({ address: realm.address, context: { key: 'vip' }, onError: () => {} });
+    cleanup.push(() => client.stop());
+    // started by the application, so a provider's new context does not restart it
+    await client.start();
+    const view = render(app(client, { key: 'vip' }));
+    await vi.waitFor(() => expect(view.text()).toBe('ready beta=true'));
+
+    realm.setStatus(500);
+    view.rerender(app(client, { key: 'u1' }));
+    await vi.waitFor(() => expect(view.text()).toBe('error: not allowed beta=false'));
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
   it('is never ready with the previous context\'s values', async () => {
     const realm = await setup();
     const client = new BrowserClient({ address: realm.address, onError: () => {} });
@@ -392,6 +410,35 @@ describe('hooks', () => {
     );
     await vi.waitFor(() => expect(view.text()).toBe('99'));
     expect(seen.at(-1)).toBe(quota);
+  });
+
+  it('keep a JSON value the same object while only other flags change', async () => {
+    const realm = await setup();
+    const quota = { type: 'custom', value: { max: 3 } };
+    realm.publish({ rules: { quota, limit: { type: 'number', value: 1 } } });
+    const client = new BrowserClient({ address: realm.address, streaming: false, pollingInterval: 10 });
+    const seen: unknown[] = [];
+    function Quota() {
+      const value = useJsonFlag('quota', { max: 0 });
+      seen.push(value);
+      return <i>{value.max}</i>;
+    }
+    const Limit = () => <b>{useNumberFlag('limit', 0)}</b>;
+    const view = render(
+      <RealmProvider client={client}>
+        <Quota />
+        <Limit />
+      </RealmProvider>,
+    );
+    await vi.waitFor(() => expect(view.text()).toBe('31'));
+    const renders = seen.length;
+
+    realm.publish({ rules: { quota, limit: { type: 'number', value: 2 } } });
+    await vi.waitFor(() => expect(view.text()).toBe('32'));
+    expect(seen.length).toBe(renders);
+
+    realm.publish({ rules: { quota: { type: 'custom', value: { max: 4 } }, limit: { type: 'number', value: 2 } } });
+    await vi.waitFor(() => expect(view.text()).toBe('42'));
   });
 
   it('keep their values when the server answers without data', async () => {

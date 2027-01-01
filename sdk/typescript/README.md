@@ -158,8 +158,8 @@ Rule of thumb: if the code runs on a machine you control, use a
 
 ## Read flags on a server: `ServerClient`
 
-A `ServerClient` downloads a chamber once, keeps it current, and evaluates
-flags in memory, so you can read flags on every request without adding
+A `ServerClient` downloads a chamber when it starts, keeps it current, and
+evaluates flags in memory, so you can read flags on every request without adding
 latency. Make one client when your service starts and share it.
 
 ```ts
@@ -189,7 +189,7 @@ realm.string('banner', context, '');
 realm.number('max-items', context, 50);
 realm.json<{ limit: number }>('quota', context, { limit: 10 }); // a copy you may change
 realm.allFlags(context); // every flag's value, for example to bootstrap a page
-realm.initialState(context); // the same, for a page rendered on the server (see Server rendering)
+realm.initialState(context); // for a server-rendered page, without the client's own attributes
 ```
 
 Attributes in the context win over the process-wide `attributes` and
@@ -406,9 +406,11 @@ context, and reads them back for that context only:
 - `indexedDbAdapter({ dbName?, storeName? })` uses one object store in
   IndexedDB (database `realm`, store `flags` by default), for apps such as
   PWAs that keep their offline data there. It creates the database or the
-  store if missing, so it can share a database your app already uses. Where
-  IndexedDB is unavailable, as in some private modes, it rejects, and the
-  client carries on without the cache.
+  store if missing. Adding the store raises the database's version by one, and an
+  app that opens the database at a fixed version then can't. If your app opens
+  the same database, create the store in its own upgrade, before the client
+  starts. Where IndexedDB is unavailable, as in some private modes, it rejects,
+  and the client carries on without the cache.
 - For another store, implement `StorageAdapter`:
   `getItem`, `setItem`, and optionally `removeItem`, each synchronous or
   returning a promise. Values from an asynchronous store apply when they
@@ -725,13 +727,13 @@ Both functions take the same options:
 ## How clients stay current
 
 **Starting.** `start()` resolves once the first load succeeds. If it fails,
-`start()` rejects, but the client keeps retrying in the background and
-serves values once the server is reachable. You don't need to restart it.
-Calling `start()` again waits for a load in flight, then resolves if values
-have arrived and otherwise rejects with the latest failure, without loading
-again; after `stop()`, `start()` starts the client again. A `stop()` during a
-`ServerClient`'s first load makes its `start()` reject, since nothing was
-loaded; a `BrowserClient`'s resolves. The Go SDK's
+`start()` rejects, but the client keeps retrying in the background and serves
+values once the server is reachable. You don't need to restart it. Calling
+`start()` again waits for the first load if it is still in flight. After that,
+it resolves if values have arrived and otherwise rejects with the latest
+failure, without loading again; after `stop()`, `start()` starts the client
+again. A `stop()` during a `ServerClient`'s first load makes its `start()`
+reject, since nothing was loaded; a `BrowserClient`'s resolves. The Go SDK's
 `Start` behaves the same way. `isReady()` tells you whether the client has
 values from the server.
 
@@ -752,11 +754,11 @@ server on Postgres or etcd sends it only the chambers that changed.
 calls `onError` (by default `console.warn`) when a failure starts, and again
 every five minutes while it lasts, and retries:
 
-- with exponential backoff from 1 to 30 seconds, with jitter, so clients that
-  fail together don't retry together;
+- with exponential backoff and jitter, so clients that fail together don't retry
+  together: each wait is up to a second at first, and up to 30 seconds later;
 - after a 401 or 403 (a refused key), a 404 (no such chamber), or a server
-  that doesn't serve subtrees (with `pathTemplate`), waiting a minute, doubling
-  up to 5 minutes, since retrying sooner wouldn't help;
+  that doesn't serve subtrees (with `pathTemplate`), more slowly, since retrying
+  sooner wouldn't help: up to a minute at first, and up to 5 minutes later;
 - honoring `Retry-After` on a 429 or 503, up to 5 minutes;
 - in a browser, within a second of the `online` event.
 
@@ -780,14 +782,14 @@ flag of a type this SDK version doesn't know returns your fallback. Context
 keys and attribute values are strings; from JavaScript, numbers and booleans
 are read as strings and other values are ignored.
 
-**Revisions.** `revision()` returns the server's storage revision of the
-chamber a client uses: the highest among the chamber and the parents it
-inherits from, so a write to any of them changes it. Use it to tag logs and
-spans with the version of the flags that served a request. It is `undefined`
-until the server's data arrives, and when the server's storage doesn't track
-revisions (only `postgres`, `etcd`, and `boltdb` do). A revision identifies a
-version; it doesn't order versions, since deleting a parent chamber can lower
-it.
+**Revisions.** `revision()` returns the server's storage revision of the chamber
+a client uses: the highest among the chamber and the parents it inherits from.
+While streaming, a write that changes nothing the client reads is not sent, so
+the revision can be older than the server's. Use it to tag logs and spans with
+the version of the flags that served a request. It is `undefined` until the
+server's data arrives, and when the server's storage doesn't track revisions
+(only `postgres`, `etcd`, and `boltdb` do). A revision identifies a version; it
+doesn't order versions, since deleting a parent chamber can lower it.
 
 ## API reference
 
@@ -797,9 +799,9 @@ Both clients take these options:
 
 | Option | Default | Description |
 |---|---|---|
-| `address` | required | The realm server, such as `https://realm.example.com`. |
+| `address` | required | The realm server, such as `https://realm.example.com`. One behind a gateway can have a path, such as `https://gw.example.com/realm/`. |
 | `token` | none | An API key, sent as a bearer token. |
-| `path` | required (`ServerClient`, unless `pathTemplate` is given), `/` (`BrowserClient`) | The chamber to read. Flags inherited from parent chambers are included. |
+| `path` | required (`ServerClient`, unless `pathTemplate` is given), `initialState`'s, or else `/` (`BrowserClient`) | The chamber to read. Flags inherited from parent chambers are included. A path with a `..` segment is refused. |
 | `streaming` | `true` | Receive changes over a server-sent event stream; `false` polls instead. |
 | `pollingInterval` | 15 min (server), 5 min (browser) | Milliseconds between polls when not streaming, or while the stream keeps failing. Each wait varies by up to a tenth either way. A value that isn't positive means the default; one under a second is raised to a second, as in the Go SDK. |
 | `requestTimeout` | 15 s | Milliseconds to wait for a response (or a stream's headers) before retrying; zero or less means the default. |
@@ -820,7 +822,7 @@ Both clients take these options:
 
 | Option | Default | Description |
 |---|---|---|
-| `context` | `{}`, or `initialState`'s | Who flags are evaluated for; change it with `identify`. Keep it under 8 KiB as JSON: the server does not stream to a larger one, so the client polls instead. |
+| `context` | `{}`, or `initialState`'s | Who flags are evaluated for; change it with `identify`. Keep it under 8 KiB as JSON: the server does not stream to a larger one, so the client reports the refusal to `onError` and polls instead. Over 64 KiB, it refuses that too. |
 | `storage` | none | Where to keep each context's latest values. See [Start offline](#start-offline). |
 | `bootstrap` | none | Evaluated values for `context` to serve until the server answers. |
 | `initialState` | none | A server render's evaluation, from `ServerClient.initialState`. See [Server rendering](#server-rendering). |
@@ -839,7 +841,7 @@ Both clients take these options:
 | `read(type, flag, context, fallback)` | The value of a flag of `type` (`'boolean'`, `'string'`, `'number'`, or `'custom'`), and why it is the fallback, if it is: `{ value, fallback }`. |
 | `allFlags(context)` | Every flag's value for `context`. |
 | `initialState(context)` | `{ context, flags, path, revision }` for a page rendered on the server. See [Server rendering](#server-rendering). |
-| `subscribe(listener)` | Calls `listener` when the data changes; returns a function that unsubscribes. |
+| `subscribe(listener)` | Calls `listener` when the data changes; returns a function that unsubscribes. An error `listener` throws is logged to the console. |
 | `revision(context?)` | The server's revision of the chamber (the context's chamber, with `pathTemplate`). |
 | `chamberPath(context?)` | The chamber a context is evaluated against. |
 | `pin(context?)` | Reads for `context` against one chamber, picked once: `bool`, `string`, `number`, `json`, `read`, `allFlags`, `revision`, and `chamberPath`, without the context, and `validUntil`: when a schedule in that chamber next starts or ends. |
@@ -862,7 +864,7 @@ Both clients take these options:
 | `number(flag, fallback)` | A number flag's value. |
 | `json<T>(flag, fallback)` | A custom (JSON) flag's value, as a copy. |
 | `allFlags()` | Every flag's value. The object is shared: treat it as read only. |
-| `subscribe(listener)` | Calls `listener` when a value or the source changes; returns a function that unsubscribes. |
+| `subscribe(listener)` | Calls `listener` when a value or the source changes; returns a function that unsubscribes. An error `listener` throws is logged to the console. |
 | `revision()` | The server's revision of the chamber the values came from. |
 
 ### Functions
