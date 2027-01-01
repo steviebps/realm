@@ -1,7 +1,7 @@
 # @steviebps/realm-sdk
 
 Feature flags for TypeScript and JavaScript, backed by
-[realm](https://github.com/steviebps/realm): an open-source, self-hosted
+[realm](https://realmflags.com): an open-source, self-hosted
 feature-flag and configuration server.
 
 ```ts

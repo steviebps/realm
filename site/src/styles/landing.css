@@ -135,6 +135,7 @@ background:linear-gradient(var(--fill),var(--fill)) no-repeat 0 0/var(--edge) 10
 @media(min-width:600px){.answers{grid-template-columns:2fr 3fr;row-gap:22px;align-items:baseline}.answers dt{line-height:1.35}.answers dd{margin:0}}
 .fit{display:grid;gap:48px 72px;margin-top:clamp(28px,4vw,48px)}
 @media(min-width:760px){.fit{grid-template-columns:1fr 1fr}}
+.fit+.lead{margin-top:clamp(28px,4vw,48px)}
 .fit ul{margin:14px 0 28px;padding:0;list-style:none}.fit li{padding-block:9px;max-width:48ch}
 
 footer{background:var(--night);color:var(--pale);padding-block:32px}

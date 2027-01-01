@@ -8,7 +8,7 @@
     "url": "git+https://github.com/steviebps/realm.git",
     "directory": "sdk/typescript"
   },
-  "homepage": "https://github.com/steviebps/realm/tree/master/sdk/typescript#readme",
+  "homepage": "https://realmflags.com/docs/typescript-sdk/",
   "bugs": "https://github.com/steviebps/realm/issues",
   "keywords": [
     "feature-flags",
