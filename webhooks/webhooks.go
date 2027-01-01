@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/steviebps/realm/helper/logging"
+	"github.com/steviebps/realm/internal/panics"
 	"github.com/steviebps/realm/pkg/storage"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -140,22 +141,32 @@ func (w *Webhooks) send(ctx context.Context) {
 // server's config sends, as a change of the config can leave them. They are
 // kept, for a replica that has a newer config may have saved them.
 func (w *Webhooks) warnOfUnsent(ctx context.Context) {
-	unsent := map[string]int{}
-	for entry, err := range scan(ctx, w.chambers.Store(), notesPrefix) {
-		if err != nil {
-			if ctx.Err() == nil {
-				logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not look for changes that no webhook sends")
-			}
-			return
+	unsent, err := w.unsent(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			logging.Ctx(ctx).WarnCtx(ctx).Err(err).Msg("could not look for changes that no webhook sends")
 		}
-		name, path, ok := parseNoteKey(entry.Key)
-		if ok && !slices.ContainsFunc(w.hooks, func(h *hook) bool { return h.sends(name, path) }) {
-			unsent[name]++
-		}
+		return
 	}
 	for _, name := range slices.Sorted(maps.Keys(unsent)) {
 		logging.Ctx(ctx).WarnCtx(ctx).Str("webhook", name).Int("notes", unsent[name]).Msg("this server's config has no webhook that sends these changes; if a webhook was renamed or removed, or its paths changed, clear its website's cache")
 	}
+}
+
+// unsent counts the notes that warnOfUnsent logs, by webhook.
+func (w *Webhooks) unsent(ctx context.Context) (byWebhook map[string]int, err error) {
+	defer panics.Catch(&err)
+	byWebhook = map[string]int{}
+	for entry, err := range scan(ctx, w.chambers.Store(), notesPrefix) {
+		if err != nil {
+			return nil, err
+		}
+		name, path, ok := parseNoteKey(entry.Key)
+		if ok && !slices.ContainsFunc(w.hooks, func(h *hook) bool { return h.sends(name, path) }) {
+			byWebhook[name]++
+		}
+	}
+	return byWebhook, nil
 }
 
 var (

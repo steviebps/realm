@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/steviebps/realm/helper/logging"
+	"github.com/steviebps/realm/internal/panics"
 	"github.com/steviebps/realm/internal/retry"
 	"github.com/steviebps/realm/pkg/storage"
 	"go.opentelemetry.io/otel"
@@ -142,7 +143,8 @@ func (s *sender) run(ctx context.Context) {
 }
 
 // refresh reads the notes that changed since it last did.
-func (s *sender) refresh(ctx context.Context) error {
+func (s *sender) refresh(ctx context.Context) (err error) {
+	defer panics.Catch(&err)
 	paths, all := s.take()
 	if all {
 		return s.list(ctx)
@@ -158,6 +160,7 @@ func (s *sender) readAll(ctx context.Context, paths []string) error {
 	g.SetLimit(maxReads)
 	for i, path := range paths {
 		g.Go(func() (err error) {
+			defer panics.Catch(&err)
 			read[i], err = s.read(gctx, path)
 			return err
 		})
@@ -359,27 +362,7 @@ func (s *sender) finish(ctx context.Context, b batch, now time.Time) error {
 		size = 1
 	}
 	for chunk := range slices.Chunk(settled, size) {
-		keys := make([]string, len(chunk))
-		for i, n := range chunk {
-			keys[i] = noteKey(s.name, n.path)
-		}
-		var replaced []string
-		updateCtx, cancel := context.WithTimeout(ctx, storageTimeout)
-		err := storage.Update(updateCtx, s.store, keys, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
-			replaced = nil
-			var ops []storage.Op
-			for i, n := range chunk {
-				switch entry := cur[keys[i]]; {
-				case entry == nil: // another sender deleted it
-				case string(entry.Value) == n.value:
-					ops = append(ops, storage.Op{Key: keys[i]})
-				default:
-					replaced = append(replaced, n.path)
-				}
-			}
-			return ops, nil
-		})
-		cancel()
+		replaced, err := s.delete(ctx, chunk)
 		if err != nil {
 			return err
 		}
@@ -391,6 +374,33 @@ func (s *sender) finish(ctx context.Context, b batch, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// delete deletes notes from the storage, except those that a change has
+// replaced since they were read, whose paths it returns.
+func (s *sender) delete(ctx context.Context, notes []*pending) (replaced []string, err error) {
+	defer panics.Catch(&err)
+	ctx, cancel := context.WithTimeout(ctx, storageTimeout)
+	defer cancel()
+	keys := make([]string, len(notes))
+	for i, n := range notes {
+		keys[i] = noteKey(s.name, n.path)
+	}
+	err = storage.Update(ctx, s.store, keys, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
+		replaced = nil
+		var ops []storage.Op
+		for i, n := range notes {
+			switch entry := cur[keys[i]]; {
+			case entry == nil: // another sender deleted it
+			case string(entry.Value) == n.value:
+				ops = append(ops, storage.Op{Key: keys[i]})
+			default:
+				replaced = append(replaced, n.path)
+			}
+		}
+		return ops, nil
+	})
+	return replaced, err
 }
 
 // unreachable returns why http.Client failed to call a URL on host with err,

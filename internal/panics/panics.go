@@ -4,7 +4,8 @@
 // A function that starts goroutines and waits for them raises their panic in
 // its own, where its caller can recover it, as the server does for each request
 // (Catcher). Work that several callers share, and that outlives them, has
-// nobody to raise it in, and fails with an error instead (Contain).
+// nobody to raise it in, and fails with an error instead (Contain). So does
+// what a background loop calls, which logs its failures itself (Catch).
 package panics
 
 import (
@@ -55,6 +56,15 @@ func Contain(ctx context.Context, err *error) {
 	}
 }
 
+// Catch recovers a panic of the function that defers it, which must defer Catch
+// itself, and sets *err to an error that says the panic's value and the stack it
+// left. It leaves *err alone when there is no panic.
+func Catch(err *error) {
+	if v := recover(); v != nil {
+		*err = recovered(v)
+	}
+}
+
 // Catcher holds the first panic its Catch recovers. The zero value is ready to
 // use, and Catch may be called concurrently.
 type Catcher struct {
@@ -62,9 +72,7 @@ type Catcher struct {
 	first *caught
 }
 
-// Catch recovers a panic of the function that defers it, which must defer Catch
-// itself, and sets *err to an error that says the panic's value and the stack it
-// left. It leaves *err alone when there is no panic.
+// Catch does what the function Catch does, and keeps the panic for Repanic.
 func (c *Catcher) Catch(err *error) {
 	if v := recover(); v != nil {
 		p := recovered(v)
