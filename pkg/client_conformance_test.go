@@ -264,8 +264,6 @@ func pad(s string) string {
 	})
 }
 
-// reports counts the failures logged. A client that streams also warns when
-// it starts to poll, which this would count.
 func (b *syncBuffer) reports() int {
 	return b.count(`"level":"warn"`) + b.count(`"level":"error"`)
 }

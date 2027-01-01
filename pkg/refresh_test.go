@@ -425,6 +425,143 @@ func TestFailuresAreLoggedOnce(t *testing.T) {
 	})
 }
 
+// TestOutageLogs verifies what a client that streams logs while its loads, its
+// streams, or both fail: a failure both meet once, and two that differ each,
+// with the recovery from either.
+func TestOutageLogs(t *testing.T) {
+	const (
+		blocked   = "chamber stream unavailable"
+		silent    = "delivers nothing"
+		stale     = "could not refresh flags"
+		loaded    = "flags loaded after earlier failures"
+		connected = "the chamber stream is connected again"
+	)
+	// What a server answers: the status of a load and that of a stream, where
+	// 200 is a stream that works, or one of these.
+	type answers struct{ load, stream int }
+	const (
+		heartbeats = iota // a stream that is open, without events
+		signIn            // a proxy's page, with status 200
+	)
+	tests := []struct {
+		name   string
+		during []answers // each for 90 seconds, polled every 30
+		want   map[string]int
+	}{
+		{"both fail alike, and loads recover", []answers{{503, 503}, {200, 503}}, map[string]int{blocked: 1, stale: 0, loaded: 1, connected: 0}},
+		{"both fail alike, and the stream recovers", []answers{{503, 503}, {200, 200}}, map[string]int{blocked: 1, stale: 0, connected: 1}},
+		{"loads are refused while the stream is blocked", []answers{{200, 502}, {401, 502}}, map[string]int{blocked: 1, stale: 1}},
+		{"loads come and go while the stream is blocked", []answers{{200, 503}, {503, 503}, {200, 503}, {503, 503}, {200, 503}}, map[string]int{stale: 1, loaded: 1}},
+		{"a proxy answers both with a page", []answers{{signIn, signIn}}, map[string]int{blocked: 1, stale: 0}},
+		{"the stream is silent soon after it failed", []answers{{200, 503}, {200, 200}, {200, heartbeats}}, map[string]int{blocked: 1, silent: 1, stale: 0}},
+		{"the stream is open and silent", []answers{{200, heartbeats}}, map[string]int{blocked: 0, silent: 1, stale: 0}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var now atomic.Pointer[answers]
+				now.Store(&answers{200, 200})
+				srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					a := *now.Load()
+					watch := r.URL.Query().Has("watch")
+					if status := map[bool]int{false: a.load, true: a.stream}[watch]; status == signIn {
+						fmt.Fprint(w, "<html>")
+						return
+					}
+					if !watch {
+						w.WriteHeader(a.load)
+						fmt.Fprintf(w, `{"data":%s}`, chamberJSON("one"))
+						return
+					}
+					if a.stream != 200 && a.stream != heartbeats {
+						w.WriteHeader(a.stream)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					if a.stream == 200 {
+						fmt.Fprintf(w, "event: chamber\ndata: %s\n\n", chamberJSON("one"))
+					}
+					for *now.Load() == a { // ends when the server's answers change
+						fmt.Fprint(w, ": heartbeat\n\n")
+						w.(http.Flusher).Flush()
+						select {
+						case <-r.Context().Done():
+							return
+						case <-time.After(10 * time.Second):
+						}
+					}
+				})
+				logs := &syncBuffer{}
+				rlm := testRealm(t, srv, logs, WithStreaming(true), WithPollingInterval(30*time.Second))
+				if err := rlm.Start(); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Second)
+				for _, a := range tt.during {
+					now.Store(&a)
+					time.Sleep(90 * time.Second)
+				}
+				synctest.Wait()
+				for line, want := range tt.want {
+					if n := logs.count(line); n != want {
+						t.Errorf("%q logged %d times, want %d:\n%s", line, n, want, logs)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestOutageLogsBeforeAStream verifies that an outage a start met is not logged
+// again while the client waits as long as the server asked to open a stream.
+func TestOutageLogsBeforeAStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "240")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		logs := &syncBuffer{}
+		rlm := testRealm(t, srv, logs, WithStreaming(true))
+		if err := rlm.Start(); err == nil {
+			t.Fatal("Start succeeded against a failing server")
+		}
+		time.Sleep(200 * time.Second)
+		synctest.Wait()
+		if n := logs.reports(); n != 1 {
+			t.Errorf("%d failures logged, want 1:\n%s", n, logs)
+		}
+	})
+}
+
+// TestStreamRecoveryIsLoggedAfterAFailedStart verifies that the recovery from
+// an outage that only the first load met is logged when the stream brings it.
+func TestStreamRecoveryIsLoggedAfterAFailedStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var up atomic.Bool
+		srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !up.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			streamOf("one")(w, r)
+		})
+		logs := &syncBuffer{}
+		rlm := testRealm(t, srv, logs, WithStreaming(true))
+		if err := rlm.Start(); err == nil {
+			t.Fatal("Start succeeded against a failing server")
+		}
+		up.Store(true)
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if got := msg(rlm); got != "one" {
+			t.Fatalf("msg = %q, want the streamed chamber", got)
+		}
+		if n := logs.count("the chamber stream is connected again"); n != 1 {
+			t.Errorf("%d recovery lines, want 1:\n%s", n, logs.String())
+		}
+	})
+}
+
 // TestDefaultLogger verifies the default logger writes Info and above,
 // without caller paths, and leaves zerolog's global level alone.
 func TestDefaultLogger(t *testing.T) {

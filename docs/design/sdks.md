@@ -149,7 +149,11 @@ both `rules` and an `error` could not be built either. An entry without a
 
 A failure is reported when it starts, and again every five minutes while it
 lasts, so that a log's last hour shows an outage that began yesterday.
-An SDK may report a different failure sooner.
+
+- A failure that the stream and the polling both meet is one, reported once.
+- An SDK may hold back a failure that starts within five minutes of the last
+  one it reported, so that a server that keeps failing and recovering does not
+  fill the log. It may also report one that differs at once.
 
 ## Ready, changes, and reasons in each language
 

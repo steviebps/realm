@@ -164,7 +164,7 @@ func (rlm *Realm) load(ctx context.Context) error {
 	if err != nil {
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			rlm.noteFailure(err)
-			if log, n := rlm.loadFailures.Fail(time.Now()); log {
+			if log, n := rlm.refreshLog.loadFailed(time.Now(), err); log {
 				ev := rlm.logger.WarnCtx(ctx).Err(err).Str("path", rlm.readPath()).Int("failures", n)
 				if !rlm.Ready() {
 					ev.Msg("could not load flags; serving defaults until a load succeeds")
@@ -176,7 +176,7 @@ func (rlm *Realm) load(ctx context.Context) error {
 		return err
 	}
 	rlm.noteFailure(nil)
-	if n, reported := rlm.loadFailures.OK(); reported {
+	if n, reported := rlm.refreshLog.loaded(); reported {
 		rlm.logger.InfoCtx(ctx).Str("path", rlm.readPath()).Int("failures", n).Msg("flags loaded after earlier failures")
 	}
 	return nil
@@ -232,9 +232,10 @@ func (rlm *Realm) stream(ctx context.Context, first error) {
 	failures := 0
 	for {
 		received, err := rlm.consumeStream(ctx, func() {
+			// first, so that no load fails after the recovery is logged
+			f.stop()
 			rlm.streamDelivered(ctx)
 			failures = 0
-			f.stop()
 		})
 		if ctx.Err() != nil {
 			return
@@ -269,7 +270,7 @@ func (rlm *Realm) stream(ctx context.Context, first error) {
 // time it does.
 func (rlm *Realm) streamDelivered(ctx context.Context) {
 	rlm.noteFailure(nil)
-	n, failed := rlm.streamFailures.OK()
+	n, failed := rlm.refreshLog.delivered()
 	_, wasDown := rlm.streamDown.OK()
 	if failed || wasDown {
 		rlm.logger.InfoCtx(ctx).Int("failures", n).Msg("the chamber stream is connected again")
@@ -330,10 +331,16 @@ func (f *fallback) startLocked(unsupported bool) {
 		return
 	}
 	rlm := f.rlm
-	if log, _ := rlm.streamDown.Fail(time.Now()); log && unsupported {
-		rlm.logger.InfoCtx(f.ctx).Str("interval", rlm.pollingInterval.String()).Msg("the realm server does not stream; polling instead, and trying the stream again every few minutes")
-	} else if log {
-		rlm.logger.WarnCtx(f.ctx).Str("interval", rlm.pollingInterval.String()).Msg("the chamber stream is down; polling until it recovers")
+	now := time.Now()
+	interval := rlm.pollingInterval.String()
+	if !unsupported && rlm.refreshLog.streamSilent(now) {
+		rlm.logger.WarnCtx(f.ctx).Str("interval", interval).Msg("the chamber stream delivers nothing; polling until it does")
+	} else if log, _ := rlm.streamDown.Fail(now); log {
+		msg := "the chamber stream is down; polling until it recovers"
+		if unsupported {
+			msg = "the realm server does not stream; polling instead, and trying the stream again every few minutes"
+		}
+		rlm.logger.InfoCtx(f.ctx).Str("interval", interval).Msg(msg)
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
 	done := make(chan struct{})
@@ -391,19 +398,22 @@ func (rlm *Realm) fallbackPoll(ctx context.Context) {
 // closed a stream that had delivered (streams have a maximum lifetime), or
 // it does not stream (logged when polling starts). Failures are rate-limited.
 func (rlm *Realm) logStreamEnd(ctx context.Context, received bool, err error) {
-	switch {
-	case errors.Is(err, errNotStreaming):
-	case received && errors.Is(err, errStreamClosed):
-		rlm.logger.DebugCtx(ctx).Msg("chamber stream ended; reconnecting")
-	case errors.Is(err, errNotSubtree):
-		if log, n := rlm.streamFailures.Fail(time.Now()); log {
-			rlm.logger.ErrorCtx(ctx).Err(err).Str("path", rlm.readPath()).Int("failures", n).Msg("the realm server answered a subtree watch with something other than a subtree; retrying in a few minutes")
-		}
-	default:
-		if log, n := rlm.streamFailures.Fail(time.Now()); log {
-			rlm.logger.WarnCtx(ctx).Err(err).Int("failures", n).Msg("chamber stream unavailable; reconnecting")
-		}
+	if errors.Is(err, errNotStreaming) {
+		return
 	}
+	if received && errors.Is(err, errStreamClosed) {
+		rlm.logger.DebugCtx(ctx).Msg("chamber stream ended; reconnecting")
+		return
+	}
+	log, n := rlm.refreshLog.streamFailed(time.Now(), err)
+	if !log {
+		return
+	}
+	if errors.Is(err, errNotSubtree) {
+		rlm.logger.ErrorCtx(ctx).Err(err).Str("path", rlm.readPath()).Int("failures", n).Msg("the realm server answered a subtree watch with something other than a subtree; retrying in a few minutes")
+		return
+	}
+	rlm.logger.WarnCtx(ctx).Err(err).Int("failures", n).Msg("chamber stream unavailable; reconnecting")
 }
 
 // consumeStream opens one stream and applies the chambers it delivers until
@@ -419,7 +429,7 @@ func (rlm *Realm) consumeStream(ctx context.Context, delivered func()) (received
 	// It bounds the reading of an answer that is not a stream too.
 	timeout := rlm.client.Timeout()
 	opening := time.AfterFunc(timeout, func() {
-		cancel(fmt.Errorf("the realm server did not respond within %v", timeout))
+		cancel(fmt.Errorf("the realm server did not respond within %v: %w", timeout, context.DeadlineExceeded))
 	})
 	defer opening.Stop()
 

@@ -51,8 +51,8 @@ func TestFailureLog(t *testing.T) {
 		steps []step
 	}{
 		{"the first of a run, and its end", []step{{at: 0, log: true}, {at: time.Second}, {at: 2 * time.Second}, {ok: true, log: true}}},
-		{"again after the interval", []step{{at: 0, log: true}, {at: repeatLogInterval, log: true}, {at: repeatLogInterval + time.Second}}},
-		{"coming and going", []step{{at: 0, log: true}, {ok: true, log: true}, {at: time.Second}, {ok: true}, {at: repeatLogInterval, log: true}, {ok: true, log: true}}},
+		{"again after the interval", []step{{at: 0, log: true}, {at: RepeatLogInterval, log: true}, {at: RepeatLogInterval + time.Second}}},
+		{"coming and going", []step{{at: 0, log: true}, {ok: true, log: true}, {at: time.Second}, {ok: true}, {at: RepeatLogInterval, log: true}, {ok: true, log: true}}},
 		{"no failures", []step{{ok: true}}},
 	}
 	for _, tt := range tests {

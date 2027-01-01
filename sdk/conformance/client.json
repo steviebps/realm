@@ -693,6 +693,45 @@
       ]
     },
     {
+      "name": "an outage that a stream and the polling both meet is one failure",
+      "server": {"/a/": [{"chamber": "a"}, {"status": 503}]},
+      "steps": [
+        {"new": "a", "path": "/a/"},
+        {"start": "a"},
+        {"advance": 290000},
+        {"reports": "a", "count": 1},
+        {"advance": 60000},
+        {"reports": "a", "count": 2},
+        {"advance": 200000},
+        {"reports": "a", "count": 2}
+      ]
+    },
+    {
+      "name": "a server that stops answering a stream and the polling is one failure",
+      "server": {"/a/": [{"chamber": "a"}, {"hang": true}]},
+      "steps": [
+        {"new": "a", "path": "/a/"},
+        {"start": "a"},
+        {"advance": 290000},
+        {"reports": "a", "count": 1},
+        {"advance": 80000},
+        {"reports": "a", "count": 2}
+      ]
+    },
+    {
+      "name": "an outage that a start and a stream both meet is one failure",
+      "server": {"/a/": [{"status": 503}]},
+      "steps": [
+        {"new": "a", "path": "/a/"},
+        {"start": "a", "fails": true},
+        {"reports": "a", "count": 1},
+        {"advance": 290000},
+        {"reports": "a", "count": 1},
+        {"advance": 60000},
+        {"reports": "a", "count": 2}
+      ]
+    },
+    {
       "name": "a view that still cannot be built is reported again every five minutes",
       "server": {
         "/r/": [
