@@ -10,7 +10,7 @@ import {
   Transport,
 } from '../src/transport.js';
 import { defined } from './defined.js';
-import { fakeRealm } from './fake-realm.js';
+import { fakeRealm, fetchFrom } from './fake-realm.js';
 
 let cleanup: (() => unknown)[] = [];
 afterEach(async () => {
@@ -122,5 +122,46 @@ describe('Transport.request', () => {
     if (want === undefined) expect(retryAfter).toBeUndefined();
     else expect(retryAfter).toBeGreaterThan(want - 2_000); // a date has whole seconds
     if (want !== undefined) expect(retryAfter).toBeLessThanOrEqual(want);
+  });
+
+  const response = '{"data":"ü"}'; // thirteen bytes
+  const request = (res: Response, maxBytes: number, answered?: (signal: AbortSignal) => void) =>
+    new Transport({
+      address: 'http://realm.test',
+      fetch: fetchFrom((_url, init) => {
+        answered?.(defined(init?.signal ?? undefined));
+        return res;
+      }),
+    }).request(
+      'chambers',
+      { method: 'GET' },
+      undefined,
+      '',
+      maxBytes,
+    );
+
+  it('refuses a response larger than maxBytes, without reading the rest', async () => {
+    await expect(request(new Response(response), 13)).resolves.toMatchObject({ data: 'ü' });
+
+    let signal: AbortSignal | undefined;
+    const endless = new ReadableStream<Uint8Array>({
+      pull: (c) => c.enqueue(new TextEncoder().encode('{"data":')),
+    });
+    await expect(request(new Response(endless), 12, (s) => (signal = s))).rejects.toThrow('the response is larger than 12 bytes');
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it.each([
+    ['has no body', undefined],
+    ['is not a web stream', { pipe: () => {} }],
+  ])('bounds the response of a fetch whose body %s', async (_name, value) => {
+    const whole = () => Object.defineProperty(new Response(response), 'body', { value });
+    await expect(request(whole(), 13)).resolves.toMatchObject({ data: 'ü' });
+    await expect(request(whole(), 12)).rejects.toThrow('the response is larger than 12 bytes');
+  });
+
+  it('reports an error response too large to read by its status', async () => {
+    const res = new Response(JSON.stringify({ errors: ['x'.repeat(65 * 1024)] }), { status: 503, statusText: 'Unavailable' });
+    await expect(request(res, 1024)).rejects.toMatchObject({ status: 503, message: '503 Unavailable' });
   });
 });

@@ -1,8 +1,7 @@
 # What every SDK does
 
-Status: partly built. The two files and their tests are; the `open` entries of
-`api.json`, and [#365](https://github.com/steviebps/realm/issues/365), say what is
-left.
+Status: built, but for the capabilities whose entry in `api.json` is `open`,
+each of which links its issue.
 
 This is the contract, beyond evaluation, of every SDK that evaluates flags in
 the application's process, such as the Go SDK (`Realm`) and the TypeScript
@@ -129,6 +128,9 @@ of three reasons it was:
 
 - **A chamber is at most 16 MiB**, decompressed, whether read, streamed, or one
   view of a subtree. A larger one is refused, and the client keeps what it has.
+  One that a stream sends ends the stream, since skipping it would mean reading
+  all of it. While a subtree holds such a view, its other changes arrive by
+  polling.
 - **A request has 15 seconds** to be answered in full.
 - **A stream has 15 seconds** to send its headers. One that is open and
   receives nothing for 75 seconds is closed and reopened.
@@ -147,7 +149,11 @@ both `rules` and an `error` could not be built either. An entry without a
 
 A failure is reported when it starts, and again every five minutes while it
 lasts, so that a log's last hour shows an outage that began yesterday.
-An SDK may report a different failure sooner.
+
+- A failure that the stream and the polling both meet is one, reported once.
+- An SDK may hold back a failure that starts within five minutes of the last
+  one it reported, so that a server that keeps failing and recovering does not
+  fill the log. It may also report one that differs at once.
 
 ## Ready, changes, and reasons in each language
 

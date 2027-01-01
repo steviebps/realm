@@ -60,9 +60,10 @@ type Realm struct {
 	logger          *logging.TracedLogger
 	tracer          trace.Tracer
 
-	// loadFailures, streamFailures, streamDown, badEvents, and badViews keep
-	// a failure that repeats from flooding the log.
-	loadFailures, streamFailures, streamDown, badEvents, badViews retry.FailureLog
+	// refreshLog, streamDown, badEvents, and badViews keep a failure that
+	// repeats from flooding the log.
+	refreshLog                      refreshLog
+	streamDown, badEvents, badViews retry.FailureLog
 }
 
 // RealmConfig holds the settings of a [Realm]. Only a [RealmOption] sets

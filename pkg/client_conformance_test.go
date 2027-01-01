@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +44,8 @@ type clientStep struct {
 	Fails bool   `json:"fails"`
 	Takes int64  `json:"takes"`
 
+	StopAfter int64 `json:"stopAfter"`
+
 	Stop string `json:"stop"`
 
 	Pin string `json:"pin"`
@@ -50,6 +55,7 @@ type clientStep struct {
 	Pinned     bool              `json:"pinned"`
 	Attributes map[string]string `json:"attributes"`
 	Serves     string            `json:"serves"`
+	Reason     string            `json:"reason"`
 
 	Ready  string `json:"ready"`
 	Answer bool   `json:"answer"`
@@ -158,6 +164,9 @@ func runClientCase(t *testing.T, tc clientCase) {
 			}
 		case s.Start != "":
 			began := time.Now()
+			if s.StopAfter > 0 {
+				time.AfterFunc(ms(s.StopAfter), get(s.Start).Stop)
+			}
 			if err := get(s.Start).Start(); (err != nil) != s.Fails {
 				t.Errorf("step %d: Start's error is %v, want one: %v", i+1, err, s.Fails)
 			}
@@ -174,8 +183,12 @@ func runClientCase(t *testing.T, tc clientCase) {
 				ctx = evaluating(s.Attributes)
 			}
 			flag := cmp.Or(s.Flag, "msg")
-			if got, err := get(s.Read).String(ctx, flag, "default"); got != s.Serves {
+			got, err := get(s.Read).String(ctx, flag, "default")
+			if got != s.Serves {
 				t.Errorf("step %d: %s is %q (%v), want %q", i+1, flag, got, err, s.Serves)
+			}
+			if s.Reason != "" && reason(err) != s.Reason {
+				t.Errorf("step %d: %s returned the default for %v, want %s", i+1, flag, err, s.Reason)
 			}
 		case s.Ready != "":
 			if got := get(s.Ready).Ready(); got != s.Answer {
@@ -226,8 +239,31 @@ func newCaseRealm(srv http.RoundTripper, s clientStep, log *syncBuffer) (*Realm,
 	return NewRealm(options...)
 }
 
-// reports counts the failures logged. A client that streams also warns when
-// it starts to poll, which this would count.
+// reason returns the cases' name for err, a getter's.
+func reason(err error) string {
+	var notFound *ErrRuleNotFound
+	var wrongType *ErrCouldNotConvertRule
+	switch {
+	case errors.Is(err, ErrChamberEmpty):
+		return "notLoaded"
+	case errors.As(err, &notFound):
+		return "notFound"
+	case errors.As(err, &wrongType):
+		return "wrongType"
+	}
+	return ""
+}
+
+var padding = regexp.MustCompile(`\{pad (\d+)\}`)
+
+// pad replaces each {pad n} in s with n letters.
+func pad(s string) string {
+	return padding.ReplaceAllStringFunc(s, func(m string) string {
+		n, _ := strconv.Atoi(padding.FindStringSubmatch(m)[1]) // the pattern matches only digits
+		return strings.Repeat("a", n)
+	})
+}
+
 func (b *syncBuffer) reports() int {
 	return b.count(`"level":"warn"`) + b.count(`"level":"error"`)
 }
@@ -248,7 +284,15 @@ func (s *pathServer) made() int {
 }
 
 func (s *pathServer) RoundTrip(req *http.Request) (*http.Response, error) {
-	return answer(req, s.next(req))
+	r := s.next(req)
+	if r.Body != nil {
+		r.Body = new(pad(*r.Body))
+	}
+	r.Events = slices.Clone(r.Events)
+	for i := range r.Events {
+		r.Events[i].Data = pad(r.Events[i].Data)
+	}
+	return answer(req, r)
 }
 
 // next counts req, and returns the response it gets.

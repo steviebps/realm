@@ -18,8 +18,8 @@ const (
 	// the TypeScript SDK.
 	maxAfter = 5 * time.Minute
 
-	// repeatLogInterval is how often a failure that persists is logged again.
-	repeatLogInterval = 5 * time.Minute
+	// RepeatLogInterval is how often a failure that persists is logged again.
+	RepeatLogInterval = 5 * time.Minute
 )
 
 // Backoff produces capped exponential delays with jitter, so many clients
@@ -58,7 +58,7 @@ func Sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // FailureLog keeps a failure that repeats, or comes and goes, from flooding
-// the log: at most one failure is logged every repeatLogInterval, and the
+// the log: at most one failure is logged every RepeatLogInterval, and the
 // recovery from a run of failures only if one of them was logged.
 type FailureLog struct {
 	mu       sync.Mutex
@@ -75,7 +75,7 @@ func (l *FailureLog) Fail(now time.Time) (bool, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.failures++
-	if !l.logged.IsZero() && now.Sub(l.logged) < repeatLogInterval {
+	if !l.logged.IsZero() && now.Sub(l.logged) < RepeatLogInterval {
 		return false, l.failures
 	}
 	l.logged, l.reported = now, true

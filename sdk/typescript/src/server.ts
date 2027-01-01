@@ -16,11 +16,17 @@ import { Spans, type Trace } from './spans.js';
 import { ChamberSource, SubtreeSource, type Source, type Target } from './source.js';
 import type { Unbuilt } from './subtree.js';
 import { parseTemplate } from './template.js';
-import { pollingInterval, RealmError, Transport, type ClientOptions, type Following } from './transport.js';
+import { LastingFailure, pollingInterval, RealmError, Transport, type ClientOptions, type Following } from './transport.js';
 import type { Chamber, EvaluatedFlags, EvaluationContext, FlagType, InitialState } from './types.js';
 
 /** Options for a ServerClient. */
 export interface ServerClientOptions extends ClientOptions {
+  /**
+   * The chamber to read, for example `/prod/checkout/`, or `/` for the root.
+   * It is required unless pathTemplate is given: the constructor throws a
+   * TypeError without either, or for an empty one.
+   */
+  path?: string;
   /** Process-wide attributes, such as `environment`, used when a context does not set them. */
   attributes?: Record<string, string>;
   /** This application's version, exposed as the `version` attribute. */
@@ -73,6 +79,20 @@ export interface ServerClientOptions extends ClientOptions {
 const defaultPollingInterval = 15 * 60_000;
 
 /**
+ * Why a read returned the caller's fallback: there is no chamber for the
+ * context (none has loaded, say), the chamber has no such flag, or the flag
+ * is of another type, or of one this version of the SDK does not know.
+ */
+export type FallbackReason = 'notLoaded' | 'notFound' | 'wrongType';
+
+/** What a read returned: the flag's value, or the caller's fallback and why. */
+export interface Reading<T> {
+  readonly value: T;
+  /** Why value is the caller's fallback, or undefined when it is the flag's. */
+  readonly fallback?: FallbackReason;
+}
+
+/**
  * A ServerClient's reads for one context, against the chamber pin picked for
  * it. Its getters are the client's, without the context.
  */
@@ -85,6 +105,11 @@ export interface PinnedClient {
   number(flag: string, fallback: number): number;
   /** The value of a custom (JSON) flag, or fallback; a copy, as the client's json returns it. */
   json<T>(flag: string, fallback: T): T;
+  /** The value of a flag, or fallback and why (see ServerClient.read). */
+  read(type: 'boolean', flag: string, fallback: boolean): Reading<boolean>;
+  read(type: 'string', flag: string, fallback: string): Reading<string>;
+  read(type: 'number', flag: string, fallback: number): Reading<number>;
+  read<T>(type: 'custom', flag: string, fallback: T): Reading<T>;
   /** Every flag's value, as the client's allFlags returns them. */
   allFlags(): EvaluatedFlags;
   /** The server's revision of the pinned chamber (see ServerClient.revision). */
@@ -126,8 +151,8 @@ export class ServerClient {
   // The flags reported as unsupported (see #noteUnsupported), once each.
   readonly #unsupported = new Set<string>();
   // The views of the subtree the last read could not build (see
-  // #noteUnbuilt), as a key: '' when it built every one.
-  #unbuilt = '';
+  // #noteUnbuilt); undefined when it built every one.
+  #unbuilt: LastingFailure | undefined;
 
   constructor(options: ServerClientOptions) {
     this.#options = options;
@@ -138,6 +163,7 @@ export class ServerClient {
         this.#noteUnbuilt(unbuilt),
       );
     } else {
+      if (!options.path) throw new TypeError('the path option (or pathTemplate) is required; "/" is the root chamber');
       this.#source = new ChamberSource(options.path, note);
     }
     this.#transport = new Transport({ ...options, path: this.#source.readPath });
@@ -153,13 +179,17 @@ export class ServerClient {
    * Loads the chamber (with pathTemplate, the subtree), then keeps it
    * current in the background. It rejects when the first load fails (for
    * example, a bad key or a missing chamber), but keeps retrying with
-   * backoff until stop. Calling it again while started reflects the current
-   * state: it waits for the first load while that is in flight; after that,
-   * it resolves once any load has succeeded, and otherwise rejects with the
-   * latest failure.
+   * backoff until stop. A stop before that load has ended makes it reject
+   * too, since nothing was loaded. Calling it again while started reflects
+   * the current state: it waits for the first load while that is in flight;
+   * after that, it resolves once any load has succeeded, and otherwise
+   * rejects with the latest failure.
    */
   async start(): Promise<void> {
-    if (this.#running) return this.#running.following.current();
+    return (this.#running ?? this.#follow()).following.current();
+  }
+
+  #follow(): { controller: AbortController; following: Following } {
     const controller = new AbortController();
     const following = this.#transport.follow(
       'chambers',
@@ -169,11 +199,7 @@ export class ServerClient {
       pollingInterval(this.#options.pollingInterval, defaultPollingInterval),
       controller.signal,
     );
-    this.#running = { controller, following };
-    return following.started.catch((e: unknown) => {
-      // A stop aborted this load; the client may have been started again since.
-      if (!controller.signal.aborted) throw e;
-    });
+    return (this.#running = { controller, following });
   }
 
   /** Stops refreshing. The last known values stay available. */
@@ -234,17 +260,17 @@ export class ServerClient {
 
   /** The value of a boolean flag for context, or fallback. */
   bool(flag: string, context: EvaluationContext | undefined, fallback: boolean): boolean {
-    return this.#typed(this.#target(context), flag, context, 'boolean', fallback);
+    return this.read('boolean', flag, context, fallback).value;
   }
 
   /** The value of a string flag for context, or fallback. */
   string(flag: string, context: EvaluationContext | undefined, fallback: string): string {
-    return this.#typed(this.#target(context), flag, context, 'string', fallback);
+    return this.read('string', flag, context, fallback).value;
   }
 
   /** The value of a number flag for context, or fallback. */
   number(flag: string, context: EvaluationContext | undefined, fallback: number): number {
-    return this.#typed(this.#target(context), flag, context, 'number', fallback);
+    return this.read('number', flag, context, fallback).value;
   }
 
   /**
@@ -252,7 +278,24 @@ export class ServerClient {
    * a copy: changing it does not change what later reads return.
    */
   json<T>(flag: string, context: EvaluationContext | undefined, fallback: T): T {
-    return this.#typed(this.#target(context), flag, context, 'custom', fallback, true);
+    return this.read('custom', flag, context, fallback).value;
+  }
+
+  /**
+   * The value of a flag of type for context, as its getter returns it (json,
+   * for a custom one), or fallback and why. For example:
+   *
+   * ```ts
+   * const { value, fallback } = realm.read('boolean', 'new-checkout', context, false);
+   * if (fallback) log.warn(`new-checkout is off: ${fallback}`);
+   * ```
+   */
+  read(type: 'boolean', flag: string, context: EvaluationContext | undefined, fallback: boolean): Reading<boolean>;
+  read(type: 'string', flag: string, context: EvaluationContext | undefined, fallback: string): Reading<string>;
+  read(type: 'number', flag: string, context: EvaluationContext | undefined, fallback: number): Reading<number>;
+  read<T>(type: 'custom', flag: string, context: EvaluationContext | undefined, fallback: T): Reading<T>;
+  read<T>(type: FlagType, flag: string, context: EvaluationContext | undefined, fallback: T): Reading<T> {
+    return this.#read(this.#target(context), flag, context, type, fallback);
   }
 
   /**
@@ -276,11 +319,13 @@ export class ServerClient {
     const pinned = this.#target(context);
     const pinnedAt = Date.now();
     const target = () => pinned ?? this.#target(context);
+    const read = <T>(type: FlagType, flag: string, fallback: T) => this.#read(target(), flag, context, type, fallback);
     return {
-      bool: (flag, fallback) => this.#typed(target(), flag, context, 'boolean', fallback),
-      string: (flag, fallback) => this.#typed(target(), flag, context, 'string', fallback),
-      number: (flag, fallback) => this.#typed(target(), flag, context, 'number', fallback),
-      json: (flag, fallback) => this.#typed(target(), flag, context, 'custom', fallback, true),
+      bool: (flag, fallback) => read('boolean', flag, fallback).value,
+      string: (flag, fallback) => read('string', flag, fallback).value,
+      number: (flag, fallback) => read('number', flag, fallback).value,
+      json: (flag, fallback) => read('custom', flag, fallback).value,
+      read,
       allFlags: () => this.#all(target(), context),
       revision: () => target()?.revision,
       chamberPath: () => target()?.path,
@@ -339,28 +384,28 @@ export class ServerClient {
     return this.#evaluate(target?.chamber, context ?? {}, this.#defaults);
   }
 
-  // typed returns the value of flag in target for context when it has type
-  // want (a copy, with copy), counting it and setting it on the active span,
+  // read returns the value of flag in target for context when it has type want
+  // (a copy of a custom one), counting it and setting it on the active span,
   // and otherwise fallback. The chambers it reads were checked when they
   // arrived (see checkChamber), so a flag of a type this SDK does not know
   // is the only one it cannot serve.
-  #typed<T>(
+  #read<T>(
     target: Target | undefined,
     key: string,
     context: EvaluationContext | undefined,
     want: FlagType,
     fallback: T,
-    copy = false,
-  ): T {
-    const rules = target?.chamber.rules;
+  ): Reading<T> {
+    if (!target) return { value: fallback, fallback: 'notLoaded' };
+    const { rules } = target.chamber;
     const flag = rules && Object.hasOwn(rules, key) ? rules[key] : undefined;
-    if (!target || !flag) return fallback;
+    if (!flag) return { value: fallback, fallback: 'notFound' };
     const rule = servingRule(key, flag, context ?? {}, this.#defaults);
     const value = ruleValue(flag, rule);
-    if (!hasType(flag.type, value, want)) return fallback;
+    if (!hasType(flag.type, value, want)) return { value: fallback, fallback: 'wrongType' };
     this.#evaluations?.count(key, flag, rule);
     this.#spans?.record(key, flag, rule);
-    return (copy ? copyValue(value) : value) as T;
+    return { value: copyValue(value) as T };
   }
 
   // target returns the chamber context is evaluated against, with the
@@ -389,14 +434,17 @@ export class ServerClient {
 
   // noteUnbuilt reports the views of the subtree a read could not build,
   // which keep the last ones received for their paths, as the Go SDK logs
-  // them; a read that cannot build the same ones is not reported again
-  // until a read builds every view.
+  // them; reads that cannot build the same ones are reported again every five
+  // minutes.
   #noteUnbuilt(unbuilt: Unbuilt[]): void {
     const key = unbuilt.map((u) => `${u.path}\n${u.error}`).join('\n');
-    if (key === this.#unbuilt) return;
-    this.#unbuilt = key;
     const [first] = unbuilt;
-    if (!first) return;
+    if (!first) {
+      this.#unbuilt = undefined;
+      return;
+    }
+    if (this.#unbuilt?.key !== key) this.#unbuilt = new LastingFailure(key);
+    if (!this.#unbuilt.due()) return;
     const others = unbuilt.length > 1 ? ` and ${unbuilt.length - 1} more` : '';
     this.#transport.report(
       new RealmError(

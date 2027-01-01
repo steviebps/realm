@@ -27,7 +27,7 @@ export class Listeners {
 /**
  * Holds a client's latest data and notifies listeners when it changes. Data
  * is compared by its JSON text, so an unchanged payload (after a reconnect or
- * a poll) is neither parsed nor reported. Data that fails the check (a
+ * a poll) is not reported. Data that fails the check (a
  * gateway's `{}`, say) never replaces the value.
  */
 export class Snapshot<T> {
@@ -57,18 +57,19 @@ export class Snapshot<T> {
   }
 
   /**
-   * Replaces the value with the one raw (JSON text) holds, at revision,
-   * unless raw is unchanged: then only the revision is replaced, and
-   * listeners are not told. It reports whether the value changed, and
-   * throws, keeping the value and revision, when raw does not parse or its
-   * data fails the check.
+   * Replaces the value with value, which it does not check and whose JSON text
+   * is raw, at revision, unless raw is unchanged: then only the revision is
+   * replaced, and listeners are not told. It reports whether the value changed.
+   *
+   * raw must be what JSON.stringify writes: the text of the same data written
+   * another way (the server escapes `<`, say) would count as a change.
    */
-  setRaw(raw: string, revision?: number, parse: (raw: string) => unknown = JSON.parse): boolean {
+  setRaw(raw: string, revision: number | undefined, value: T): boolean {
     if (raw === this.#raw) {
       this.#revision = revision;
       return false;
     }
-    this.value = this.#check(parse(raw));
+    this.value = value;
     this.#raw = raw;
     this.#revision = revision;
     this.notify();
@@ -76,13 +77,12 @@ export class Snapshot<T> {
   }
 
   /**
-   * Replaces the value with already-parsed data, at revision, as setRaw
-   * does. It throws, keeping the value and revision, when the data fails
-   * the check.
+   * Replaces the value with data, at revision, as setRaw does. It throws,
+   * keeping the value and revision, when data fails the check.
    */
   set(data: unknown, revision?: number): boolean {
     const value = this.#check(data);
-    return this.setRaw(JSON.stringify(value), revision, () => value);
+    return this.setRaw(JSON.stringify(value), revision, value);
   }
 
   /** Calls every listener (see Listeners). */

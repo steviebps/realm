@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ServerClient, type PinnedClient } from '../src/index.js';
+import { ServerClient, type FallbackReason, type PinnedClient } from '../src/index.js';
 import { defined } from './defined.js';
 import { errorSpy, fetchFrom } from './fake-realm.js';
 import { answer, type ScriptedResponse } from './scripted.js';
@@ -11,10 +11,17 @@ import { answer, type ScriptedResponse } from './scripted.js';
 
 type Step =
   | { new: string; path?: string; pathTemplate?: string; pollingInterval?: number; timeout?: number; refused?: boolean }
-  | { start: string; fails?: boolean; takes?: number }
+  | { start: string; fails?: boolean; takes?: number; stopAfter?: number }
   | { stop: string }
   | { pin: string }
-  | { read: string; flag?: string; pinned?: boolean; attributes?: Record<string, string>; serves: string }
+  | {
+      read: string;
+      flag?: string;
+      pinned?: boolean;
+      attributes?: Record<string, string>;
+      serves: string;
+      reason?: FallbackReason;
+    }
   | { ready: string; answer: boolean }
   | { subscribe: string; attributes?: Record<string, string> }
   | { unsubscribe: string }
@@ -33,6 +40,9 @@ interface ClientCase {
 const { cases } = JSON.parse(readFileSync(new URL('../../conformance/client.json', import.meta.url), 'utf8')) as {
   cases: ClientCase[];
 };
+
+/** text with each {pad n} replaced with n letters. */
+const pad = (text: string) => text.replace(/\{pad (\d+)\}/g, (_, n) => 'a'.repeat(Number(n)));
 
 describe('client conformance (sdk/conformance/client.json)', () => {
   interface CaseClient {
@@ -58,7 +68,13 @@ describe('client conformance (sdk/conformance/client.json)', () => {
       requests++;
       const responses = defined(tc.server[url.pathname.replace('/v1/chambers', '')]);
       const response = defined(responses.length > 1 ? responses.shift() : responses[0]);
-      return answer(response, init?.signal);
+      const { body, events } = response;
+      const padded = {
+        ...response,
+        body: body && pad(body),
+        events: events?.map((ev) => ({ ...ev, data: ev.data && pad(ev.data) })),
+      };
+      return answer(padded, init?.signal);
     });
 
     for (const [i, step] of tc.steps.entries()) {
@@ -80,10 +96,12 @@ describe('client conformance (sdk/conformance/client.json)', () => {
         if (step.refused) expect(make, at).toThrow(TypeError);
         else clients.set(step.new, { client: make(), onError, served: [] });
       } else if ('start' in step) {
-        const { fails = false, takes = 0 } = step;
+        const { fails = false, takes = 0, stopAfter } = step;
+        const { client } = get(step.start);
         const began = Date.now();
         const end = (failed: boolean) => () => ({ failed, took: Date.now() - began });
-        const ended = get(step.start).client.start().then(end(false), end(true));
+        if (stopAfter !== undefined) setTimeout(() => client.stop(), stopAfter);
+        const ended = client.start().then(end(false), end(true));
         await vi.advanceTimersByTimeAsync(takes);
         expect(await ended, `${at}: start`).toEqual({ failed: fails, took: takes });
       } else if ('stop' in step) {
@@ -91,11 +109,16 @@ describe('client conformance (sdk/conformance/client.json)', () => {
       } else if ('pin' in step) {
         pins.set(step.pin, get(step.pin).client.pin());
       } else if ('read' in step) {
-        const { flag = 'msg', attributes } = step;
-        const got = step.pinned
-          ? defined(pins.get(step.read)).string(flag, 'default')
-          : get(step.read).client.string(flag, { attributes }, 'default');
-        expect(got, `${at}: ${flag}`).toBe(step.serves);
+        const { flag = 'msg', attributes, serves: value } = step;
+        const { client } = get(step.read);
+        const pin = step.pinned ? defined(pins.get(step.read)) : client.pin({ attributes });
+        expect(pin.string(flag, 'default'), `${at}: ${flag}`).toBe(value);
+        const read = pin.read('string', flag, 'default');
+        expect(read.value, `${at}: ${flag}`).toBe(value);
+        if (step.reason) expect(read.fallback, `${at}: ${flag}`).toBe(step.reason);
+        if (step.pinned) continue;
+        expect(client.string(flag, { attributes }, 'default'), `${at}: ${flag}`).toBe(value);
+        expect(client.read('string', flag, { attributes }, 'default'), `${at}: ${flag}`).toEqual(read);
       } else if ('ready' in step) {
         expect(get(step.ready).client.isReady(), at).toBe(step.answer);
       } else if ('subscribe' in step) {

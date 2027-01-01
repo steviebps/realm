@@ -1,6 +1,6 @@
 import { canonicalPath } from './path.js';
 import { isRecord } from './snapshot.js';
-import { readEvents } from './sse.js';
+import { readEvents, tooLarge } from './sse.js';
 
 /** Options shared by both clients. */
 export interface ClientOptions {
@@ -30,12 +30,13 @@ export interface ClientOptions {
   /**
    * Called when a refresh fails, the first load included (start rejects
    * with it too); the last known values stay in use. A failure that repeats
-   * the latest one of the stream or of the polling is not reported again;
-   * each is forgotten once that refresh works again, and both once the
-   * stream delivers. Defaults to console.warn, which also notes with
-   * console.info when neither is failing any more. A ServerClient also
-   * reports here, once each, the flags it cannot serve because they use a
-   * flag type or targeting operator this version of the SDK does not know.
+   * the latest one of the stream or of the polling is reported again every
+   * five minutes while it lasts; each is forgotten once that refresh works
+   * again, and both once the stream delivers. Defaults to console.warn, which
+   * also notes with console.info when neither is failing any more. A
+   * ServerClient also reports here, once each, the flags it cannot serve
+   * because they use a flag type or targeting operator this version of the
+   * SDK does not know.
    */
   onError?: (error: Error) => void;
   /** The fetch implementation; defaults to the global fetch. */
@@ -60,6 +61,11 @@ export interface Feed {
    */
   readonly since?: string;
   /**
+   * The most bytes, decompressed, a request's response may have. An event is
+   * always held to maxChamberBytes.
+   */
+  readonly maxBytes: number;
+  /**
    * Receives already-parsed data, from a request, with the server's revision
    * (see parseRevision) and position of it, if the server reported them.
    */
@@ -81,20 +87,20 @@ export interface Feed {
 }
 
 /**
- * Returns a Feed that passes a request's data to set, and the JSON text of
- * the events named event to setRaw, ignoring other events. Both throw when
- * the data is not what the route serves.
+ * Returns a Feed that passes a request's data, and that of the events named
+ * event, to set, ignoring other events. set throws when the data is not what
+ * the route serves.
  */
 export function eventFeed(
   event: string,
   set: (data: unknown, revision: number | undefined) => void,
-  setRaw: (raw: string, revision: number | undefined) => void,
 ): Feed {
   return {
+    maxBytes: maxChamberBytes,
     set,
     event(name, raw, revision) {
       if (name !== event) return false;
-      setRaw(raw, revision);
+      set(JSON.parse(raw), revision);
       return true;
     },
   };
@@ -183,6 +189,12 @@ const maxRetryAfter = 5 * 60_000;
 // The server sends a heartbeat every 30 seconds.
 const idleTimeout = 75_000;
 const defaultRequestTimeout = 15_000;
+// How often a failure that lasts is reported again.
+const repeatInterval = 5 * 60_000;
+// The largest chamber read, polled or streamed, and the largest error
+// response, in bytes after decompression.
+export const maxChamberBytes = 16 * 1024 * 1024;
+const maxErrorBytes = 64 * 1024;
 // A stream that goes this many attempts in a row, or this long, without
 // delivering an event is helped by polling until it delivers one again.
 const fallbackAttempts = 3;
@@ -198,6 +210,29 @@ interface FollowState {
   refreshed: number;
   // Why the latest refresh failed, unless one has succeeded since.
   failure: Error | undefined;
+}
+
+/**
+ * A failure that says when to report it while it lasts. key tells it from
+ * another failure.
+ */
+export class LastingFailure {
+  readonly key: string;
+  #reported = -Infinity;
+
+  constructor(key: string) {
+    this.key = key;
+  }
+
+  /**
+   * Whether to report the failure, which has just happened (again): the first
+   * time, and every five minutes after. It counts as reported when true.
+   */
+  due(): boolean {
+    if (Date.now() - this.#reported < repeatInterval) return false;
+    this.#reported = Date.now();
+    return true;
+  }
 }
 
 // The loops of a follow that refresh it: its requests (the first load, and
@@ -274,16 +309,16 @@ export class Transport {
   // monitor returns a follow's monitor, which records in state how its
   // refreshes went; the stream and the polling share it. It reports a
   // failure to onError unless it repeats the latest failure of either loop
-  // (the same status and message), so that a refused key or an outage is
-  // reported once rather than on every retry, by every loop, and two loops
-  // that fail in different ways (a sign-in page in front of the server is
-  // neither JSON nor an event stream) do not take turns reporting theirs. A
-  // loop's failure is forgotten once that loop refreshes, as the Go SDK
+  // (the same status and message), and that again every five minutes, so that
+  // a refused key or an outage is not reported on every retry, by every loop,
+  // and two loops that fail in different ways (a sign-in page in front of the
+  // server is neither JSON nor an event stream) do not take turns reporting
+  // theirs. A loop's failure is forgotten once that loop refreshes, as the Go SDK
   // forgets a load's, and once neither loop is failing, the recovery is
   // noted.
   #monitor(state: FollowState): Monitor {
     // Each loop's latest failure, until it refreshes.
-    const last: Record<Loop, string | undefined> = { requests: undefined, stream: undefined };
+    const last: Record<Loop, LastingFailure | undefined> = { requests: undefined, stream: undefined };
     const failing = () => last.requests !== undefined || last.stream !== undefined;
     const current = (...loops: Loop[]) => {
       state.loaded = true;
@@ -302,9 +337,9 @@ export class Transport {
       failed: (error, loop) => {
         state.failure = error;
         const key = `${error.name} ${error instanceof RealmError ? error.status : ''} ${error.message}`;
-        const repeated = key === last.requests || key === last.stream;
-        last[loop] = key;
-        if (!repeated) this.report(error);
+        const lasting = [last.requests, last.stream].find((f) => f?.key === key) ?? new LastingFailure(key);
+        last[loop] = lasting;
+        if (lasting.due()) this.report(error);
       },
       refreshed: (loop) => current(loop),
       delivered: () => current('requests', 'stream'),
@@ -315,13 +350,15 @@ export class Transport {
    * Performs a request, with an optional query (without `?`), and returns
    * the data in the response envelope (or undefined when there is none), and
    * the server's revision (see parseRevision) and position of it. It rejects
-   * when no complete response arrives within the request timeout.
+   * when no complete response arrives within the request timeout, and when
+   * the response is larger than maxBytes.
    */
   async request(
     route: 'chambers' | 'evaluate',
     init: RequestInit,
     signal?: AbortSignal,
     query = '',
+    maxBytes = maxChamberBytes,
   ): Promise<{ data: unknown; revision: number | undefined; position: string | undefined }> {
     const d = deadline(this.#timeout, signal);
     try {
@@ -329,9 +366,8 @@ export class Transport {
         this.url(route, query ? `?${query}` : ''),
         this.#init(init, 'application/json', d.signal),
       );
-      const body: unknown = await res.json().catch(() => undefined);
-      if (d.expired()) throw d.error();
-      if (!res.ok) throw await errorFrom(res, body);
+      if (!res.ok) throw await errorFrom(res);
+      const body = await readJSON(res, maxBytes);
       // For example, a captive portal's login page.
       if (body === undefined) throw new RealmError('the server did not return JSON', res.status);
       return { data: isRecord(body) ? body.data : undefined, ...reported(res) };
@@ -346,7 +382,8 @@ export class Transport {
    * Loads route into feed, then keeps it current until signal aborts: over
    * an event stream when streaming (polling every interval milliseconds as
    * well while the stream keeps failing), otherwise by polling. Its started
-   * rejects when the first load fails, but refreshing carries on in the
+   * rejects when signal aborts before the first load ends, and when that load
+   * fails, but then refreshing carries on in the
    * background (an event stream starts with the full data), so the feed
    * fills once the server is reachable.
    */
@@ -380,8 +417,10 @@ export class Transport {
   ): Promise<void> {
     // load requests the data and delivers it, unless its signal aborted first.
     const load = async (signal: AbortSignal) => {
-      const { data, revision, position } = await this.request(route, init, signal, feed.query);
-      if (!signal.aborted) feed.set(data, revision, position);
+      const { data, revision, position } = await this.request(route, init, signal, feed.query, feed.maxBytes);
+      if (signal.aborted) return;
+      feed.set(data, revision, position);
+      state.loaded = true;
     };
     // one monitor for the follow: the stream and its fallback polling report
     // through it, so an outage is reported once
@@ -389,7 +428,6 @@ export class Transport {
     let failure: Error | undefined;
     try {
       await load(signal);
-      state.loaded = true;
       state.refreshed = Date.now();
     } catch (e) {
       failure = asError(e);
@@ -397,7 +435,10 @@ export class Transport {
       // so that the recovery is noted once a refresh works
       if (!signal.aborted) monitor.failed(failure, 'requests');
     }
-    if (signal.aborted) return;
+    if (signal.aborted) {
+      if (state.loaded) return;
+      throw new RealmError('the client was stopped before its first load ended');
+    }
     const background = streaming
       ? this.#watch(route, init, feed, signal, monitor, failure, (polling) =>
           this.#poll(load, interval, polling, state, monitor, undefined, false),
@@ -486,10 +527,8 @@ export class Transport {
           if (!isEventStream(res)) {
             // A server that predates streaming ignores ?watch=true and
             // answers with the data. Anything else (a proxy's sign-in page,
-            // say) is closed: an unread body holds its connection open, and
-            // a browser has only six per server over HTTP/1.1.
-            if (res.headers.get('Content-Type')?.includes('json')) answer = await res.json().catch(() => undefined);
-            else res.body?.cancel().catch(() => {});
+            // say) is closed unread, as d is disposed.
+            if (res.headers.get('Content-Type')?.includes('json')) answer = await readJSON(res, feed.maxBytes);
           }
         } catch (e) {
           throw d.expired() ? d.error() : e;
@@ -521,6 +560,7 @@ export class Transport {
               }
             },
             idleTimeout,
+            maxChamberBytes,
           );
         }
       } catch (e) {
@@ -686,6 +726,9 @@ export const limits = {
   // The shortest polling interval, as the Go SDK's MinPollingInterval:
   // polling more often would flood the server.
   minPollingInterval: 1_000,
+  // The largest subtree read, in bytes after decompression: about the longest
+  // string V8 can hold, so the response's text can be parsed.
+  maxSubtreeBytes: 512 * 1024 * 1024,
 };
 
 /**
@@ -697,9 +740,10 @@ export function pollingInterval(interval: number | undefined, fallback: number):
   return typeof interval === 'number' && interval > 0 ? Math.max(interval, limits.minPollingInterval) : fallback;
 }
 
-// isEventStream reports whether res is an event stream, with a body to read it from.
+// isEventStream reports whether res is an event stream, with a body to read it
+// from: a web stream, which node-fetch's is not.
 function isEventStream(res: Response): res is Response & { body: NonNullable<Response['body']> } {
-  return !!res.body && !!res.headers.get('Content-Type')?.startsWith('text/event-stream');
+  return typeof res.body?.getReader === 'function' && !!res.headers.get('Content-Type')?.startsWith('text/event-stream');
 }
 
 // reported returns the revision (see parseRevision) and the position the
@@ -711,8 +755,43 @@ function reported(res: Response): { revision: number | undefined; position: stri
   };
 }
 
-async function errorFrom(res: Response, body?: unknown): Promise<RealmError> {
-  if (body === undefined) body = await res.json().catch(() => undefined);
+// readJSON returns the JSON value res holds, or undefined when it holds none
+// or could not be read in full. It rejects when res is larger than max bytes.
+async function readJSON(res: Response, max: number): Promise<unknown> {
+  const text = await readText(res, max).catch(() => '');
+  if (text === undefined) throw new RealmError(`the response is larger than ${max} bytes`, res.status);
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+// readText returns the text of res, or undefined, without reading the rest,
+// when it is larger than max bytes.
+async function readText(res: Response, max: number): Promise<string | undefined> {
+  if (typeof res.body?.getReader !== 'function') {
+    // some fetch implementations have no web stream: React Native's has no
+    // body, and node-fetch's is Node's own stream
+    const text = await res.text();
+    return tooLarge(text, max) ? undefined : text;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let size = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > max) return undefined;
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+async function errorFrom(res: Response): Promise<RealmError> {
+  // an error response too large to read is reported by its status
+  const body = await readJSON(res, maxErrorBytes).catch(() => undefined);
   const errors = isRecord(body) ? body.errors : undefined;
   const message = (Array.isArray(errors) ? errors.join('; ') : '') || `${res.status} ${res.statusText}`.trim();
   return new RealmError(message, res.status, retryAfter(res));
@@ -741,7 +820,11 @@ interface Deadline {
   error(): RealmError;
   /** Stops the clock; the signal still follows its parent. */
   clear(): void;
-  /** Stops the clock and detaches from the parent signal. */
+  /**
+   * Stops the clock, detaches from the parent signal, and aborts: a response
+   * left unread holds its connection open, and a browser has only six per
+   * server over HTTP/1.1.
+   */
   dispose(): void;
 }
 
@@ -771,6 +854,7 @@ function deadline(ms: number, parent?: AbortSignal): Deadline {
     dispose() {
       clear();
       parent?.removeEventListener('abort', follow);
+      controller.abort();
     },
   };
 }
