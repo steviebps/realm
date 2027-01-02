@@ -725,13 +725,19 @@ it:
   banner
 - refuses access changes, with `409`, until an admin repairs the log
 
+A replica that applied the entry before it was damaged notices nothing, and
+still accepts access changes. They don't hold: the replicas that noticed ignore
+them, and a repair made on one of those discards them.
+
 A repair (`POST /v1/access/repair`) writes a signed checkpoint of the good
 state and records what it discarded (`discarded`). Every replica moves past
 the failure once it reads that checkpoint, and takes its state. So the keys and
 grants that came back work on every replica, even one that had read their
-removal, until an admin revokes and removes them again. Those that the discarded
-entries added are gone. A log that passes its checks has
-nothing to repair, and neither does a rollback: both answer `409`.
+removal, until an admin revokes and removes them again. Those that the
+discarded entries added are gone. A log that passes its checks has nothing to
+repair, and neither does a rollback: both answer `409`. Restarting clears a
+rollback, and the newer state with it, so
+[save that first](../guide/authentication.md#when-an-older-log-was-put-back).
 
 **When only the head is damaged,** so that it is gone or can't be read, or its
 hash is not that of the entry it numbers, a server that starts reports a

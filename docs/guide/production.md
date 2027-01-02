@@ -126,9 +126,15 @@ make sure that every one of them gets the restored flags:
    6 hours by default ([why](../design/subtree.md#after-a-restore)).
 4. Start the servers. With authentication on, let no other traffic reach them
    until you finish step 5.
+
+   If you changed the server secret (`auth.secret`) after the backup was made,
+   first list the secret in use at that time in `auth.fallbackSecrets`. Then
+   review and confirm the entries that it signed, on the Access page, and remove
+   it again ([Rotating](../design/auth.md#rotating)). Without it, the servers
+   refuse the backup's API keys, and repairing the log discards them.
 5. With authentication on, the API keys and
    [stored grants](authentication.md#sign-in) are those of the backup, and realm
-   does not warn you. From the log that you saved:
+   does not tell you which ones changed since. From the log that you saved:
 
    - Revoke and remove again those that were revoked or removed since the backup,
      because they work again.
