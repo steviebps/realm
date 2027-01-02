@@ -138,11 +138,13 @@ or with `GET /v1/access`. Refer to
 
 > [!WARNING]
 > Someone who can write realm's storage can make a revoked API key or a removed
-> grant work again, and realm does not always notice. Let only realm write its
-> storage. Refer to [Hardening storage](../design/auth.md#hardening-storage).
+> grant work again, or change what old entries of the log say, and realm does not
+> always notice. Let only realm write its storage. Refer to
+> [Hardening storage](../design/auth.md#hardening-storage).
 
 When a server reads a damaged entry, as it can when it starts, admins see a
 banner, and the server ignores that entry and every later one. Keys that they
-revoked, and grants that they removed, work again. After you repair the log on
-the Access page, review every API key and stored grant, and revoke or remove
-again those that should not work.
+revoked and grants that they removed work again, and keys and grants that they
+added stop working. Repairing the log on the Access page makes this so on every
+server. Right after a repair, review every API key and stored grant: revoke or
+remove again those that should not work, and make again those that are missing.

@@ -640,7 +640,7 @@ grants. Signing with a KMS comes later, in [phase 2](#phase-2).
 
 | Who | What realm does |
 |---|---|
-| Someone who can write realm's storage, but doesn't hold realm's secrets | **Stops them from adding access.** They can't add an API key or a stored grant. **Doesn't stop them from undoing a removal.** By damaging the log, or putting back an older copy of it, they can make a revoked key or a removed grant work again on a server that starts afterwards, or that had not yet read the removal. A server that reads the damage reports it. Only one that had read the newer log reports an older copy. |
+| Someone who can write realm's storage, but doesn't hold realm's secrets | **Stops them from adding access.** They can't add an API key or a stored grant. **Doesn't stop them from undoing a removal.** By damaging the log, or putting back an older copy of it, they can make a revoked key or a removed grant work again: on a server that starts afterwards, or that had not yet read the removal, and, once an admin repairs a damaged log, on every server. They can also change what old entries say. realm [does not always notice](#the-access-log). |
 | Someone who can change the config or the deployment | **Makes it visible.** The access log records the access settings of each config realm starts with. They choose the code and secrets realm runs with, so realm can't stop them. |
 | An administrator, or an attacker inside a running server | **Makes it visible.** Every access change is a signed entry naming who made it. In phase 2, each signature also leaves a record in the KMS's audit log, outside realm. |
 | Someone who writes chambers or their history in storage directly | **Not covered yet.** Chamber history may join the signed log later. |
@@ -695,25 +695,30 @@ are written in one `storage.Update`, version-checked on Postgres and etcd.
 
 **Rollbacks.** Changing or deleting an entry breaks the chain. Restoring an
 older copy of the log, or only of its head (to bring back a revoked key, say),
-is caught by every running replica that had read past that copy, since it
-remembers the newest entry it has seen. Such a replica keeps that newer state,
-refuses access changes, and raises the alarm described below. A replica that
-starts has nothing to compare the log with: until phase 2, it takes the older
-copy as it is, and raises no alarm. After
-[restoring a backup](../guide/production.md#restore-a-backup) on purpose,
-restart every replica.
+is caught by a running replica that had read past that copy, since it remembers
+the newest entry it has seen. It keeps that newer state, refuses access
+changes, and raises the alarm described below. It misses the rollback if,
+before it reads the log again, another replica writes past that entry from the
+older copy, a checkpoint included. A replica that starts has nothing to compare
+the log with: until phase 2, it takes the older copy as it is, and raises no
+alarm. After [restoring a backup](../guide/production.md#restore-a-backup) on
+purpose, restart every replica.
 
 realm logs the newest entry's number and hash at startup and on each change,
 and returns them with the log (`newest`), so monitoring can compare.
 
-**When an entry fails its signature or breaks the chain,** a server that reads
-it (one that starts reads the log from its newest checkpoint, and one that runs
-reads only what is new):
+**What is checked.** A server checks the entries it applies, and no others. One
+that starts applies the log from its newest checkpoint on, and one that runs
+applies only what is new. `GET /v1/access` and the Access page show older
+entries without checking them, so whoever can write the storage can change what
+those say, and realm does not report it.
+
+**When an entry fails its signature or breaks the chain,** a server that applies
+it:
 
 - uses keys and grants as of the last good entry, and ignores the rest
   (marked `ignored` in `GET /v1/access`), so a key that one of them revoked,
-  or a grant that one removed, works again, and keeps working after the
-  repair, until an admin revokes or removes it again
+  or a grant that one removed, works again
 - logs an error, counts the failure in the OpenTelemetry counter
   `realm.access.log.failures`, by `reason` (`signature`, `chain`, or
   `rollback`), returns it as `problem` with the log, and shows admins a
@@ -722,7 +727,10 @@ reads only what is new):
 
 A repair (`POST /v1/access/repair`) writes a signed checkpoint of the good
 state and records what it discarded (`discarded`). Every replica moves past
-the failure once it reads that checkpoint. A log that passes its checks has
+the failure once it reads that checkpoint, and takes its state. So the keys and
+grants that came back work on every replica, even one that had read their
+removal, until an admin revokes and removes them again. Those that the discarded
+entries added are gone. A log that passes its checks has
 nothing to repair, and neither does a rollback: both answer `409`.
 
 **When only the head is damaged,** so that it is gone or can't be read, or its
