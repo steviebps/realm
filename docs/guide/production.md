@@ -122,7 +122,10 @@ make sure that every one of them gets the restored flags:
    25 minutes more than [`resumeStreamsFor`](server.md#server-settings), which is
    6 hours by default ([why](../design/subtree.md#after-a-restore)).
 3. Start the servers.
-4. If a website caches the pages that it builds from flags, clear its cache. A
+4. With authentication on, redo every API key revocation and
+   [stored grant](authentication.md#sign-in) removal made since the backup.
+   Those keys and grants work again, and realm does not warn you.
+5. If a website caches the pages that it builds from flags, clear its cache. A
    restore makes no [webhook](cached-pages.md) call.
 
 ## Health checks

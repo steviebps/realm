@@ -118,8 +118,9 @@ own context.
 
 - **Applies when** a feature decides who may read or change something, or
   tempts an application to decide it with a flag.
-- **Costs:** while the access log is damaged, access cannot be changed, and a
-  key revoked after the damage works again, until an admin repairs it.
+- **Costs:** while the access log is damaged, access cannot be changed until an
+  admin repairs it, and keys revoked in the entries it ignores work until they
+  are revoked again.
 - **Settled:** an access log entry that fails its checks grants nothing. The
   keys and grants up to the last good entry still work, so a damaged log [does
   not stop realm](auth.md#the-access-log).

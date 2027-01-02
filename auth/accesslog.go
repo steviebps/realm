@@ -26,9 +26,10 @@ import (
 // append-only: each entry is stored under its own key (entryKey), holds the
 // hash of the entry before it and a signature, with the key realm derives
 // from auth.secret, so that someone who can only write the storage cannot
-// add to the log, change it, or remove from it unnoticed. realm's API keys
-// and stored grants are what the log says: the state its entries build, from
-// the newest checkpoint on. See docs/design/auth.md, "The access log".
+// add to the log, and a server that reads a changed or missing entry notices.
+// They can still put back an older copy of the log. realm's API keys and
+// stored grants are what the log says: the state its entries build, from the
+// newest checkpoint on. See docs/design/auth.md, "The access log".
 
 // accessKey is the log's head (logHead), beneath realm's reserved metadata
 // prefix; each entry is stored below it.

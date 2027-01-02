@@ -135,3 +135,14 @@ who can write realm's storage but doesn't hold the secret cannot add an API
 key. Admins read the log on the UI's Access page (**Access**, in the side menu),
 or with `GET /v1/access`. Refer to
 [The access log](../design/auth.md#the-access-log).
+
+> [!WARNING]
+> Someone who can write realm's storage can make a revoked API key or a removed
+> grant work again, and realm does not always notice. Let only realm write its
+> storage. Refer to [Hardening storage](../design/auth.md#hardening-storage).
+
+When a server reads a damaged entry, as it can when it starts, admins see a
+banner, and the server ignores that entry and every later one. Keys that they
+revoked, and grants that they removed, work again. After you repair the log on
+the Access page, review every API key and stored grant, and revoke or remove
+again those that should not work.
