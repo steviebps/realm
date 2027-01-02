@@ -697,12 +697,14 @@ are written in one `storage.Update`, version-checked on Postgres and etcd.
 older copy of the log, or only of its head (to bring back a revoked key, say),
 is caught by a running replica that had read past that copy, since it remembers
 the newest entry it has seen. It keeps that newer state, refuses access
-changes, and raises the alarm described below. It misses the rollback if,
-before it reads the log again, another replica writes past that entry from the
-older copy, a checkpoint included. A replica that starts has nothing to compare
-the log with: until phase 2, it takes the older copy as it is, and raises no
-alarm. After [restoring a backup](../guide/production.md#restore-a-backup) on
-purpose, restart every replica.
+changes, and raises the alarm described below. It does so even if another
+replica writes past that entry from the older copy before it reads the log
+again, because storage then holds another signed entry in its place. It misses
+the rollback only if that one is damaged or deleted in turn, which looks like a
+damaged log that was repaired. A replica that starts has nothing to compare the
+log with: until phase 2, it takes the older copy as it is, and raises no alarm.
+After [restoring a backup](../guide/production.md#restore-a-backup) on purpose,
+restart every replica.
 
 realm logs the newest entry's number and hash at startup and on each change,
 and returns them with the log (`newest`), so monitoring can compare.

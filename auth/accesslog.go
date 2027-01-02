@@ -249,9 +249,9 @@ type accessView struct {
 	foreign bool
 	// problem is why the entries after seq are ignored, or nil.
 	problem *LogProblem
-	// passedWith is the head passFailures last looked for a checkpoint with
-	// because of problem: it can read many entries, so it looks once for each
-	// head.
+	// passedWith is the head advance last looked past problem with, for a
+	// rollback (replaced) and for a checkpoint (passFailures): that can read
+	// many entries, so it looks once for each head.
 	passedWith logHead
 	// end is where the log ends when problem is set, as passFailures found it:
 	// at the newest entry stored, or a little after, where the head says so.
@@ -623,7 +623,8 @@ func (l *AccessLog) check(seq uint64, prev string, r *record) *LogProblem {
 // advance returns the view that follows v when the log's head is head, nil
 // when none is stored. It reads entries, but holds no lock and writes nothing.
 // It stops at the first entry that fails its checks, unless a checkpoint
-// follows, and keeps v when storage holds an older log than v (a rollback).
+// follows, and keeps v when storage holds an older log than v, written to since
+// or not (a rollback).
 func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (*accessView, error) {
 	if head == nil && v.seq == 0 && v.problem == nil {
 		// a new log, unless more is stored than entry 1, which a first write
@@ -664,6 +665,17 @@ func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (
 	if err != nil {
 		return nil, err
 	}
+	if n.problem != nil && n.seq == v.seq && v.passedWith != *head {
+		// an entry that follows v's would have shown that v's is still there,
+		// and a write in its place would have changed head
+		replaced, err := l.replaced(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		if replaced {
+			return v.rolledBack(head, v.seq, v.hash), nil
+		}
+	}
 	if n.problem != nil {
 		return l.passFailures(ctx, n, head)
 	}
@@ -674,12 +686,27 @@ func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (
 	return n, nil
 }
 
+// replaced reports whether storage holds, in place of the last entry applied
+// to v, another that realm signed: an older copy of the log was restored, and
+// written to since. A damaged or missing entry is not one: after a repair, the
+// log goes on past it.
+func (l *AccessLog) replaced(ctx context.Context, v *accessView) (bool, error) {
+	if v.seq == 0 {
+		return false, nil
+	}
+	r, err := l.readRecord(ctx, v.seq)
+	if err != nil || r == nil || r.entry == nil || hashBody(r.body) == v.hash {
+		return false, err
+	}
+	return l.check(v.seq, r.entry.Prev, r) == nil, nil
+}
+
 // rolledBack returns v with the problem that storage's head is head, though
 // this server had read the entry seq, whose hash is hash.
 func (v *accessView) rolledBack(head *logHead, seq uint64, hash string) *accessView {
 	n := *v
 	n.problem = &LogProblem{Reason: problemRollback, Seq: seq, Message: fmt.Sprintf(
-		"the access log in storage ends at entry %d (hash %.8s), but this server had read entry %d (hash %.8s): an older copy of the log was restored, or its head was changed. "+
+		"the access log in storage ends at entry %d (hash %.8s), without the entry %d (hash %.8s) that this server had read: an older copy of the log was restored, or its head was changed. "+
 			"This server keeps what it had read, and refuses access changes. Once the log is as it should be, restart every server", head.Seq, head.Hash, seq, hash)}
 	return &n
 }
@@ -1052,12 +1079,11 @@ func (l *AccessLog) Entries(ctx context.Context, before uint64, limit int) (Acce
 	}
 	limit = min(limit, MaxLogPage)
 	v := l.view.Load()
-	broken := v.problem != nil && v.problem.Reason != problemRollback
 	newest := uint64(0)
 	if head != nil {
 		newest = head.Seq
 	}
-	if broken {
+	if v.problem != nil && v.problem.Reason != problemRollback {
 		// the head may be what is damaged
 		newest = max(v.end.Seq, v.seq)
 	}
@@ -1083,7 +1109,7 @@ func (l *AccessLog) Entries(ctx context.Context, before uint64, limit int) (Acce
 			e.Seq, e.Kind, e.Ignored = seq, EntryUnreadable, true
 		default:
 			e = logged(*r.entry)
-			e.Ignored = broken && seq > v.seq
+			e.Ignored = v.problem != nil && seq > v.seq
 			e.Unconfirmed = v.foreign && !e.Ignored && seq >= v.checkpoint && seq <= v.seq && e.SignedBy != l.signer.id
 		}
 		page.Entries = append(page.Entries, e)
