@@ -111,7 +111,7 @@ backend, a route) are in `.claude/skills/`:
 - Standard-library `testing` only; **table-driven** tests with `t.Run` subtests.
 - Run `-race` locally; it is what CI enforces.
 - Add `RunParallel` benchmarks for hot evaluation paths (see
-  `pkg/rule_test.go`, `pkg/targeting_test.go`).
+  `pkg/chamber_test.go`, `pkg/targeting_test.go`).
 - For changes to evaluation or the server, run `make e2e`, and try by hand
   what it does not cover (run the server, `POST` and `GET` a chamber,
   exercise the SDK).

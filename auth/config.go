@@ -22,11 +22,6 @@ const DefaultSessionTTL = 12 * time.Hour
 // organizations read at sign-in are trusted.
 const DefaultGroupsTTL = time.Hour
 
-// DefaultGitHubOrgsTTL is the old name of DefaultGroupsTTL.
-//
-// Deprecated: use DefaultGroupsTTL.
-const DefaultGitHubOrgsTTL = DefaultGroupsTTL
-
 // Config enables authentication on the server. Without it every request is
 // allowed. Secrets are references (utils.ResolveRef), never written into
 // the config: ${NAME} or $NAME names an environment variable, and

@@ -246,8 +246,9 @@ func (c *ChamberEntry) customValueFor(span trace.Span, ruleKey string, ec Evalua
 	if t == nil {
 		return &ErrRuleNotFound{Key: ruleKey}
 	}
-	rule, err := t.customValue(ruleKey, c.context(ec), v)
-	if err != nil {
+	value, rule := t.resolve(ruleKey, c.context(ec))
+	raw, ok := value.(*json.RawMessage)
+	if t.Type != "custom" || !ok || raw == nil || json.Unmarshal(*raw, v) != nil {
 		return &ErrCouldNotConvertRule{Key: ruleKey, Type: t.Type}
 	}
 	c.evaluations.record(span, ruleKey, t, rule)

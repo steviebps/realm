@@ -125,7 +125,7 @@ principal.
 
 ## Testing
 
-- Add `RunParallel` benchmarks for hot evaluation paths (see `pkg/rule_test.go`,
+- Add `RunParallel` benchmarks for hot evaluation paths (see `pkg/chamber_test.go`,
   `pkg/targeting_test.go`); evaluation is allocation-free — keep it that way.
 - A test in `pkg` that serves its Realm from a handler uses `inMemory`
   (`pkg/inmemory_test.go`): `net/http`'s own client and server over

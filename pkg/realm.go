@@ -92,12 +92,6 @@ const (
 	// MinPollingInterval is the shortest polling interval realm uses; a
 	// shorter one is raised to it.
 	MinPollingInterval time.Duration = time.Second
-
-	// DefaultStartTimeout bounded the load a repeated Start used to make.
-	//
-	// Deprecated: a repeated Start reports the current state without loading
-	// again, so nothing uses it.
-	DefaultStartTimeout = 15 * time.Second
 )
 
 type contextKey struct {
