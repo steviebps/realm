@@ -100,9 +100,9 @@ As it starts, the server asks one member, and stops when that one is older.
 A restored database is older than the flags your applications hold. These steps
 make sure that every one of them gets the restored flags:
 
-1. With authentication on, save the [access log](authentication.md#the-access-log)
-   back to the time of the backup, from the Access page or `GET /v1/access`. The
-   restore replaces it, and you need it in step 5.
+1. With authentication on, save the [access log](authentication.md#the-access-log),
+   every page back to the time of the backup, from the Access page or
+   `GET /v1/access`. The restore replaces it, and you need it in step 5.
 2. Stop every server. With authentication on, one that keeps running refuses to
    change API keys and grants, because it remembers a newer access log.
 3. Restore the database.

@@ -202,11 +202,12 @@ test('a rollback is not repaired from the page', async () => {
   server.accessLogProblem = {
     reason: 'rollback',
     seq: 4,
-    message: 'storage holds an older access log than this server read: restart every server',
+    message: 'storage holds an older access log than this server read: save its lists, then restart every server',
   };
   renderApp('/_realm/access');
   const alert = await screen.findByRole('alert');
-  assert.match(alert.textContent ?? '', /restart every server/);
+  // from the message alone: a second instruction that leaves out saving the lists could be followed instead
+  assert.equal(alert.textContent?.match(/restart every server/g)?.length, 1);
   assert.ok(!within(alert).queryByRole('button', { name: /Repair/ }));
   assert.ok(!row(4).queryByText('ignored'));
 });

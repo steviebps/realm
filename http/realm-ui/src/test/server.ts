@@ -410,7 +410,7 @@ export class FakeRealm {
   private repairAccessLog(): Response {
     const problem = this.accessLogProblem;
     if (!problem) return failure(409, 'the access log passes its checks: there is nothing to repair');
-    if (problem.reason === 'rollback') return failure(409, 'a rollback cannot be repaired: restart every server');
+    if (problem.reason === 'rollback') return failure(409, `access changes are refused: ${problem.message}`);
     const repair = this.logged({
       kind: 'checkpoint',
       reason: 'repaired',
