@@ -206,10 +206,10 @@ func (f *BigCacheStorage) Get(ctx context.Context, logicalPath string) (*Storage
 
 	b, err := f.underlying.Get(bigCacheKey(logicalPath))
 	if err != nil {
-		recordError(span, err)
 		if errors.Is(err, bigcache.ErrEntryNotFound) {
-			return nil, &NotFoundError{logicalPath}
+			err = &NotFoundError{logicalPath}
 		}
+		recordError(span, err)
 		return nil, err
 	}
 
@@ -263,10 +263,10 @@ func (f *BigCacheStorage) Delete(ctx context.Context, logicalPath string) error 
 	}
 
 	if err := f.underlying.Delete(bigCacheKey(logicalPath)); err != nil {
-		recordError(span, err)
 		if errors.Is(err, bigcache.ErrEntryNotFound) {
-			return &NotFoundError{logicalPath}
+			err = &NotFoundError{logicalPath}
 		}
+		recordError(span, err)
 		return err
 	}
 

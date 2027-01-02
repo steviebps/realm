@@ -102,16 +102,6 @@ const DefaultMaxStreams = 10000
 // maxRequestBody bounds every request body (evaluation has a smaller limit).
 const maxRequestBody = 4 << 20
 
-// RealmHandler returns a handler that pins rlm's current chamber snapshot to
-// each request's context (see [realm.Realm.NewContext]) before h serves it,
-// so that every flag read with that context sees the same chamber.
-func RealmHandler(rlm *realm.Realm, h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		req := r.WithContext(rlm.NewContext(r.Context()))
-		h.ServeHTTP(w, req)
-	})
-}
-
 // NewHandler returns the handler of a realm server: its routes, behind the
 // request lifecycle, tracing, and, when config.Auth is set, authentication.
 // It returns an error when config.Chambers is nil or [auth.New] fails for

@@ -234,7 +234,9 @@ Both are off by default. Turn them on with `--traces=otlp` (or
 traces. The exporter is configured by the standard `OTEL_*` variables:
 `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME` (default `realm`),
 `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER`; `OTEL_SDK_DISABLED=true`
-overrides `--traces`.
+overrides `--traces`. Metrics are sent every minute, and traces within 5
+seconds; to change that, set `OTEL_METRIC_EXPORT_INTERVAL` and
+`OTEL_BSP_SCHEDULE_DELAY` to a positive number of milliseconds.
 
 Every request except probes and streams gets a span. The server records these
 metrics:

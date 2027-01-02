@@ -80,7 +80,14 @@ func SetupOtelInstrumentation(ctx context.Context, withStdOut bool, version stri
 	))
 
 	tp := trace.NewTracerProvider(
-		trace.WithBatcher(exp, trace.WithBatchTimeout(5*time.Second)),
+		trace.WithBatcher(exp, func(o *trace.BatchSpanProcessorOptions) {
+			if o.BatchTimeout <= 0 {
+				// without a delay the SDK's exporter never rests:
+				// https://github.com/open-telemetry/opentelemetry-go/pull/9875
+				logger.WarnCtx(ctx).Msg("OTEL_BSP_SCHEDULE_DELAY is ignored: it must be a positive number of milliseconds")
+				o.BatchTimeout = trace.DefaultScheduleDelay * time.Millisecond
+			}
+		}),
 		trace.WithResource(res),
 	)
 	shutdownFuncs = append(shutdownFuncs, tp.Shutdown)
@@ -88,7 +95,7 @@ func SetupOtelInstrumentation(ctx context.Context, withStdOut bool, version stri
 
 	if withStdOut {
 		// Only traces are printed: metrics have no OTLP collector to go to,
-		// and exporting them would fail (and warn) every minute.
+		// and each export of them would fail (and warn).
 		return shutdown, nil
 	}
 	metricExp, err := otlpmetrichttp.New(ctx)
@@ -96,7 +103,7 @@ func SetupOtelInstrumentation(ctx context.Context, withStdOut bool, version stri
 		return shutdown, fmt.Errorf("creating meter provider: %w", err)
 	}
 	mp := metric.NewMeterProvider(
-		metric.WithReader(metric.NewPeriodicReader(metricExp, metric.WithInterval(time.Minute))),
+		metric.WithReader(metric.NewPeriodicReader(metricExp)),
 		metric.WithResource(res),
 	)
 	shutdownFuncs = append(shutdownFuncs, mp.Shutdown)

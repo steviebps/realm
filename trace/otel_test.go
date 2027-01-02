@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"go.opentelemetry.io/otel"
 )
@@ -78,5 +80,65 @@ func TestSetupOtelInstrumentation(t *testing.T) {
 
 	if got := otel.GetTextMapPropagator().Fields(); !slices.Contains(got, "traceparent") || !slices.Contains(got, "baggage") {
 		t.Errorf("propagates %q, want traceparent and baggage", got)
+	}
+}
+
+// TestExportIntervals checks that the environment sets how often spans and
+// metrics are exported.
+func TestExportIntervals(t *testing.T) {
+	var sent sync.Map // the paths the collector was sent
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		sent.Store(r.URL.Path, true)
+	}))
+	defer collector.Close()
+	// a connection left open would hold the bubble's clock still
+	collector.Config.SetKeepAlivesEnabled(false)
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector.URL)
+	t.Setenv("OTEL_BSP_SCHEDULE_DELAY", "1000")
+	t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "1000")
+
+	synctest.Test(t, func(t *testing.T) {
+		shutdown, err := SetupOtelInstrumentation(t.Context(), false, "v1.2.3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, span := otel.Tracer("test").Start(t.Context(), "probe")
+		span.End()
+		counter, err := otel.Meter("test").Int64Counter("probe")
+		if err != nil {
+			t.Fatal(err)
+		}
+		counter.Add(t.Context(), 1)
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		for _, path := range []string{"/v1/traces", "/v1/metrics"} {
+			if _, ok := sent.Load(path); !ok {
+				t.Errorf("nothing was sent to %s after a second", path)
+			}
+		}
+		if err := shutdown(t.Context()); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// TestScheduleDelayNotPositive checks that the exporter of spans rests
+// between exports whatever the environment sets.
+func TestScheduleDelayNotPositive(t *testing.T) {
+	for _, delay := range []string{"0", "-1"} {
+		t.Run(delay, func(t *testing.T) {
+			t.Setenv("OTEL_BSP_SCHEDULE_DELAY", delay)
+			synctest.Test(t, func(t *testing.T) {
+				shutdown, err := SetupOtelInstrumentation(t.Context(), true, "test")
+				if err != nil {
+					t.Fatalf("set-up: %v", err)
+				}
+				synctest.Wait() // never returns when the exporter does not rest
+				if err := shutdown(t.Context()); err != nil {
+					t.Errorf("shutdown: %v", err)
+				}
+			})
+		})
 	}
 }
