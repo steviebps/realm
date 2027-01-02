@@ -725,14 +725,24 @@ state and records what it discarded (`discarded`). Every replica moves past
 the failure once it reads that checkpoint. A log that passes its checks has
 nothing to repair, and neither does a rollback: both answer `409`.
 
-**When only the head is damaged,** so that it can't be read, or its hash is
-not that of the entry it numbers, a server that starts reports a `chain` failure at the entry after
-the newest. The head is not signed, and the entries are, so every entry that
-passes its checks still counts, those after the head's number included: the
-damage brings back no revoked key. A repair discards nothing, and writes a
-new head. A running server can't tell a changed head from a rollback: restart
-it, then repair. (A head that names an older entry by its own hash is a
-rollback, which a server that starts can't notice.)
+**When only the head is damaged,** so that it is gone or can't be read, or its
+hash is not that of the entry it numbers, a server that starts reports a
+`chain` failure at the entry after the newest. The head is not signed, and the
+entries are, so every entry that passes its checks still counts, those after
+the head's number included: the damage brings back no revoked key. A repair
+discards nothing, and writes a new head. A running server can't tell a changed
+head from a rollback: restart it, then repair. (A head that names an older
+entry by its own hash is a rollback, which a server that starts can't notice.)
+
+The same holds when entries fail their checks too, as in a log that was once
+repaired, or whose first `secret` is gone. When the head names the wrong
+checkpoint, a server looks for one among the newest 1,000 entries stored. It
+passes over any that is older than the last good entry before it, because a
+backup restored over a newer log leaves signed entries behind. So it can miss
+the checkpoint when 1,000 entries or more are stored after it, or when the clock
+of the server that wrote it was behind; it then uses the state as of the last
+good entry. A repair writes after the newest entry stored, so it overwrites none
+that the head leaves out.
 
 realm does not refuse to start; otherwise anyone who can write the storage
 could stop realm by changing one byte. Administrators in the config and
