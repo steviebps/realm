@@ -569,11 +569,11 @@ which history records beside it as the key's claim: see
 
 ### Hardening storage
 
-realm trusts its storage. Whoever can write to it can do what an
-administrator can, without signing in: change chambers directly, and
-rewrite their history. The [access log](#the-access-log) under
-`/_realm/access/` is signed, so they cannot add an API key or a grant to it,
-but they can delete its entries, which realm notices. Treat write access to
+realm trusts its storage. Whoever can write to it can, without signing in,
+change chambers directly, rewrite their history, and make a revoked API key
+or a removed stored grant [work again](#what-it-defends-against). The
+[access log](#the-access-log) under `/_realm/access/` is signed, so they
+cannot add a key or a grant of their own to it. Treat write access to
 the storage as admin access to realm, and limit and watch it:
 
 - **Only realm writes.** Give write access to realm's own identity alone:
@@ -618,9 +618,9 @@ Two problems with grants in the config:
 - **Size.** A large organization outgrows a config that lists people one by
   one.
 - **Trust.** The config and the storage are each a way to take realm over.
-  Whoever changes the config chooses the administrators. Whoever writes the
-  storage can add an API key, since realm accepts any key whose hash it
-  finds there ([Hardening storage](#hardening-storage) limits who can).
+  Whoever changes the config chooses the administrators. Before the
+  access log, whoever wrote the storage could also add an API key, since realm
+  accepted any key whose hash it found there.
 
 This design keeps grants out of a large config in two ways, and makes every
 access change traceable:
@@ -640,14 +640,20 @@ grants. Signing with a KMS comes later, in [phase 2](#phase-2).
 
 | Who | What realm does |
 |---|---|
-| Someone who can write realm's storage, but doesn't hold realm's secrets | **Stops them.** Nothing they write grants access or adds a key, including an older copy of the log restored to bring back a revoked key. Running replicas catch such a rollback; after every replica has restarted, only phase 2 catches it. They can still delete records: realm notices, but can't prevent it. |
+| Someone who can write realm's storage, but doesn't hold realm's secrets | **Stops them from adding access.** They can't add an API key or a stored grant. **Doesn't stop them from undoing a removal.** By damaging the log, or putting back an older copy of it, they can make a revoked key or a removed grant work again: on a server that starts afterwards, or that had not yet read the removal, and, once an admin repairs a damaged log, on every server. They can also change what old entries say. realm [does not always notice](#the-access-log). |
 | Someone who can change the config or the deployment | **Makes it visible.** The access log records the access settings of each config realm starts with. They choose the code and secrets realm runs with, so realm can't stop them. |
 | An administrator, or an attacker inside a running server | **Makes it visible.** Every access change is a signed entry naming who made it. In phase 2, each signature also leaves a record in the KMS's audit log, outside realm. |
 | Someone who writes chambers or their history in storage directly | **Not covered yet.** Chamber history may join the signed log later. |
 
+realm accepts that whoever can write its storage can undo a removal, so
+[only realm should](#hardening-storage). realm signed the older copy too, so
+only a record kept outside the storage can show its age
+([phase 2](#phase-2)). Refusing every key when the log is damaged would turn
+one damaged entry into an outage of every application.
+
 The signing key is derived from `secret`, so whoever holds `secret` can
-forge entries. Until phase 2 moves it into a KMS, the log protects against
-people who can write the storage, not against people who hold realm's
+forge entries. Until phase 2 moves it into a KMS, the log keeps people who can
+write the storage from adding access, but not people who hold realm's
 secrets.
 
 ### The access log
@@ -688,29 +694,50 @@ number and hash, and the newest checkpoint's number. An entry and that head
 are written in one `storage.Update`, version-checked on Postgres and etcd.
 
 **Rollbacks.** Changing or deleting an entry breaks the chain. Restoring an
-older copy of the log (to bring back a revoked key, say) is caught by every
-running replica, which remembers the newest entry it has seen. Such a
-replica keeps that newer state, refuses access changes, and raises the alarm
-described below. After restoring a backup on purpose, restart every replica.
+older copy of the log, or only of its head (to bring back a revoked key, say),
+is caught by a running replica that had read past that copy, since it remembers
+the newest entry it has seen. It keeps that newer state, refuses access
+changes, and raises the alarm described below. It misses the rollback if,
+before it reads the log again, another replica writes past that entry from the
+older copy, a checkpoint included. A replica that starts has nothing to compare
+the log with: until phase 2, it takes the older copy as it is, and raises no
+alarm. After [restoring a backup](../guide/production.md#restore-a-backup) on
+purpose, restart every replica.
 
 realm logs the newest entry's number and hash at startup and on each change,
-and returns them with the log (`newest`), so monitoring can compare. A rollback while
-every replica is down goes unnoticed until phase 2.
+and returns them with the log (`newest`), so monitoring can compare.
 
-**When an entry fails its signature or breaks the chain,** realm:
+**What is checked.** A server checks the entries it applies, and no others. One
+that starts applies the log from its newest checkpoint on, and one that runs
+applies only what is new. `GET /v1/access` and the Access page show older
+entries without checking them, so whoever can write the storage can change what
+those say, and realm does not report it.
+
+**When an entry fails its signature or breaks the chain,** a server that applies
+it:
 
 - uses keys and grants as of the last good entry, and ignores the rest
-  (marked `ignored` in `GET /v1/access`)
+  (marked `ignored` in `GET /v1/access`), so a key that one of them revoked,
+  or a grant that one removed, works again
 - logs an error, counts the failure in the OpenTelemetry counter
   `realm.access.log.failures`, by `reason` (`signature`, `chain`, or
   `rollback`), returns it as `problem` with the log, and shows admins a
   banner
 - refuses access changes, with `409`, until an admin repairs the log
 
+A replica that applied the entry before it was damaged notices nothing, and
+still accepts access changes. They don't hold: the replicas that noticed ignore
+them, and a repair made on one of those discards them.
+
 A repair (`POST /v1/access/repair`) writes a signed checkpoint of the good
 state and records what it discarded (`discarded`). Every replica moves past
-the failure once it reads that checkpoint. A log that passes its checks has
-nothing to repair, and neither does a rollback: both answer `409`.
+the failure once it reads that checkpoint, and takes its state. So the keys and
+grants that came back work on every replica, even one that had read their
+removal, until an admin revokes and removes them again. Those that the
+discarded entries added are gone. A log that passes its checks has nothing to
+repair, and neither does a rollback: both answer `409`. Restarting clears a
+rollback, and the newer state with it, so
+[save that first](../guide/authentication.md#when-an-older-log-was-put-back).
 
 **When only the head is damaged,** so that it is gone or can't be read, or its
 hash is not that of the entry it numbers, a server that starts reports a

@@ -66,8 +66,9 @@ realm client keys revoke <id>
 ```
 
 The server accepts a new key immediately. With several replicas, the others
-stop accepting a revoked key in 30 seconds or less. A stream the key already
-opened can go on for up to [25 minutes](production.md#streams).
+stop accepting a revoked key in 30 seconds or less, unless
+[the access log is damaged](#when-the-access-log-is-damaged). A stream the key
+already opened can go on for up to [25 minutes](production.md#streams).
 
 ## Use an API key
 
@@ -135,3 +136,37 @@ who can write realm's storage but doesn't hold the secret cannot add an API
 key. Admins read the log on the UI's Access page (**Access**, in the side menu),
 or with `GET /v1/access`. Refer to
 [The access log](../design/auth.md#the-access-log).
+
+> [!WARNING]
+> Someone who can write realm's storage can make a revoked API key or a removed
+> grant work again, or change what old entries of the log say, and realm does not
+> always notice. Let only realm write its storage. Refer to
+> [Hardening storage](../design/auth.md#hardening-storage).
+
+### When the access log is damaged
+
+When a server reads a damaged entry, as it can when it starts, admins see a
+banner, and the server ignores that entry and every later one. Keys that they
+revoked and grants that they removed work again, and keys and grants that they
+added stop working. That server refuses access changes until you repair the log
+on the Access page. Other servers may still accept changes, but the repair
+discards those too.
+
+Repairing the log gives every server the same keys and grants. Right after a
+repair, review every API key and stored grant: revoke or remove again those that
+should not work, and make again those that are missing.
+
+### When an older log was put back
+
+When someone puts an older copy of the log in storage, a server that had read
+the newer one shows admins a banner that says to restart it, and there is
+nothing to repair. That server keeps the newer keys and grants only until it
+restarts, so save them first:
+
+1. From a server that shows this banner, save the lists that `GET /v1/keys` and
+   `GET /v1/grants` return.
+2. If you can, put the newer log back in storage.
+3. Restart every server.
+4. Compare the API keys and stored grants with the lists that you saved. Revoke
+   or remove those that are not in the lists, and make again those that are
+   missing.

@@ -100,9 +100,12 @@ As it starts, the server asks one member, and stops when that one is older.
 A restored database is older than the flags your applications hold. These steps
 make sure that every one of them gets the restored flags:
 
-1. Stop every server. With authentication on, one that keeps running refuses to
+1. With authentication on, save the [access log](authentication.md#the-access-log)
+   back to the time of the backup, from the Access page or `GET /v1/access`. The
+   restore replaces it, and you need it in step 5.
+2. Stop every server. With authentication on, one that keeps running refuses to
    change API keys and grants, because it remembers a newer access log.
-2. Restore the database.
+3. Restore the database.
 
    - **Postgres:** then run
 
@@ -121,8 +124,25 @@ make sure that every one of them gets the restored flags:
    Without this step, a client may keep flags from before the restore for up to
    25 minutes more than [`resumeStreamsFor`](server.md#server-settings), which is
    6 hours by default ([why](../design/subtree.md#after-a-restore)).
-3. Start the servers.
-4. If a website caches the pages that it builds from flags, clear its cache. A
+4. Start the servers. With authentication on, let no other traffic reach them
+   until you finish step 5.
+
+   If you changed the server secret (`auth.secret`) after the backup was made,
+   first list the secret in use at that time in `auth.fallbackSecrets`. Then
+   review and confirm the entries that it signed, on the Access page, and remove
+   it again ([Rotating](../design/auth.md#rotating)). Without it, the servers
+   refuse the backup's API keys, and repairing the log discards them.
+5. With authentication on, the API keys and
+   [stored grants](authentication.md#sign-in) are those of the backup, and realm
+   does not tell you which ones changed since. From the log that you saved:
+
+   - Revoke and remove again those that were revoked or removed since the backup,
+     because they work again.
+   - Make again those that were added since the backup, because they are gone.
+     Give the new keys to their applications.
+
+   If you could not save the log, review every API key and stored grant.
+6. If a website caches the pages that it builds from flags, clear its cache. A
    restore makes no [webhook](cached-pages.md) call.
 
 ## Health checks
