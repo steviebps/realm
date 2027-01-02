@@ -44,7 +44,9 @@ export interface ClientOptions {
    * also notes with console.info when neither is failing any more. A
    * ServerClient also reports here, once each, the flags it cannot serve
    * because they use a flag type or targeting operator this version of the
-   * SDK does not know.
+   * SDK does not know. It is also called once, before the first request,
+   * when an API key is sent over plain HTTP to a host that is not this
+   * machine.
    */
   onError?: (error: Error) => void;
   /** The fetch implementation; defaults to the global fetch. */
