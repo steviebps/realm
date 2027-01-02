@@ -175,10 +175,10 @@ func (f *FileStorage) Get(ctx context.Context, logicalPath string) (*StorageEntr
 	path, key := f.expandPath(logicalPath + fileEntryKey)
 	value, err := os.ReadFile(filepath.Join(path, key))
 	if err != nil {
-		recordError(span, err)
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, &NotFoundError{logicalPath}
+			err = &NotFoundError{logicalPath}
 		}
+		recordError(span, err)
 		return nil, err
 	}
 
@@ -311,10 +311,10 @@ func (f *FileStorage) Delete(ctx context.Context, logicalPath string) error {
 	}
 
 	if err := os.Remove(filepath.Join(path, key)); err != nil {
-		recordError(span, err)
 		if errors.Is(err, os.ErrNotExist) {
-			return &NotFoundError{logicalPath}
+			err = &NotFoundError{logicalPath}
 		}
+		recordError(span, err)
 		return err
 	}
 	// sync the directory whose entries changed last, so the removal survives

@@ -98,11 +98,11 @@ func (s *S3Storage) Get(ctx context.Context, logicalPath string) (*StorageEntry,
 		Key:    aws.String(s.objectKey(logicalPath)),
 	})
 	if err != nil {
-		recordError(span, err)
 		var nsk *types.NoSuchKey
 		if errors.As(err, &nsk) {
-			return nil, &NotFoundError{logicalPath}
+			err = &NotFoundError{logicalPath}
 		}
+		recordError(span, err)
 		return nil, err
 	}
 	defer out.Body.Close()
@@ -162,11 +162,11 @@ func (s *S3Storage) Delete(ctx context.Context, logicalPath string) error {
 	// S3 deletes are idempotent, so check existence to report NotFoundError
 	// consistently with the other backends.
 	if _, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)}); err != nil {
-		recordError(span, err)
 		var nf *types.NotFound
 		if errors.As(err, &nf) {
-			return &NotFoundError{logicalPath}
+			err = &NotFoundError{logicalPath}
 		}
+		recordError(span, err)
 		return err
 	}
 
