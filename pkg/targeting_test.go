@@ -194,9 +194,8 @@ func TestFlagValueForFirstMatchWins(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, ok := f.StringValueFor("flag", EvaluationContext{Attributes: test.attrs}, "")
-			if !ok || got != test.want {
-				t.Errorf("got %q (%v), want %q", got, ok, test.want)
+			if got := f.ValueFor("flag", EvaluationContext{Attributes: test.attrs}); got != test.want {
+				t.Errorf("got %v, want %q", got, test.want)
 			}
 		})
 	}
@@ -333,7 +332,8 @@ func TestFlagRoundTrips(t *testing.T) {
 	ec := EvaluationContext{Key: "k", Attributes: map[string]string{"tenantId": "t1"}}
 	// Widen the rollout so the custom rule value is always served.
 	round.Targeting[0].Rollout.Percentage = 100
-	if err := round.CustomValueFor("flag", ec, &v); err != nil || v.Limit != 5 {
+	entry := NewChamberEntry(&Chamber{Rules: map[string]*Flag{"flag": &round}}, nil)
+	if err := entry.CustomValueFor("flag", ec, &v); err != nil || v.Limit != 5 {
 		t.Errorf("custom targeting value = %+v, err %v", v, err)
 	}
 }
@@ -415,8 +415,8 @@ func TestScheduledRuleContinuesToNextRule(t *testing.T) {
 		"2026-11-04T17:00:00Z": "tenant",
 	} {
 		ts, _ := time.Parse(time.RFC3339, at)
-		if got, _ := f.StringValueFor("flag", EvaluationContext{Attributes: attrs, at: ts}, ""); got != want {
-			t.Errorf("at %s: got %q, want %q", at, got, want)
+		if got := f.ValueFor("flag", EvaluationContext{Attributes: attrs, at: ts}); got != want {
+			t.Errorf("at %s: got %v, want %q", at, got, want)
 		}
 	}
 }
@@ -503,7 +503,7 @@ func BenchmarkFlagValueForTargeting(b *testing.B) {
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			f.BoolValueFor("flag", ec, false)
+			f.ValueFor("flag", ec)
 		}
 	})
 }
@@ -625,23 +625,22 @@ func TestFlagSealed(t *testing.T) {
 func TestFlagPausedTargeting(t *testing.T) {
 	const pilots = `[{"id":"pilots","clauses":[{"attribute":"locationId","op":"in","values":["loc-a"]}],"value":true,"rollout":{"percentage":100,"bucketBy":"locationId"}}]`
 	tests := []struct {
-		name       string
-		flag       string
-		wantPaused bool
-		want       bool // the value served to loc-a
-		wantOut    string
+		name    string
+		flag    string
+		want    bool // the value served to loc-a
+		wantOut string
 	}{
 		{name: "targeting on", flag: `{"type":"boolean","value":false,"targeting":` + pilots + `}`, want: true,
 			wantOut: `{"type":"boolean","value":false,"targeting":` + pilots + `}`},
-		{name: "targeting off serves the default", flag: `{"type":"boolean","value":false,"pausedTargeting":` + pilots + `}`, wantPaused: true, want: false,
+		{name: "targeting off serves the default", flag: `{"type":"boolean","value":false,"pausedTargeting":` + pilots + `}`, want: false,
 			wantOut: `{"type":"boolean","value":false,"pausedTargeting":` + pilots + `}`},
-		{name: "sealed and off", flag: `{"type":"boolean","value":false,"sealed":true,"pausedTargeting":` + pilots + `}`, wantPaused: true, want: false,
+		{name: "sealed and off", flag: `{"type":"boolean","value":false,"sealed":true,"pausedTargeting":` + pilots + `}`, want: false,
 			wantOut: `{"type":"boolean","value":false,"sealed":true,"pausedTargeting":` + pilots + `}`},
-		{name: "matched like other fields, case-insensitively", flag: `{"type":"boolean","value":false,"PausedTargeting":` + pilots + `}`, wantPaused: true, want: false,
+		{name: "matched like other fields, case-insensitively", flag: `{"type":"boolean","value":false,"PausedTargeting":` + pilots + `}`, want: false,
 			wantOut: `{"type":"boolean","value":false,"pausedTargeting":` + pilots + `}`},
 		{name: "targeting is matched case-insensitively too", flag: `{"type":"boolean","value":false,"Targeting":` + pilots + `}`, want: true,
 			wantOut: `{"type":"boolean","value":false,"targeting":` + pilots + `}`},
-		{name: "no paused rules is not paused", flag: `{"type":"boolean","value":false,"pausedTargeting":[]}`, want: false,
+		{name: "an empty pausedTargeting is omitted", flag: `{"type":"boolean","value":false,"pausedTargeting":[]}`, want: false,
 			wantOut: `{"type":"boolean","value":false}`},
 		{name: "rules in both: targeting is served", flag: `{"type":"boolean","value":false,"targeting":` + pilots + `,"pausedTargeting":[{"value":false}]}`, want: true,
 			wantOut: `{"type":"boolean","value":false,"targeting":` + pilots + `,"pausedTargeting":[{"value":false}]}`},
@@ -653,11 +652,8 @@ func TestFlagPausedTargeting(t *testing.T) {
 			if err := json.Unmarshal([]byte(tt.flag), &f); err != nil {
 				t.Fatalf("unmarshal: %v", err)
 			}
-			if got := f.TargetingPaused(); got != tt.wantPaused {
-				t.Errorf("TargetingPaused() = %v, want %v", got, tt.wantPaused)
-			}
-			if got, ok := f.BoolValueFor("flag", locA, !tt.want); !ok || got != tt.want {
-				t.Errorf("BoolValueFor = %v (%v), want %v", got, ok, tt.want)
+			if got := f.ValueFor("flag", locA); got != tt.want {
+				t.Errorf("ValueFor = %v, want %v", got, tt.want)
 			}
 			out, err := json.Marshal(&f)
 			if err != nil {
@@ -674,7 +670,7 @@ func TestFlagPausedTargeting(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"type":"boolean","value":false,"pausedTargeting":`+pilots+`}`), &f); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if allocs := testing.AllocsPerRun(100, func() { _, _ = f.BoolValueFor("flag", locA, true) }); allocs != 0 {
+		if allocs := testing.AllocsPerRun(100, func() { _ = f.ValueFor("flag", locA) }); allocs != 0 {
 			t.Errorf("allocated %v times", allocs)
 		}
 	})
