@@ -680,7 +680,9 @@ func (v *accessView) rolledBack(head *logHead, seq uint64, hash string) *accessV
 	n := *v
 	n.problem = &LogProblem{Reason: problemRollback, Seq: seq, Message: fmt.Sprintf(
 		"the access log in storage ends at entry %d (hash %.8s), but this server had read entry %d (hash %.8s): an older copy of the log was restored, or its head was changed. "+
-			"This server keeps what it had read, and refuses access changes. Once the log is as it should be, restart every server", head.Seq, head.Hash, seq, hash)}
+			"This server keeps what it had read, and refuses access changes. "+
+			"Save its lists of API keys and stored grants (GET /v1/keys and GET /v1/grants). Once the log is as it should be, "+
+			"restart every server, then revoke, remove, or make again what differs from those lists", head.Seq, head.Hash, seq, hash)}
 	return &n
 }
 

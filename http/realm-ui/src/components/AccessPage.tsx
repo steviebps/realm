@@ -109,18 +109,13 @@ const AccessLog = () => {
   );
 };
 
-/** Why the log failed its checks, what that means until it is fixed, and (unless it is a rollback) the repair. */
+/** Why the log failed its checks, and the repair, unless it is a rollback, whose message says what to do. */
 const ProblemAlert = ({ problem }: { problem: AccessLogProblem }) => (
   <Alert color="failure">
     <div className="flex flex-col gap-2">
       <p className="font-medium">The access log failed its checks</p>
       <p>{problem.message}.</p>
-      {problem.reason === 'rollback' ? (
-        <p>
-          This server keeps the newer log it read, and refuses changes to API keys and grants, until it restarts. Once
-          storage holds the log as it should be, restart every server.
-        </p>
-      ) : (
+      {problem.reason !== 'rollback' && (
         <>
           <p>
             Until an admin repairs it, this server ignores entry {problem.seq} and every entry after it, and refuses

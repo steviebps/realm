@@ -726,8 +726,11 @@ it:
 - refuses access changes, with `409`, until an admin repairs the log
 
 A replica that applied the entry before it was damaged notices nothing, and
-still accepts access changes. They don't hold: the replicas that noticed ignore
-them, and a repair made on one of those discards them.
+still accepts access changes. The replicas that noticed ignore them, and a
+repair made on one of those discards them. But if the replica that noticed
+nothing writes a checkpoint first, as it does every 100 entries, every replica
+moves past the failure and takes its state: those changes hold, the keys and
+grants that came back stop working, and the alarm ends without a repair.
 
 A repair (`POST /v1/access/repair`) writes a signed checkpoint of the good
 state and records what it discarded (`discarded`). Every replica moves past

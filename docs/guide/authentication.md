@@ -134,7 +134,9 @@ removed, a config loaded) in a log that it signs with a key derived from the
 server secret. Its API keys and stored grants are what the log says, so someone
 who can write realm's storage but doesn't hold the secret cannot add an API
 key. Admins read the log on the UI's Access page (**Access**, in the side menu),
-or with `GET /v1/access`. Refer to
+or with `GET /v1/access`. Both show the newest entries first, a page at a time.
+For the page after, choose **Older entries**, or add `?before=<seq>`, with the
+lowest `seq` of the page before. Refer to
 [The access log](../design/auth.md#the-access-log).
 
 > [!WARNING]

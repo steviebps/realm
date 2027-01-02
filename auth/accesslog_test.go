@@ -528,6 +528,8 @@ func TestAccessLogRollback(t *testing.T) {
 	// A running server catches it, and keeps the revocation.
 	if p := refreshed(t, a).Problem(); p == nil || p.Reason != "rollback" || p.Seq != 3 {
 		t.Errorf("Problem = %+v, want a rollback from entry 3", p)
+	} else if !strings.Contains(p.Message, "GET /v1/keys") || !strings.Contains(p.Message, "GET /v1/grants") {
+		t.Errorf("Message = %q, want it to say to save the lists of keys and grants", p.Message)
 	}
 	if _, err := a.Keys().Verify(ctx, token); err == nil {
 		t.Error("a running server accepts the revoked key again")
