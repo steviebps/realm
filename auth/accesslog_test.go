@@ -526,6 +526,23 @@ func TestAccessLogRollback(t *testing.T) {
 	}
 
 	// A running server catches it, and keeps the revocation.
+	checkRollback(t, a, token)
+
+	// A server started after cannot tell: phase 2 of the design catches it.
+	b := startServer(t, strg, cfg)
+	if p := b.AccessLog().Problem(); p != nil {
+		t.Errorf("a server started after: Problem = %+v", p)
+	}
+	if _, err := b.Keys().Verify(ctx, token); err != nil {
+		t.Errorf("a server started after the rollback refuses the restored key: %v", err)
+	}
+}
+
+// checkRollback checks that the running server a reports a rollback from entry
+// 3, and still refuses access changes, and token, whose key that entry revoked.
+func checkRollback(t *testing.T, a *Authenticator, token string) {
+	t.Helper()
+	ctx := context.Background()
 	if p := refreshed(t, a).Problem(); p == nil || p.Reason != "rollback" || p.Seq != 3 {
 		t.Errorf("Problem = %+v, want a rollback from entry 3", p)
 	}
@@ -535,14 +552,107 @@ func TestAccessLogRollback(t *testing.T) {
 	if _, _, err := a.Keys().Create(ctx, NewKeyRequest{Name: "x", Access: AccessRead}, "admin@example.com"); !errors.Is(err, ErrAccessChangesRefused) {
 		t.Errorf("Create after a rollback = %v, want ErrAccessChangesRefused", err)
 	}
+}
 
-	// A server started after cannot tell: phase 2 of the design catches it.
-	b := startServer(t, strg, cfg)
-	if p := b.AccessLog().Problem(); p != nil {
-		t.Errorf("a server started after: Problem = %+v", p)
+// TestAccessLogRollbackWrittenOver restores an older copy of the log, and lets
+// another server write past the newest entry a running one had read before that
+// one reads the log again: the head is then no older than what it had read.
+func TestAccessLogRollbackWrittenOver(t *testing.T) {
+	ctx := context.Background()
+	defer func(n uint64) { checkpointEvery = n }(checkpointEvery)
+	checkpointEvery = 5
+	for _, tt := range []struct {
+		name       string
+		writes     int
+		checkpoint uint64 // the newest, once they are written
+	}{
+		{name: "before a checkpoint", writes: 2},
+		{name: "past a checkpoint", writes: 4, checkpoint: 6},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			strg := newStorage(t)
+			a := startServer(t, strg, Config{})
+			key, token, err := a.Keys().Create(ctx, NewKeyRequest{Name: "leaked", Access: AccessWrite}, "admin@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			older := headOf(t, a)
+			if err := a.Keys().Revoke(ctx, key.ID, "admin@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			writeHead(t, strg, older)
+			b := startServer(t, strg, Config{})
+			for range tt.writes {
+				if _, _, err := b.Keys().Create(ctx, NewKeyRequest{Name: "new", Access: AccessRead}, "admin@example.com"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if head := headOf(t, b); head.Seq <= 3 || head.Checkpoint != tt.checkpoint {
+				t.Fatalf("head = %+v, want one past entry 3, whose checkpoint is %d", head, tt.checkpoint)
+			}
+
+			checkRollback(t, a, token)
+			if _, err := a.AccessLog().Repair(ctx, "admin@example.com"); !errors.Is(err, ErrAccessChangesRefused) {
+				t.Errorf("Repair of a rollback = %v, want ErrAccessChangesRefused", err)
+			}
+			for _, e := range logOf(t, a).Entries {
+				if want := e.Seq > 3; e.Ignored != want {
+					t.Errorf("entry %d: Ignored = %v, want %v", e.Seq, e.Ignored, want)
+				}
+			}
+		})
 	}
-	if _, err := b.Keys().Verify(ctx, token); err != nil {
-		t.Errorf("a server started after the rollback refuses the restored key: %v", err)
+}
+
+// TestAccessLogRepairPastAppliedEntry damages the newest entry a running server
+// had read, and repairs the log on another: that is no rollback, and the running
+// server follows the repair.
+func TestAccessLogRepairPastAppliedEntry(t *testing.T) {
+	ctx := context.Background()
+	unreadable := func(t *testing.T, strg storage.Storage) {
+		if err := strg.Put(ctx, storage.StorageEntry{Key: entryKey(3), Value: []byte("{")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		damage func(t *testing.T, strg storage.Storage)
+	}{
+		{"unreadable", unreadable},
+		{"unreadable, and the head gone", func(t *testing.T, strg storage.Storage) {
+			unreadable(t, strg)
+			putHead(t, strg, nil)
+		}},
+		{"replaced by an unsigned one", func(t *testing.T, strg storage.Storage) { plant(t, strg, 3) }},
+		{"missing", func(t *testing.T, strg storage.Storage) {
+			if err := strg.Delete(ctx, entryKey(3)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			strg := newStorage(t)
+			a := startServer(t, strg, Config{})
+			for _, name := range []string{"one", "two"} {
+				if _, _, err := a.Keys().Create(ctx, NewKeyRequest{Name: name, Access: AccessRead}, "admin@example.com"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tt.damage(t, strg)
+			b := startServer(t, strg, Config{})
+			if _, err := b.AccessLog().Repair(ctx, "admin@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := b.Keys().Create(ctx, NewKeyRequest{Name: "after", Access: AccessRead}, "admin@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			if p := refreshed(t, a).Problem(); p != nil {
+				t.Errorf("Problem = %+v after the repair", p)
+			}
+			if got, want := logOf(t, a).Newest, logOf(t, b).Newest; got != want {
+				t.Errorf("the running server is at %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 
