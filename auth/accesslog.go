@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -22,12 +24,15 @@ import (
 )
 
 // The access log records every change to who may do what: an API key
-// created or revoked, a config loaded. It is append-only: each entry is
-// stored under its own key (entryKey), holds the hash of the entry before
-// it and a signature, with the key realm derives from auth.secret, so that
-// someone who can only write the storage cannot add to the log, change it,
-// or remove from it unnoticed. realm's API keys are what the log says: the state its entries
-// build, from the newest checkpoint on. See docs/design/auth.md, "The
+// created or revoked, a grant stored or removed, a config loaded. It is
+// append-only: each entry is stored under its own key (entryKey), holds the
+// hash of the entry before it and a signature, with the key realm derives
+// from auth.secret, so that someone who can only write the storage cannot
+// add to the log, and a server notices a changed or missing entry when it
+// applies it. They can still put back an older copy of the log, and change
+// entries that no server applies any more, which Entries does not check.
+// realm's API keys and stored grants are what the log says: the state its
+// entries build, from the newest checkpoint on. See docs/design/auth.md, "The
 // access log".
 
 // accessKey is the log's head (logHead), beneath realm's reserved metadata
@@ -234,6 +239,8 @@ type accessView struct {
 	// seq and hash are the last entry applied (0 and "" before the first).
 	seq  uint64
 	hash string
+	// time is when the last entry applied was written.
+	time time.Time
 	// checkpoint is the newest checkpoint applied.
 	checkpoint uint64
 	// foreign reports that an entry applied since the newest checkpoint,
@@ -241,7 +248,14 @@ type accessView struct {
 	// fallback key, whose entries wait for an admin to confirm them.
 	foreign bool
 	// problem is why the entries after seq are ignored, or nil.
-	problem  *LogProblem
+	problem *LogProblem
+	// passedWith is the head passFailures last looked for a checkpoint with
+	// because of problem: it can read many entries, so it looks once for each
+	// head.
+	passedWith logHead
+	// end is where the log ends when problem is set, as passFailures found it:
+	// at the newest entry stored, or a little after, where the head says so.
+	end      logHead
 	loadedAt time.Time
 	// grants are the state's stored grants, highest role first, as roles
 	// are worked out from them; set when the view is stored.
@@ -269,7 +283,7 @@ func (v *accessView) clone() *accessView {
 // checks; current is the signing key's keyID. Entries of a kind this
 // version does not know change nothing but the position.
 func (v *accessView) apply(e *Entry, hash, current string) {
-	v.seq, v.hash = e.Seq, hash
+	v.seq, v.hash, v.time = e.Seq, hash, e.Time
 	switch e.Kind {
 	case EntryKeyCreated:
 		if e.Key != nil {
@@ -351,19 +365,17 @@ func openAccessLog(ctx context.Context, strg storage.Storage, cfg *Config) (*Acc
 		return l, nil
 	}
 	settings := cfg.accessSettings()
-	_, err := l.write(ctx, l.current, func(v *accessView, _ *logHead) ([]*Entry, error) {
+	_, err := l.write(ctx, func(v *accessView, _ *logHead) (*Entry, error) {
 		if v.problem != nil || v.state.Config == settings.hash() {
 			return nil, nil
 		}
-		return []*Entry{{Actor: actorConfig, Kind: EntryConfigLoaded, Config: settings}}, nil
+		return &Entry{Actor: actorConfig, Kind: EntryConfigLoaded, Config: settings}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return l, nil
 }
-
-func ptr[T any](v T) *T { return &v }
 
 // seqsAfter lists the entries after seq up to head's newest.
 func seqsAfter(seq uint64, head *logHead) []uint64 {
@@ -483,7 +495,7 @@ func (l *AccessLog) refreshLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	v, err := l.current(ctx, head)
+	v, err := l.advance(ctx, l.view.Load(), head)
 	if err != nil {
 		return err
 	}
@@ -491,32 +503,29 @@ func (l *AccessLog) refreshLocked(ctx context.Context) error {
 	return nil
 }
 
-// current returns this server's view brought up to date with the log
-// whose head is head.
-func (l *AccessLog) current(ctx context.Context, head *logHead) (*accessView, error) {
-	return l.advance(ctx, l.view.Load(), head)
-}
-
-// readHead reads the log's head; nil when there is no log yet.
+// readHead reads the log's head; nil when none is stored: there is no log yet,
+// or its head was deleted.
 func (l *AccessLog) readHead(ctx context.Context) (*logHead, error) {
-	e, err := l.strg.Get(ctx, accessKey)
-	var nf *storage.NotFoundError
-	if errors.As(err, &nf) {
-		return nil, nil
-	}
+	e, err := storage.GetOptional(ctx, l.strg, accessKey)
 	if err != nil {
 		return nil, fmt.Errorf("could not read the access log: %w", err)
 	}
+	if e == nil {
+		return nil, nil
+	}
 	return decodeHead(e.Value), nil
 }
+
+// damagedHash is a hash no entry has.
+const damagedHash = "damaged"
 
 // decodeHead returns the head stored as value, or one that names no entry
 // when value is not a head: a problem to repair, as any damaged head is, and
 // not an error, which would keep a server from starting.
 func decodeHead(value []byte) *logHead {
 	head := &logHead{}
-	if json.Unmarshal(value, head) != nil {
-		return &logHead{Hash: "damaged"}
+	if json.Unmarshal(value, head) != nil || head.Hash == "" {
+		return &logHead{Hash: damagedHash}
 	}
 	return head
 }
@@ -532,13 +541,12 @@ type record struct {
 // readRecord reads the entry at seq; nil when it is missing. Its error is
 // a failure to read the storage, never a fault of the entry.
 func (l *AccessLog) readRecord(ctx context.Context, seq uint64) (*record, error) {
-	e, err := l.strg.Get(ctx, entryKey(seq))
-	var nf *storage.NotFoundError
-	if errors.As(err, &nf) {
-		return nil, nil
-	}
+	e, err := storage.GetOptional(ctx, l.strg, entryKey(seq))
 	if err != nil {
 		return nil, fmt.Errorf("could not read entry %d of the access log: %w", seq, err)
+	}
+	if e == nil {
+		return nil, nil
 	}
 	var raw struct {
 		Body json.RawMessage `json:"body"`
@@ -553,6 +561,29 @@ func (l *AccessLog) readRecord(ctx context.Context, seq uint64) (*record, error)
 		}
 	}
 	return r, nil
+}
+
+// recordReads is how many entries readRecords reads at once.
+const recordReads = 10
+
+// readRecords returns what readRecord reads at each of seqs.
+func (l *AccessLog) readRecords(ctx context.Context, seqs []uint64) ([]*record, error) {
+	records := make([]*record, len(seqs))
+	var caught panics.Catcher
+	defer caught.Repanic()
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(recordReads)
+	for i, seq := range seqs {
+		g.Go(func() (err error) {
+			defer caught.Catch(&err)
+			records[i], err = l.readRecord(gctx, seq)
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return records, nil
 }
 
 // check returns why the entry r, stored at seq, cannot follow the entry
@@ -589,13 +620,27 @@ func (l *AccessLog) check(seq uint64, prev string, r *record) *LogProblem {
 	return nil
 }
 
-// advance returns the view that follows v when the log's head is head: v
-// itself when nothing changed. It reads entries, but holds no lock and
-// writes nothing. It stops at the first entry that fails its checks, and
-// keeps v when storage holds an older log than v (a rollback).
+// advance returns the view that follows v when the log's head is head, nil
+// when none is stored. It reads entries, but holds no lock and writes nothing.
+// It stops at the first entry that fails its checks, unless a checkpoint
+// follows, and keeps v when storage holds an older log than v (a rollback).
 func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (*accessView, error) {
+	if head == nil && v.seq == 0 && v.problem == nil {
+		// a new log, unless more is stored than entry 1, which a first write
+		// that never finished leaves
+		seqs, err := l.storedAfter(ctx, 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(seqs) == 0 {
+			head = &logHead{}
+		} else if head, err = l.readHead(ctx); err != nil {
+			// read again: another server may have begun the log since
+			return nil, err
+		}
+	}
 	if head == nil {
-		head = &logHead{}
+		head = &logHead{Hash: damagedHash}
 	}
 	// a server that has read no entry has nothing to compare head with
 	behind := v.seq > 0 && (head.Seq < v.seq || (head.Seq == v.seq && head.Hash != v.hash))
@@ -604,25 +649,9 @@ func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (
 		// kept until the server restarts
 		return v, nil
 	case v.problem == nil && behind:
-		n := *v
-		n.problem = &LogProblem{Reason: problemRollback, Seq: v.seq, Message: fmt.Sprintf(
-			"the access log in storage ends at entry %d (hash %.8s), but this server had read entry %d (hash %.8s): an older copy of the log was restored, or its head was changed. "+
-				"This server keeps what it had read, and refuses access changes. Once the log is as it should be, restart every server", head.Seq, head.Hash, v.seq, v.hash)}
-		return &n, nil
-	case v.problem != nil:
-		// Past an entry that failed, only a newer checkpoint helps: one a
-		// repair wrote.
-		if head.Checkpoint <= v.seq {
-			return v, nil
-		}
-		cp, err := l.checkpointView(ctx, head.Checkpoint)
-		if cp == nil || err != nil {
-			return v, err
-		}
-		v = cp
+		return v.rolledBack(head, v.seq, v.hash), nil
 	}
 	if v.seq == 0 && head.Checkpoint > 0 {
-		// start from the newest checkpoint, if it passes its checks
 		cp, err := l.checkpointView(ctx, head.Checkpoint)
 		if err != nil {
 			return nil, err
@@ -635,22 +664,30 @@ func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (
 	if err != nil {
 		return nil, err
 	}
-	if n.problem != nil && head.Checkpoint > n.seq+1 {
-		// a checkpoint written after the entry that failed
-		cp, err := l.checkpointView(ctx, head.Checkpoint)
-		if err != nil {
-			return nil, err
-		}
-		if cp != nil {
-			return l.replay(ctx, cp, head)
-		}
+	if n.problem != nil {
+		return l.passFailures(ctx, n, head)
+	}
+	if v.problem != nil && head.Seq < v.end.Seq {
+		// the entries that failed are gone, not put right
+		return n.rolledBack(head, v.end.Seq, v.end.Hash), nil
 	}
 	return n, nil
 }
 
+// rolledBack returns v with the problem that storage's head is head, though
+// this server had read the entry seq, whose hash is hash.
+func (v *accessView) rolledBack(head *logHead, seq uint64, hash string) *accessView {
+	n := *v
+	n.problem = &LogProblem{Reason: problemRollback, Seq: seq, Message: fmt.Sprintf(
+		"the access log in storage ends at entry %d (hash %.8s), but this server had read entry %d (hash %.8s): an older copy of the log was restored, or its head was changed. "+
+			"This server keeps what it had read, and refuses access changes. Once the log is as it should be, restart every server", head.Seq, head.Hash, seq, hash)}
+	return &n
+}
+
 // replay returns v with the entries after it, up to head's newest,
 // applied; v itself when there are none. It stops at the first entry that
-// fails its checks, and records why.
+// fails its checks, and records why. A problem of v's is checked again: what
+// failed, an entry or the head, may have been put right since.
 //
 // When head's hash is not its entry's, head is at fault: it is not signed,
 // and the entries are. That is a problem too, but every entry that passes
@@ -658,10 +695,11 @@ func (l *AccessLog) advance(ctx context.Context, v *accessView, head *logHead) (
 // damage undoes no revocation. An entry after the one a sound head names
 // does not count: its write never finished.
 func (l *AccessLog) replay(ctx context.Context, v *accessView, head *logHead) (*accessView, error) {
-	if head.Seq == v.seq && head.Hash == v.hash {
+	if v.problem == nil && head.Seq == v.seq && head.Hash == v.hash {
 		return v, nil
 	}
 	n := v.clone()
+	n.problem = nil
 	for n.seq != head.Seq || n.hash != head.Hash {
 		seq := n.seq + 1
 		r, err := l.readRecord(ctx, seq)
@@ -669,7 +707,7 @@ func (l *AccessLog) replay(ctx context.Context, v *accessView, head *logHead) (*
 			return nil, err
 		}
 		if p := l.check(seq, n.hash, r); p != nil {
-			if seq > head.Seq {
+			if seq > head.Seq && r == nil {
 				p = &LogProblem{Reason: problemChain, Seq: seq, Message: fmt.Sprintf(
 					"the access log's head does not name entry %d, the newest that passes its checks", n.seq)}
 			}
@@ -681,23 +719,111 @@ func (l *AccessLog) replay(ctx context.Context, v *accessView, head *logHead) (*
 	return n, nil
 }
 
-// checkpointView returns the view the checkpoint at seq gives, or nil when
-// the entry there is not a checkpoint that passes its checks. A checkpoint
-// stands alone: the entries before it are not read.
-func (l *AccessLog) checkpointView(ctx context.Context, seq uint64) (*accessView, error) {
-	r, err := l.readRecord(ctx, seq)
-	if err != nil || r == nil || r.entry == nil || r.entry.Kind != EntryCheckpoint {
+// passFailures returns the view that a checkpoint after v, whose problem
+// stopped it, and the entries after that one give: a repair writes one, as does
+// the confirmation of a new secret's entries. Without one, it is v.
+//
+// The checkpoint is the one head names. But head is not signed, so when that
+// does not get past every failure, it is looked for among the newest entries
+// stored, maxPassed at most. One older than the last good entry before it does
+// not count: a backup restored over a newer log leaves signed entries behind.
+func (l *AccessLog) passFailures(ctx context.Context, v *accessView, head *logHead) (*accessView, error) {
+	if head.Checkpoint > v.seq+1 {
+		cp, err := l.checkpointView(ctx, head.Checkpoint)
+		if err != nil {
+			return nil, err
+		}
+		if cp != nil && !cp.time.Before(v.time) {
+			if v, err = l.replay(ctx, cp, head); err != nil || v.problem == nil {
+				return v, err
+			}
+		}
+	}
+	if v.passedWith == *head {
+		return v, nil
+	}
+	seqs, err := l.storedAfter(ctx, v.seq)
+	if err != nil {
 		return nil, err
 	}
-	if l.check(seq, r.entry.Prev, r) != nil {
-		return nil, nil
+	named, err := l.readRecord(ctx, head.Seq)
+	if err != nil {
+		return nil, err
 	}
-	if r.entry.State == nil {
-		return nil, nil
+	if named != nil && hashBody(named.body) == head.Hash {
+		// as in replay, no entry after the one a sound head names counts
+		seqs = slices.DeleteFunc(seqs, func(seq uint64) bool { return seq > head.Seq })
+	}
+	seqs = seqs[max(0, len(seqs)-int(maxPassed())):]
+	records, err := l.readRecords(ctx, seqs)
+	if err != nil {
+		return nil, err
+	}
+	n := v.clone()
+	n.passedWith, n.end = *head, logHead{Seq: v.seq, Hash: v.hash}
+	for i, seq := range seqs {
+		r := records[i]
+		follows := seq == n.seq+1 && l.check(seq, n.hash, r) == nil
+		if follows || (l.isCheckpoint(seq, r) && !r.entry.Time.Before(n.time)) {
+			n.apply(r.entry, hashBody(r.body), l.signer.id)
+		}
+		if r != nil {
+			n.end = logHead{Seq: seq, Hash: hashBody(r.body)}
+		}
+	}
+	if head.Seq >= n.end.Seq && head.Seq-n.end.Seq <= maxPassed() {
+		// the entries it names after the newest stored were deleted
+		n.end = *head
+	}
+	return l.replay(ctx, n, head)
+}
+
+// maxPassed is the most entries passFailures reads, and the most that may be
+// missing in a row: entries are numbered one by one, so a number further past
+// the one before it is not the log's.
+func maxPassed() uint64 { return 10 * checkpointEvery }
+
+// storedAfter lists the entries stored after the entry seq, in order, up to the
+// first number that is not the log's (see maxPassed).
+func (l *AccessLog) storedAfter(ctx context.Context, seq uint64) ([]uint64, error) {
+	names, err := l.strg.List(ctx, accessKey)
+	if err != nil {
+		return nil, fmt.Errorf("could not list the access log: %w", err)
+	}
+	var seqs []uint64
+	for _, name := range names {
+		// any other name is the head's, or not realm's
+		if n, err := strconv.ParseUint(strings.TrimSuffix(name, "/"), 10, 64); err == nil && n > seq {
+			seqs = append(seqs, n)
+		}
+	}
+	slices.Sort(seqs)
+	for i, n := range seqs {
+		if n-seq > maxPassed() {
+			return seqs[:i], nil
+		}
+		seq = n
+	}
+	return seqs, nil
+}
+
+// checkpointView returns the view the checkpoint at seq gives, or nil when
+// the entry there is not a checkpoint that passes its checks.
+func (l *AccessLog) checkpointView(ctx context.Context, seq uint64) (*accessView, error) {
+	r, err := l.readRecord(ctx, seq)
+	if err != nil || !l.isCheckpoint(seq, r) {
+		return nil, err
 	}
 	v := emptyView()
 	v.apply(r.entry, hashBody(r.body), l.signer.id)
 	return v, nil
+}
+
+// isCheckpoint reports whether r, stored at seq, is a checkpoint that passes
+// its checks. A checkpoint stands alone, so which entry it follows is not one
+// of them.
+func (l *AccessLog) isCheckpoint(seq uint64, r *record) bool {
+	return r != nil && r.entry != nil && r.entry.Kind == EntryCheckpoint && l.check(seq, r.entry.Prev, r) == nil
 }
 
 // store makes v this server's view, as of now, and reports a new problem
@@ -705,6 +831,9 @@ func (l *AccessLog) checkpointView(ctx context.Context, seq uint64) (*accessView
 func (l *AccessLog) store(ctx context.Context, v *accessView) {
 	n := *v
 	n.loadedAt = time.Now()
+	if n.problem == nil {
+		n.passedWith, n.end = logHead{}, logHead{}
+	}
 	// the same entry gives the same state
 	switch old := l.view.Load(); {
 	case old.seq == n.seq && old.hash == n.hash:
@@ -723,37 +852,45 @@ func (l *AccessLog) store(ctx context.Context, v *accessView) {
 	}
 }
 
-// write appends, in one storage.Update with the log's head, the entries
-// build returns from the view load gives for the head storage holds, and
-// makes the view after them this server's. build returns no entries to
-// write nothing, or an error to refuse.
-func (l *AccessLog) write(ctx context.Context, load func(context.Context, *logHead) (*accessView, error), build func(*accessView, *logHead) ([]*Entry, error)) ([]*Entry, error) {
+// write appends, in one storage.Update with the log's head, the entry build
+// returns from the current view, makes the view after it this server's, and
+// returns the entry. build returns a nil entry to write nothing, or an error
+// to refuse.
+func (l *AccessLog) write(ctx context.Context, build func(*accessView, *logHead) (*Entry, error)) (*Entry, error) {
 	if err := l.lock(ctx); err != nil {
 		return nil, err
 	}
 	defer l.mu.Release(1)
 	var loaded, sealed *accessView
-	var written []*Entry
+	var written *Entry
 	err := storage.Update(ctx, l.strg, []string{accessKey}, func(cur map[string]*storage.StorageEntry) ([]storage.Op, error) {
 		loaded, sealed, written = nil, nil, nil
 		var head *logHead
 		if e := cur[accessKey]; e != nil {
 			head = decodeHead(e.Value)
 		}
-		v, err := load(ctx, head)
+		// look again for what follows a failure: the entries may have changed
+		// since, though head has not
+		from := *l.view.Load()
+		from.passedWith = logHead{}
+		v, err := l.advance(ctx, &from, head)
 		if err != nil {
 			return nil, err
 		}
 		loaded = v
-		entries, err := build(v, head)
-		if err != nil || len(entries) == 0 {
+		if v.problem != nil {
+			// a repair must overwrite no entry that a damaged head leaves out
+			head = &v.end
+		}
+		entry, err := build(v, head)
+		if err != nil || entry == nil {
 			return nil, err
 		}
-		ops, n, err := l.seal(v, head, entries)
+		ops, n, err := l.seal(v, head, entry)
 		if err != nil {
 			return nil, err
 		}
-		sealed, written = n, entries
+		sealed, written = n, entry
 		return ops, nil
 	})
 	switch {
@@ -769,13 +906,13 @@ func (l *AccessLog) write(ctx context.Context, load func(context.Context, *logHe
 	return written, nil
 }
 
-// seal numbers entries after the newest of v and head, chains them, signs
-// them, and adds a checkpoint when one is due. It returns the ops that
-// store them, with the head, and the view after them, from v.
+// seal numbers entry after the newest of v and head, chains it, signs it,
+// and adds a checkpoint when one is due. It returns the ops that store them,
+// with the head, and the view after them, from v.
 //
 // No checkpoint is due while entries a fallback key signed wait for an
 // admin to confirm them: a checkpoint would adopt them unseen.
-func (l *AccessLog) seal(v *accessView, head *logHead, entries []*Entry) ([]storage.Op, *accessView, error) {
+func (l *AccessLog) seal(v *accessView, head *logHead, entry *Entry) ([]storage.Op, *accessView, error) {
 	n := v.clone()
 	if head != nil && head.Seq > v.seq {
 		n.seq, n.hash = head.Seq, head.Hash
@@ -796,13 +933,11 @@ func (l *AccessLog) seal(v *accessView, head *logHead, entries []*Entry) ([]stor
 		n.apply(e, hashBody(body), l.signer.id)
 		return nil
 	}
-	for _, e := range entries {
-		if err := add(e); err != nil {
-			return nil, nil, err
-		}
+	if err := add(entry); err != nil {
+		return nil, nil, err
 	}
 	if !n.foreign && n.seq-n.checkpoint >= checkpointEvery {
-		cp := &Entry{Actor: actorRealm, Kind: EntryCheckpoint, Reason: CheckpointPeriodic, State: ptr(n.state.clone())}
+		cp := &Entry{Actor: actorRealm, Kind: EntryCheckpoint, Reason: CheckpointPeriodic, State: new(n.state.clone())}
 		if err := add(cp); err != nil {
 			return nil, nil, err
 		}
@@ -817,20 +952,22 @@ func (l *AccessLog) seal(v *accessView, head *logHead, entries []*Entry) ([]stor
 	return ops, n, nil
 }
 
-// change appends the entries build returns from the current state, made
-// by actor, refusing while the log has a problem. build must not change
-// the state it is given.
-func (l *AccessLog) change(ctx context.Context, actor string, build func(st *AccessState) ([]*Entry, error)) ([]*Entry, error) {
-	return l.write(ctx, l.current, func(v *accessView, _ *logHead) ([]*Entry, error) {
+// change appends the entry build returns from the current state, made by
+// actor, refusing while the log has a problem. build returns an entry or an
+// error, and must not change the state it is given.
+func (l *AccessLog) change(ctx context.Context, actor string, build func(st *AccessState) (*Entry, error)) error {
+	_, err := l.write(ctx, func(v *accessView, _ *logHead) (*Entry, error) {
 		if v.problem != nil {
 			return nil, refused(v.problem)
 		}
-		entries, err := build(&v.state)
-		for _, e := range entries {
-			e.Actor = actor
+		entry, err := build(&v.state)
+		if err != nil {
+			return nil, err
 		}
-		return entries, err
+		entry.Actor = actor
+		return entry, nil
 	})
+	return err
 }
 
 // refused returns the error that refuses an access change because of p.
@@ -897,9 +1034,6 @@ const (
 	MaxLogPage     = 200
 )
 
-// pageReads is how many entries of a page are read at once.
-const pageReads = 10
-
 // Entries returns up to limit entries (DefaultLogPage when it is not
 // positive, at most MaxLogPage) before the entry numbered before, or from
 // the newest when it is 0, newest first.
@@ -924,33 +1058,23 @@ func (l *AccessLog) Entries(ctx context.Context, before uint64, limit int) (Acce
 		newest = head.Seq
 	}
 	if broken {
-		// a damaged head may number an entry before the newest
-		newest = max(newest, v.seq)
+		// the head may be what is damaged
+		newest = max(v.end.Seq, v.seq)
 	}
 	if before == 0 || before > newest+1 {
 		before = newest + 1
 	}
 	page := AccessLogPage{Entries: []LoggedEntry{}, Newest: LogPosition{Seq: v.seq, Hash: v.hash}, SigningKey: l.signer.id, AwaitingConfirmation: v.foreign, Problem: v.problem}
-	n := min(uint64(limit), before-1)
-	// sized by MaxLogPage rather than by n, which comes from the request
-	var read [MaxLogPage]*record
-	records := read[:n]
-	var caught panics.Catcher
-	defer caught.Repanic()
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(pageReads)
-	for i := range n {
-		g.Go(func() (err error) {
-			defer caught.Catch(&err)
-			records[i], err = l.readRecord(gctx, before-1-i)
-			return err
-		})
+	var seqs []uint64
+	for seq := before - 1; seq > 0 && len(seqs) < limit; seq-- {
+		seqs = append(seqs, seq)
 	}
-	if err := g.Wait(); err != nil {
+	records, err := l.readRecords(ctx, seqs)
+	if err != nil {
 		return AccessLogPage{}, err
 	}
 	for i, r := range records {
-		seq := before - 1 - uint64(i)
+		seq := seqs[i]
 		var e LoggedEntry
 		switch {
 		case r == nil:
@@ -979,7 +1103,7 @@ func (l *AccessLog) Repair(ctx context.Context, actor string) (LoggedEntry, erro
 		case v.problem.Reason == problemRollback:
 			return nil, refused(v.problem)
 		}
-		return &Entry{Actor: actor, Kind: EntryCheckpoint, Reason: CheckpointRepaired, State: ptr(v.state.clone()), Discarded: seqsAfter(v.seq, head)}, nil
+		return &Entry{Actor: actor, Kind: EntryCheckpoint, Reason: CheckpointRepaired, State: new(v.state.clone()), Discarded: seqsAfter(v.seq, head)}, nil
 	})
 }
 
@@ -996,22 +1120,16 @@ func (l *AccessLog) Confirm(ctx context.Context, actor string) (LoggedEntry, err
 		case !v.foreign:
 			return nil, ErrNothingToConfirm
 		}
-		return &Entry{Actor: actor, Kind: EntryCheckpoint, Reason: CheckpointRotated, State: ptr(v.state.clone())}, nil
+		return &Entry{Actor: actor, Kind: EntryCheckpoint, Reason: CheckpointRotated, State: new(v.state.clone())}, nil
 	})
 }
 
 func (l *AccessLog) writeCheckpoint(ctx context.Context, span string, checkpoint func(*accessView, *logHead) (*Entry, error)) (LoggedEntry, error) {
 	ctx, s := otel.Tracer("github.com/steviebps/realm").Start(ctx, span)
 	defer s.End()
-	written, err := l.write(ctx, l.current, func(v *accessView, head *logHead) ([]*Entry, error) {
-		cp, err := checkpoint(v, head)
-		if err != nil {
-			return nil, err
-		}
-		return []*Entry{cp}, nil
-	})
+	written, err := l.write(ctx, checkpoint)
 	if err != nil {
 		return LoggedEntry{}, err
 	}
-	return logged(*written[0]), nil
+	return logged(*written), nil
 }

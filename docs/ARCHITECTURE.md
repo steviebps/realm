@@ -31,8 +31,8 @@ flows through the system, and where the project sits relative to its
   and automation (a key created with the **catalog** capability may also label
   catalog values; a write key may be a **delegate key**, which names the user
   it acts for in `X-Realm-On-Behalf-Of`, recorded in history as `onBehalfOf`,
-  the key's unverified claim), an optional **admin key** declared in the
-  config (for headless installs; it manages keys over `/v1/keys`), and
+  the key's unverified claim), optional **admin keys**, whose hashes the
+  config lists (for headless installs; they may do anything an admin may), and
   optional OIDC / GitHub **sign-in** with viewer / editor / admin roles for
   the UI, granted by email, domain, GitHub organization, or **group** (an OIDC
   provider's `groupsClaim`, or GitHub teams, as `<provider>:<group>`), each on
@@ -98,16 +98,16 @@ than Postgres and etcd, run one replica, and streams do not resume.
 Each feature's design is in `design/`: [targeting](design/targeting.md),
 [auth](design/auth.md), [evaluation](design/evaluation.md),
 [subtree](design/subtree.md), [constraints](design/constraints.md),
-[monitoring](design/monitoring.md), and [webhooks](design/webhooks.md). What
-they have in common, and which side realm takes when two goals conflict, is in
-[principles](design/principles.md).
+[monitoring](design/monitoring.md), [webhooks](design/webhooks.md), and
+[the SDKs](design/sdks.md). What they have in common, and which side realm
+takes when two goals conflict, is in [principles](design/principles.md).
 
 ## Data model
 
 Flags are stored as JSON and modeled by a few nested types in `pkg/`:
 
 ```
-Chamber                        // a namespace: map[flagKey] -> Flag   (json "rules")
+Chamber                        // a group of flags: map[flagKey] -> Flag   (json "rules")
 └── Flag                       // one flag: { type, value } + ordered targeting
     └── Targeting []TargetingRule
         ├── Clauses []Clause   // ANDed: { attribute, op, values }
@@ -222,8 +222,8 @@ An **`EvaluationContext`** (`pkg/context.go`) carries `Key` (exposed as the
 attributes configured on the SDK, so deployment facts (`environment`,
 `service`, `version`, `buildSha`) are set once while subject facts
 (`tenantId`, `locationId`) travel per request via
-`Realm.NewContextWithEvaluation`. Evaluation is allocation-free (~30 ns for a
-flag with a 200-value clause and a rollout rule).
+`Realm.NewContextWithEvaluation`. Evaluation is allocation-free (about 0.3 µs on
+one server core for a flag with a 200-value clause and a rollout rule).
 
 ### Deterministic bucketing
 
@@ -259,17 +259,17 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
 - **Subtree reads** — `GET ?subtree=true` (`http/subtree.go`) returns the
   inherited view of the path and of every chamber below it, root first and
   parents before children, so a service can serve many tenants or locations
-  from one read. `storage.ListTree` lists the paths below the root (refused
+  from one read. `storage.ListStored` lists the paths below the root (refused
   with 413 beyond `HandlerConfig.MaxSubtreeChambers`, default 10,000, before
   anything is written); `Chambers.ReadTree` then reads each chamber once,
   keeping only those above the root and along the path being walked, and
-  merges each view in memory (the same `Lineage.Merge` a plain read uses). On a backend that is a **`Scanner`**
-  (`postgres`, `etcd`, `boltdb`), the listing is one `ScanKeys` and the
-  chambers below the root come from one `Scan`, so a subtree costs a few
-  round trips however many chambers it holds (a 500-chamber subtree on
-  localhost Postgres: 4 storage calls and about 10 ms, against 1,004 calls
-  and 96 ms read path by path); other backends list each level and read each
-  chamber. The response is written as it is read, so a failure partway through
+  merges each view in memory (the same `Lineage.Merge` a plain read uses). On a backend that is a **`Scanner`**,
+  the listing is one `ScanKeys` and the chambers below the root come from one
+  `Scan`: a 500-chamber subtree on localhost Postgres takes 4 storage calls
+  and about 10 ms, against 1,004 calls and 96 ms read path by path. What it
+  costs on each backend is in [the
+  design](design/subtree.md#cost-of-a-write-high-in-the-tree).
+  The response is written as it is read, so a failure partway through
   ends the body early and the client retries. When the request's
   `Accept-Encoding` allows gzip, the body is gzipped (`http/compress.go`; see
   Real-time updates for how). A view that cannot be built is
@@ -294,13 +294,13 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   Ordinary requests read storage directly; streams, and evaluations with an
   evaluate key (which cannot write, so has no write of its own to see),
   share reads (`sharedViews`).
-- **Writes** — every PUT, PATCH, and DELETE goes through one module,
+- **Writes** — every POST, PATCH, and DELETE of a chamber goes through one module,
   `chamberWriter.Write` (`http/write.go`), which takes the path, operation,
   body, preconditions, and actor as values; the handler only turns a request
   into those and answers its errors (see Errors below). It reads
-  the chamber's lineage once (`Chambers.LineageFrom`), refuses a write below
-  a chamber that cannot be parsed with 409 naming it (reads below it fail
-  too), checks seals and constraints, records history in the same `Update`,
+  the chamber's lineage once (`Chambers.LineageForUpdate`), refuses a POST or
+  PATCH below a chamber that cannot be parsed with 409 naming it (reads below
+  it fail too; a DELETE goes through), checks seals and constraints, records history in the same `Update`,
   and announces the change to the broker.
 - **Webhooks** (`webhooks/`) — for each webhook that hears the changed path,
   the same `Update` also leaves a note, `/_realm/webhooks/notes/<name>/<path>/`.
@@ -313,7 +313,7 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   (`withStatus`; refusals are `forbiddenf`, unreadable bodies `bodyError`),
   else by kind (a deadline that passed is a 503), else 500. A server error
   that only the client's leaving caused is recorded as a 499
-  (`recordedStatus`). A write below a chamber that cannot be parsed is a 409,
+  (`recordedStatus`). A POST or PATCH below a chamber that cannot be parsed is a 409,
   which `chamberWriter.Write` gives it; a read is a 500. What the caller is told is `errorMessage`'s: a
   server error says only its status (save a 503, and a chamber that cannot
   be parsed), and why a chamber cannot be parsed is told only to callers
@@ -322,7 +322,7 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   evaluation, and history routes take their path through `chamberPath`,
   which refuses reserved paths, and those `storage.ValidateChamberPath`
   refuses, with 400.
-- **Sealed flags** — a PUT or PATCH that adds a flag a parent seals, or
+- **Sealed flags** — a POST or PATCH that adds a flag a parent seals, or
   changes the chamber's stored definition of one, is refused with 400 naming
   the parent (`writeGuard.check` in `http/write.go`, from
   `Lineage.Ancestry`). A definition stored before the seal may stay
@@ -330,7 +330,7 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   write rather than inside its `Update`: `Lineage.Merge` is what enforces
   them, so a seal that lands during a write still hides what it stores.
 - **Constraints** — a flag's `constraints` bind its definitions below the
-  chamber too (`http/constraints.go`). A PUT or PATCH that adds or changes a
+  chamber too (`http/constraints.go`). A POST or PATCH that adds or changes a
   flag is refused with 400 when its type or values break the constraints of
   any parent's definition (read with the seals, in one pass:
   `Lineage.Ancestry`). A write that adds or changes constraints (judged by
@@ -348,7 +348,7 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
   `ETag` of the chamber as stored at its path (the inherited view carries
   none); the layers view's comes from the same read as its layers, so the UI
   loads a chamber, its lineage, and the ETag it saves against at once; writes honor `If-Match` / `If-None-Match: *` and return `412` on
-  mismatch, checked under a per-path lock (`http/meta.go`). Every write is
+  mismatch, checked within the write's `storage.Update` (`http/write.go`). Every write is
   appended to history with the authenticated caller as the actor (or, when
   auth is off, the self-reported `X-Realm-Actor` header), and, when a
   delegate key names one (`X-Realm-On-Behalf-Of`), the user it acted for as
@@ -356,22 +356,22 @@ Go SDK (Realm)  ┼─► client.HttpClient ─► HTTP /v1/chambers/<path> ─�
 - **Auth** (`auth/`, `http/auth.go`) — optional. `withPrincipal` identifies
   each request's caller (an API key bearer token, a UI session cookie, or
   `auth.Anonymous` when auth is off); handlers check `CanRead` / `CanWrite`
-  on the chamber path, `IsAdmin` for keys, and for the catalog
+  on the chamber path, `IsAdmin` for keys, stored grants, and the access log,
+  and for the catalog
   `CanReadCatalog`, `CanLabelCatalog` (labeling values, which keys created
   with the catalog capability may do), or `IsAdmin`. A signed-in
   user's role can differ by path: grants with `paths` raise it on the
   chambers beneath them (`Principal.RoleAt`). Grants come from the config
-  and, with a signing key, from the access log, where admins store them
-  (`/v1/grants`). See `docs/design/auth.md`.
+  and from the access log, where admins store them (`/v1/grants`). See `docs/design/auth.md`.
 - **Metadata endpoints** (`http/meta_handlers.go`) — `GET /v1/history/<path>`
   (and `?revision=N`) and `/v1/catalog[/<attribute>]`, the application-supplied
   map of attribute values to human-readable labels used by the UI. Metadata is
   stored under the reserved `/_realm/` prefix in the chambers' storage
-  (`Chambers.Store`); chamber APIs reject and hide that prefix. Cross-cutting: gzip, per-request timeout, OTel spans/metrics,
+  (`Chambers.Store`); chamber APIs reject and hide that prefix. Cross-cutting: per-request timeout, OTel spans/metrics,
   `no-store` cache header (but `no-cache` with an ETag for the contract and
   `/v1/docs`, and a year for the UI's content-hashed assets),
   `X-Realm-Hostname` (only with `hostnameHeader`).
-- **Persistence note:** PUT/PATCH unmarshal the body into a `realm.Chamber` and
+- **Persistence note:** POST/PATCH unmarshal the body into a `realm.Chamber` and
   re-marshal it before storing. Any json-tagged field on the domain types
   (including `Rollout`) therefore round-trips through the server automatically —
   new rule capabilities need **no** handler changes.
@@ -384,7 +384,7 @@ mutex. Reads (`Bool`/`String`/`Float64`/`CustomValue`) pull the snapshot (and an
 - **Streaming (default, as in the TypeScript SDK)** — hold an SSE connection open and apply
   changes as the server pushes them ("immediately sourced"). The SDK reconnects
   with capped exponential backoff and **falls back to polling** if the server
-  does not return an event stream (detected via `Content-Type`).
+  answers the watch with the chamber itself, as one that predates streaming does.
 - **Polling (`WithStreaming(false)`)** — refetch on a ticker (`DefaultPollingInterval = 15m`).
 
 `Realm.Subscribe` tells an application when the flags it reads change. Each
@@ -431,14 +431,16 @@ unreachable) does not end the stream: it retries with backoff while the client
 keeps its values. Each server caps its open streams
 (`HandlerConfig.MaxStreams`, 503 beyond it), gives each event 30 seconds to be
 written (a client that stops reading loses its stream), and ends each stream
-after about 20 minutes so clients reconnect and are re-authenticated. At
+after 20 to 25 minutes so clients reconnect and are re-authenticated. At
 shutdown, once the server stops accepting connections, each stream ends at a
 random moment within 15 seconds (`HandlerConfig.StreamDrain`), so clients
 reconnect to other replicas a few at a time; requests in flight finish, and
 then the connections still open, whose clients stopped reading (a stream
 blocked in a write, say), are closed (`shutdown`, `cmd/server.go`).
 The requests' base context (`http.Server.BaseContext`) is cancelled only
-once `Shutdown` returns. The Go SDK (`pkg/refresh.go`), and the TypeScript SDK alike (`src/transport.ts`, with the same constants), reopens a stream that receives nothing (not even
+once `Shutdown` returns. The port takes HTTP/2 without TLS as well
+(`serverProtocols`, `cmd/server.go`), so that a proxy that terminates TLS can
+share a connection between streams. The Go SDK (`pkg/refresh.go`), and the TypeScript SDK alike (`src/transport.ts`, with the same constants), reopens a stream that receives nothing (not even
 a heartbeat) for 75 seconds, or no headers within the request timeout (15
 seconds, unless set), and retries with jittered backoff, honoring
 `Retry-After` (up to 5 minutes) and waiting minutes after 401, 403, or 404. While the stream is
@@ -536,8 +538,8 @@ together (`treeSubscription.Take`). See
 
 **Compression.** Subtree reads and watches are gzipped when the request's
 `Accept-Encoding` allows it (q-values honoured), with `Content-Encoding: gzip`;
-every subtree response, errors included, carries `Vary: Accept-Encoding`, and
-errors sent before the body are never compressed. Merged chambers repeat each
+every subtree response, except a 400, 401, or 403, carries
+`Vary: Accept-Encoding`, and errors sent before the body are never compressed. Merged chambers repeat each
 other, so a `/prod/` write fanning out to 500 views costs a stream about
 19 KB instead of 1.2 MB, for about 1.2 ms of CPU per stream at
 `flate.BestSpeed`. Every flush a subtree response makes (the read's every 64
@@ -559,9 +561,9 @@ A write high in the tree wakes every subtree stream below it at once, and can
 change thousands of views. Rather than each stream reading them, the streams
 on a replica share a **per-change read cache** (`sharedViews`): for the
 broker's current generation, each stored chamber is read at most once
-(`storage.ReadLayer`) and each view is merged from those reads once
-(`storage.BuildView`) and marshaled once, then handed to every stream that
-asks. A snapshot on a `Scanner` backend first fills the cache with one `Scan`
+(`Chambers.Layer`), each view is merged from those reads once
+(`Chambers.ViewFrom`), and what each kind of stream sends of it is encoded
+once (`builtView`), then handed to every stream that asks. A snapshot on a `Scanner` backend first fills the cache with one `Scan`
 of the root (`storage.ScanLayers`), shared by the streams of that root, so
 sending every view (a stream's first load, a resync) is one scan rather
 than a read per chamber. So is resuming a stream that needs many of them
@@ -569,8 +571,8 @@ than a read per chamber. So is resuming a stream that needs many of them
 change announced before it asked, so it never receives a view read before the
 change that woke it. Shared reads are detached from the stream that started
 them and bounded by the request timeout; failures are not shared (the next
-caller reads again), and the cache is dropped 30 seconds after the latest
-change (`sharedViewsTTL`). The Go SDK's subtree stream (`pkg/subtree.go`)
+caller reads again), and the cache is dropped 30 seconds after the
+first read since the latest change (`sharedViewsTTL`). The Go SDK's subtree stream (`pkg/subtree.go`)
 decides what each event does in `subtreeSync`, which holds no lock and does
 no I/O, and applies it to the views flag reads use (`viewSet`,
 `pkg/snapshot.go`, which owns their lock, version, and position). It
@@ -604,7 +606,7 @@ to it.
 ### Capabilities and multi-replica safety
 
 Backends can implement optional interfaces (`pkg/storage/txn.go`,
-`storage.go`):
+`scan.go`, `storage.go`):
 
 - **`Transactional`** — `Txn(checks, ops)` applies several puts and deletes
   atomically if each checked key is still at the version read. Every write gets
@@ -650,7 +652,8 @@ Backends can implement optional interfaces (`pkg/storage/txn.go`,
 
 All read-modify-write sequences go through `storage.Update` (or
 `UpdateJSON`): a chamber write with its If-Match check and history entry, the
-catalog, API keys, and the webhooks' notes and lease. `Update` holds a
+catalog, the access log (API keys and stored grants), and the webhooks' notes
+and lease. `Update` holds a
 process-wide lock on the keys, so writers in one process take turns rather
 than conflict. On a `Transactional` backend it also version-checks the keys it
 read and retries with jittered backoff on conflict with another process, so
@@ -685,8 +688,8 @@ in `realm_changes` and sends `NOTIFY realm_changes`. A watcher holds a `LISTEN`
 connection, reads `realm_changes` past the last revision it saw whenever it is
 notified, every 5 seconds, and after reconnecting, and reports that it may
 have missed changes when the records it needed were already pruned (10,000
-revisions are kept) or when the revision went backwards (a restore or
-failover). `ChangedSince` reads the same records: revisions are contiguous, so
+revisions are kept), when more than 1,000 changes are waiting, or when the
+revision went backwards (a restore or failover). `ChangedSince` reads the same records: revisions are contiguous, so
 when the first one after the position has none, they were pruned. Every
 feed query runs under a 10-second timeout, after which the watcher
 reconnects, and its connections use TCP keepalive. Sessions default to short
@@ -756,12 +759,13 @@ Two wrappers compose backends:
 
 Recommended production setups: `postgres` (or `etcd`) for several replicas, or
 `cacheable` (`bigcache` over `s3`) as a single replica. SDKs evaluate in
-memory, so storage latency only affects writes and cold start.
+memory, so storage latency only affects writes, cold start, and the
+evaluation endpoint.
 
 Server config (`configs/realm.json`, parsed in `cmd/config.go`) selects the
 storage type and options (`storage.Open` refuses an option the type does not
-have), TLS cert/key, port, and `inheritable`. Every command
-finds the file the same way (`findConfig`): `--config`, then `$REALM_CONFIG`,
+have), TLS cert/key, port, and `inheritable`. `realm server`, `realm client`,
+and `realm health` find the file the same way (`findConfig`): `--config`, then `$REALM_CONFIG`,
 then `realm/realm.json` in the user config directory, then
 `/etc/realm/realm.json` — never the working directory.
 
@@ -793,8 +797,8 @@ a span records, so later reads hand the span attributes it holds
 `component=realm` field, and rate-limits failures: the first, the recovery,
 and repeats at most every 5 minutes.
 
-`GET /healthz` is liveness; `GET /readyz` is readiness (storage answers, not
-draining). `realm health` (`cmd/health.go`), the container image's
+`GET /healthz` is liveness; `GET /readyz` is readiness (storage answers, its
+change feed is current on `postgres` and `etcd`, not draining). `realm health` (`cmd/health.go`), the container image's
 `HEALTHCHECK`, asks the server on its own machine for `/healthz`.
 
 The outermost handler, `withLifecycle` (`http/lifecycle.go`), runs around
@@ -824,7 +828,7 @@ server errors (5xx) get a log line of their own.
 | Per-flag targeting off (serve the default, keep the rules) | ✅ Done | `PausedTargeting` in `pkg/flag.go`; Pause/Resume in `http/realm-ui` |
 | Flag descriptions, owners, lifecycles, and value constraints (bind the chambers below) | ✅ Done | `pkg/schema.go`, `pkg/flag.go`, `http/constraints.go`, `http/realm-ui` ([design](design/constraints.md)) |
 | Recurring schedules (weekly windows in a time zone) | ⬜ Next | `pkg/targeting.go` |
-| Optimistic concurrency, change history, attribute catalog | ✅ Done | `http/meta.go`, `http/meta_handlers.go` |
+| Optimistic concurrency, change history, attribute catalog | ✅ Done | `http/write.go`, `http/meta.go`, `http/meta_handlers.go` |
 | S3 storage | ✅ Done | `pkg/storage/s3.go` |
 | Postgres storage + multi-replica safety | ✅ Done | `pkg/storage/postgres.go`, `storage.Update` in `pkg/storage/txn.go` |
 | etcd storage (multi-replica) | ✅ Done | `pkg/storage/etcd.go`; shared contract tests in `pkg/storage/conformance_test.go` |

@@ -76,13 +76,9 @@ func (s *GrantStore) Add(ctx context.Context, req NewGrantRequest, createdBy str
 	if err != nil {
 		return StoredGrant{}, fmt.Errorf("%w: %w", ErrInvalidGrant, err)
 	}
-	id, err := randomHex(8)
-	if err != nil {
-		return StoredGrant{}, err
-	}
-	stored := StoredGrant{ID: id, Role: req.Role, Grant: g, CreatedAt: time.Now().UTC(), CreatedBy: createdBy}
-	_, err = s.log.change(ctx, createdBy, func(*AccessState) ([]*Entry, error) {
-		return []*Entry{{Kind: EntryGrantAdded, Grant: &stored}}, nil
+	stored := StoredGrant{ID: randomHex(8), Role: req.Role, Grant: g, CreatedAt: time.Now().UTC(), CreatedBy: createdBy}
+	err = s.log.change(ctx, createdBy, func(*AccessState) (*Entry, error) {
+		return &Entry{Kind: EntryGrantAdded, Grant: &stored}, nil
 	})
 	if err != nil {
 		return StoredGrant{}, err
@@ -125,14 +121,13 @@ func (s *GrantStore) check(req NewGrantRequest) (Grant, error) {
 
 // Remove removes the stored grant with the given ID, as removedBy.
 func (s *GrantStore) Remove(ctx context.Context, id, removedBy string) error {
-	_, err := s.log.change(ctx, removedBy, func(st *AccessState) ([]*Entry, error) {
+	return s.log.change(ctx, removedBy, func(st *AccessState) (*Entry, error) {
 		g, ok := st.Grants[id]
 		if !ok {
 			return nil, &storage.NotFoundError{Key: "grant " + id}
 		}
-		return []*Entry{{Kind: EntryGrantRemoved, Grant: &g}}, nil
+		return &Entry{Kind: EntryGrantRemoved, Grant: &g}, nil
 	})
-	return err
 }
 
 // List returns the stored grants, oldest first (by ID among those stored at

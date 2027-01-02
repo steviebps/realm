@@ -1,12 +1,7 @@
 import { trimSuffix } from './strings.ts';
 
 export function encodePath(path: string) {
-  return path
-    ? path
-        .split('/')
-        .map((segment) => encodeURIComponent(segment))
-        .join('/')
-    : path;
+  return path.split('/').map(encodeURIComponent).join('/');
 }
 
 /**

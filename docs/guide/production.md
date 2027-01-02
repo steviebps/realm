@@ -83,8 +83,9 @@ As it starts, the server asks one member, and stops when that one is older.
 - etcd caps each transaction at `--max-txn-ops` operations (128 by default) and
   each request at `--max-request-bytes` (1.5 MiB). Deleting a chamber together
   with the chambers below it takes three operations per chamber, or four once
-  its history is full (200 edits). By default, a tree of more than 32 to 42
-  chambers needs deleting in parts, or a higher limit. realm sends at most 2 MiB
+  its history is full (200 edits), and one more for each
+  [webhook](cached-pages.md) that hears of it. By default, a tree of more than
+  about 30 to 40 chambers needs deleting in parts, or a higher limit. realm sends at most 2 MiB
   in one request, even when `--max-request-bytes` is higher. A change over any
   of these is refused with 413, and nothing is written.
 - If the cluster compacts away revisions a replica's watch still needed, every
@@ -99,9 +100,12 @@ As it starts, the server asks one member, and stops when that one is older.
 A restored database is older than the flags your applications hold. These steps
 make sure that every one of them gets the restored flags:
 
-1. Stop every server. With authentication on, one that keeps running refuses to
+1. With authentication on, save the [access log](authentication.md#the-access-log)
+   back to the time of the backup, from the Access page or `GET /v1/access`. The
+   restore replaces it, and you need it in step 5.
+2. Stop every server. With authentication on, one that keeps running refuses to
    change API keys and grants, because it remembers a newer access log.
-2. Restore the database.
+3. Restore the database.
 
    - **Postgres:** then run
 
@@ -120,8 +124,25 @@ make sure that every one of them gets the restored flags:
    Without this step, a client may keep flags from before the restore for up to
    25 minutes more than [`resumeStreamsFor`](server.md#server-settings), which is
    6 hours by default ([why](../design/subtree.md#after-a-restore)).
-3. Start the servers.
-4. If a website caches the pages that it builds from flags, clear its cache. A
+4. Start the servers. With authentication on, let no other traffic reach them
+   until you finish step 5.
+
+   If you changed the server secret (`auth.secret`) after the backup was made,
+   first list the secret in use at that time in `auth.fallbackSecrets`. Then
+   review and confirm the entries that it signed, on the Access page, and remove
+   it again ([Rotating](../design/auth.md#rotating)). Without it, the servers
+   refuse the backup's API keys, and repairing the log discards them.
+5. With authentication on, the API keys and
+   [stored grants](authentication.md#sign-in) are those of the backup, and realm
+   does not tell you which ones changed since. From the log that you saved:
+
+   - Revoke and remove again those that were revoked or removed since the backup,
+     because they work again.
+   - Make again those that were added since the backup, because they are gone.
+     Give the new keys to their applications.
+
+   If you could not save the log, review every API key and stored grant.
+6. If a website caches the pages that it builds from flags, clear its cache. A
    restore makes no [webhook](cached-pages.md) call.
 
 ## Health checks
@@ -230,26 +251,31 @@ Both are off by default. Turn them on with `--traces=otlp` (or
 traces. The exporter is configured by the standard `OTEL_*` variables:
 `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME` (default `realm`),
 `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER`; `OTEL_SDK_DISABLED=true`
-overrides `--traces`.
+overrides `--traces`. Metrics are sent every minute, and traces within 5
+seconds; to change that, set `OTEL_METRIC_EXPORT_INTERVAL` and
+`OTEL_BSP_SCHEDULE_DELAY` to a positive number of milliseconds.
 
 Every request except probes and streams gets a span. The server records these
 metrics:
 
 | Metric | What it says |
 |---|---|
+| `http.server.request.duration` | How long requests took, by method and status. Probes and streams are left out. |
+| `handler.counter` | Requests, probes and streams included. |
+| `handler.error.counter` | Requests answered with an error, by `http.status_code`. |
 | `realm.server.streams.active` | Streams open now. |
 | `realm.server.streams.resumes` | Subtree streams that a client asked to continue from where it was, by `outcome`: `resumed`, `behind` (told to try again), or why it was sent everything. |
 | `realm.postgres.feed.age`, `realm.etcd.feed.age` | Seconds since the server last had every change. Past 30, `/readyz` fails. |
 | `realm.postgres.feed.reconnects`, `realm.etcd.feed.restarts` | Times the change feed was lost, and started again. |
 | `realm.webhook.calls` | Webhook calls, by webhook and outcome. |
-| `realm.webhook.pending.age` | Seconds that a webhook's oldest unannounced change has waited. It grows while the website cannot be reached. |
+| `realm.webhook.pending.age` | Seconds since the server first saw the oldest change a webhook has yet to announce. It grows while the website cannot be reached. |
 | `realm.access.log.failures` | Entries of [the access log](../design/auth.md#the-access-log) that failed their checks, by `reason`. Look into any. |
 | `realm.flag.evaluations` | Flags the evaluation endpoint serves, by flag and the rule that served them (see [Measure who got what](go-sdk.md#measure-who-got-what)). A stream counts its first event, then a flag only when another rule serves it. |
 
 ## Streams
 
 - Beyond `maxStreams`, new streams get 503 and clients retry with backoff.
-- Streams close after about 20 to 25 minutes and clients reconnect, so a
+- Streams close after 20 to 25 minutes and clients reconnect, so a
   revoked key or expired session loses its stream within that time.
 - A stream whose client takes over 30 seconds to accept an event is closed.
 - When storage fails, streams stay open and retry with backoff; clients keep
@@ -266,8 +292,6 @@ How many streams a server holds depends on how clients reach it. Set
 | Over HTTP/1.1, through a proxy that terminates TLS | 18,000 |
 | Over HTTP/2, each on its own connection | 9,000 |
 
-- To have a proxy share connections, set `certFile` and `keyFile`, and have it
-  speak HTTP/2 to realm's HTTPS port. realm offers HTTP/2 only over TLS.
 - Set `GOMEMLIMIT` a little below the container's memory limit, as a safety
   net: a server that stays near it spends much more CPU.
 - A change costs 20 to 80 µs of CPU per stream, and reaches 10,000 streams
@@ -275,10 +299,42 @@ How many streams a server holds depends on how clients reach it. Set
 
 See [Stream capacity](../capacity.md) for the measurements.
 
+### Behind a proxy
+
+realm's port takes HTTP/2 and HTTP/1.1, with TLS (`certFile` and `keyFile`) or
+without. Have your proxy speak HTTP/2 to it only if the proxy puts many streams
+on one connection. One that opens a connection for each stream takes more of
+realm's memory over HTTP/2 than over HTTP/1.1.
+
+- **Caddy** shares connections:
+
+  ```
+  reverse_proxy h2c://realm:8080
+  ```
+
+- **HAProxy** shares them only with `http-reuse always`. Set
+  `option http-no-delay` over HTTP/1.1 too: without it, HAProxy delays each
+  change by about 200 ms.
+
+  ```
+  backend realm
+    http-reuse always
+    option http-no-delay
+    server realm realm:8080 proto h2
+  ```
+
+- **nginx**: stay on HTTP/1.1. `proxy_http_version 2` came [without sharing
+  connections](https://blog.nginx.org/blog/nginx-open-source-1-29-3-and-1-29-4).
+- **Kubernetes**: [`appProtocol: kubernetes.io/h2c`](https://kubernetes.io/docs/concepts/services-networking/service/#application-protocol)
+  on the Service's port tells an ingress or gateway that supports it to speak
+  HTTP/2 without TLS. It must send to the pods themselves. A Service's cluster
+  IP spreads connections, not streams, so all the streams of a shared
+  connection would reach one pod.
+
 ## Limits
 
 Request bodies are limited to 4 MiB (evaluation contexts to 64 KiB, or 8 KiB for
-a stream). Request headers must arrive within 10 seconds, and the rest of a request within the
+a stream). Request headers must arrive within 10 seconds (2 minutes over HTTP/2), and the rest of a request within the
 10-second request timeout. A client has 60 seconds, from the start of its
 request, to take the response.
 

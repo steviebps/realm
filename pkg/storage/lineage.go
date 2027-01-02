@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"iter"
 	"path"
 	"slices"
 	"strings"
@@ -86,30 +85,6 @@ func buildLineage(ctx context.Context, read LayerReader, p string, inheritable b
 	return lin, nil
 }
 
-// storedLineage builds the lineage of the chamber stored at key, a path as
-// given, reading the chamber itself with get at key, as a plain Get would,
-// and its ancestors with read. It fails with get's error, a NotFoundError
-// when there is no chamber at key, before reading any ancestor.
-func storedLineage(ctx context.Context, key string, get func(context.Context, string) (*StorageEntry, error), parse func(string, *StorageEntry) Layer, read LayerReader, inheritable bool) (*Lineage, error) {
-	p, err := cleanChamberPath(key)
-	if err != nil {
-		return nil, err
-	}
-	withOwn := func(ctx context.Context, q string) (Layer, error) {
-		if q != p {
-			return read(ctx, q)
-		}
-		entry, err := get(ctx, key)
-		if err != nil {
-			return Layer{}, err
-		}
-		layer := parse(p, entry)
-		layer.Raw = entry.Value
-		return layer, nil
-	}
-	return buildLineage(ctx, withOwn, p, inheritable)
-}
-
 // Stored reports whether a chamber is stored at the lineage's path, whether
 // or not it can be parsed.
 func (l *Lineage) Stored() bool {
@@ -179,10 +154,13 @@ func (l *Lineage) ancestorErr() error {
 // ancestor that seals it.
 func (l *Lineage) sealedAt() map[string]int {
 	at := map[string]int{}
-	for i := len(l.Layers) - 1; i > 0; i-- {
-		for key := range sealedIn(l.Layers[i].Chamber) {
-			if _, ok := at[key]; !ok {
-				at[key] = i
+	for i := 1; i < len(l.Layers); i++ {
+		if l.Layers[i].Chamber == nil {
+			continue
+		}
+		for key, flag := range l.Layers[i].Chamber.Rules {
+			if flag != nil && flag.Sealed {
+				at[key] = i // the farthest, which comes last, wins
 			}
 		}
 	}
@@ -284,19 +262,6 @@ func (l *Lineage) Revision() uint64 {
 		rev = max(rev, layer.Version)
 	}
 	return rev
-}
-
-func sealedIn(c *realm.Chamber) iter.Seq[string] {
-	return func(yield func(string) bool) {
-		if c == nil {
-			return
-		}
-		for key, flag := range c.Rules {
-			if flag != nil && flag.Sealed && !yield(key) {
-				return
-			}
-		}
-	}
 }
 
 // consultedAncestors returns the ancestors of logicalPath whose flags its

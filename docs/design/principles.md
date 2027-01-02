@@ -118,8 +118,9 @@ own context.
 
 - **Applies when** a feature decides who may read or change something, or
   tempts an application to decide it with a flag.
-- **Costs:** while the access log is damaged, access cannot be changed, and a
-  key revoked after the damage works again, until an admin repairs it.
+- **Costs:** a server that reads damage in the access log refuses access changes
+  until an admin repairs it, and keys revoked in the entries it ignores work
+  until they are revoked again.
 - **Settled:** an access log entry that fails its checks grants nothing. The
   keys and grants up to the last good entry still work, so a damaged log [does
   not stop realm](auth.md#the-access-log).
@@ -140,7 +141,7 @@ design is agreed.
   holds it still serve it.
 - **A guardrail over serving a value.** But a [broken
   chamber](../../GLOSSARY.md#chambers) might seal or constrain anything, so
-  nothing at or below it is served, and writes below it are
+  nothing at or below it is served, and writes below it, deletes aside, are
   [refused](constraints.md#adding-or-tightening-constraints). Applications
   keep the values they have meanwhile.
 - **Lenient reads over the same answer.** Because it skips a rule it does not

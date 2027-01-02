@@ -139,7 +139,6 @@ type createdKey struct {
 //	DELETE /v1/keys/<id>  → revokes a key
 func handleKeys(keys *auth.KeyStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
 		ctx := r.Context()
 		fail := func(err error) { respondErr(ctx, w, err) }
 
@@ -186,7 +185,6 @@ func handleKeys(keys *auth.KeyStore) http.Handler {
 //	DELETE /v1/grants/<id>  → removes a stored grant
 func handleGrants(grants *auth.GrantStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
 		ctx := r.Context()
 		fail := func(err error) { respondErr(ctx, w, err) }
 
@@ -233,7 +231,6 @@ func handleGrants(grants *auth.GrantStore) http.Handler {
 //	POST /v1/access/checkpoint              → confirms the entries a fallback key signed
 func handleAccess(log *auth.AccessLog) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
 		ctx := r.Context()
 		fail := func(err error) { respondErr(ctx, w, err) }
 

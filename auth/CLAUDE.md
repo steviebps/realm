@@ -18,8 +18,8 @@ is `docs/design/auth.md`.
   evaluate/read/write, `Path` scope, `Catalog`: may label catalog values,
   `Delegate`: may name the user a chamber write is for, as only delegate
   keys, or anyone with auth off, may; `auth.ParseNamedUser` checks the
-  name), the config's admin key (`KindAdminKey`, `RoleAdmin`), a
-  signed-in user (`Role` on every chamber, plus the higher roles of
+  name), an admin key, whose hash the config lists (`KindAdminKey`,
+  `RoleAdmin`), a signed-in user (`Role` on every chamber, plus the higher roles of
   `Paths`; `RoleAt(path)` combines them; matched by email, domain, GitHub
   organization, or group, the last two read at sign-in, kept in the
   session (only the groups some grant names), and trusted for
@@ -41,7 +41,6 @@ is `docs/design/auth.md`.
   `Grant` or a list, and a grant's `Paths` limit it; its `Groups`, checked
   by `grantGroups` at startup and when a grant is stored, match only the
   sign-ins of the provider they name; stored grants, `GrantStore` in
-  `auth/grants.go`, count only with a signing key, from a view of the log
-  read again for a request when older than 5 seconds, and not at all once
-  it is 30 seconds old). The UI works out each chamber's
+  `auth/grants.go`, count from a view of the log read again for a request
+  when older than 5 seconds, and not at all once it is 30 seconds old). The UI works out each chamber's
   controls from `/v1/auth/me` in `http/realm-ui/src/utils/access.ts`.

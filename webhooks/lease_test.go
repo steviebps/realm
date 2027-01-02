@@ -207,6 +207,9 @@ func testSenderDies(t *testing.T, timing timing, run func(t *testing.T, test fun
 				a := newServer(t, conn, site.as("a"), "/prod/")
 				b := newServer(t, store, site.as("b"), "/prod/")
 				a.hooks.timing, b.hooks.timing = timing, timing
+				// a cannot delete the note of a call that was answered, and must not
+				// call again before the test stops it
+				a.hooks.timing.retry, a.hooks.timing.maxRetry = time.Hour, time.Hour
 				if !tt.during {
 					// a never gets as far as a call
 					a.hooks.timing.settle, a.hooks.timing.maxDelay = time.Hour, time.Hour

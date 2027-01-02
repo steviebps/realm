@@ -88,8 +88,9 @@ func (s *GCSStorage) Get(ctx context.Context, logicalPath string) (*StorageEntry
 
 	r, err := s.bucket.Object(s.objectKey(logicalPath)).NewReader(ctx)
 	if err != nil {
+		err = gcsError(logicalPath, err)
 		recordError(span, err)
-		return nil, gcsError(logicalPath, err)
+		return nil, err
 	}
 	defer r.Close()
 
@@ -153,8 +154,9 @@ func (s *GCSStorage) Delete(ctx context.Context, logicalPath string) error {
 
 	err := s.bucket.Object(s.objectKey(logicalPath)).Delete(ctx)
 	if err != nil {
+		err = gcsError(logicalPath, err)
 		recordError(span, err)
-		if err = gcsError(logicalPath, err); isNotFoundErr(err) {
+		if isNotFoundErr(err) {
 			return err
 		}
 		return fmt.Errorf("failed to delete: %w", err)

@@ -64,7 +64,7 @@ var (
 	// etcdTimeout bounds connecting, the checks NewEtcdStorage makes, and
 	// every request a Watch makes of its own.
 	etcdTimeout = 10 * time.Second
-	// etcdListPage is how many keys List reads per request.
+	// etcdListPage is how many keys List and ScanKeys read per request.
 	etcdListPage int64 = 512
 	// etcdScanPage is how many entries, with their values, Scan reads per
 	// request.
@@ -340,10 +340,8 @@ func (s *EtcdStorage) Delete(ctx context.Context, logicalPath string) error {
 	return nil
 }
 
-// List returns the names directly beneath prefix: "." when an entry exists at
-// prefix itself, and "<child>/" for each child that has entries, in order.
-// It reads one snapshot, a page of keys at a time, skipping the rest of a
-// child's keys once it has seen the child.
+// List implements [Storage]. It reads one snapshot, a page of keys at a time,
+// skipping the rest of a child's keys once it has seen the child.
 func (s *EtcdStorage) List(ctx context.Context, prefix string) ([]string, error) {
 	ctx, span := s.tracer.Start(ctx, "EtcdStorage List", trace.WithAttributes(attribute.String("realm.etcd.prefix", prefix)))
 	defer span.End()
@@ -840,11 +838,5 @@ func (s *EtcdStorage) Health() error {
 
 // Close stops every Watch and closes the connection to the cluster.
 func (s *EtcdStorage) Close(ctx context.Context) error {
-	return s.feed.close(func() error {
-		err := s.client.Close()
-		if errors.Is(err, context.Canceled) {
-			err = nil
-		}
-		return err
-	})
+	return s.feed.close(s.client.Close)
 }

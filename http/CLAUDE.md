@@ -12,14 +12,15 @@ change a route, use the `add-route` skill. The UI in `realm-ui/` has its own
   `chamberPath`)
 - `respond.go`: every other response's status and envelope (the `handle…`
   functions, none of which takes a status, and `respondProbe` for the probes)
-- `write.go`: the chamber write module every PUT/PATCH/DELETE goes through
-  (`chamberWriter.Write`, no HTTP in its interface)
+- `write.go`: the chamber write module every POST/PATCH/DELETE of a chamber
+  goes through (`chamberWriter.Write`, no HTTP in its interface)
 - `read.go`: the chamber read module every read, evaluation, and their streams
   go through (`chamberReader`; `Read` serves each GET of a chamber that
   neither streams nor reads a subtree, as `parseReadQuery` in `readquery.go`
   reads it, and decides who may see what and be told why a chamber cannot be
   parsed)
 - `constraints.go`: constraints across chambers
+- `layers.go`: the response of `?inherit=layers`
 - `lifecycle.go`: request lifecycle: per-request deadlines, request IDs,
   access log, panic recovery
 - `evaluate.go`: evaluation endpoint and CORS
@@ -38,7 +39,8 @@ change a route, use the `add-route` skill. The UI in `realm-ui/` has its own
 - `compress.go`: their gzip (`Accept-Encoding` parsing, a pooled per-batch
   deflate writer with sync flushes)
 - `broker.go`: stream broker
-- `auth.go`: auth middleware and `/v1/keys`
+- `auth.go`: auth middleware, `/v1/auth/me`, `/v1/keys`, `/v1/grants`, and
+  `/v1/access`
 - `agent.go`: request mapping
 - `ui.go`: UI serving (files embedded by `assets.go` behind the `ui` build
   tag, `assets_stub.go` fallback)

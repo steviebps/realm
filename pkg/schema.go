@@ -62,7 +62,6 @@ type Schema struct {
 // them.
 const schemaKeywords = "type, enum, minimum, maximum, multipleOf, minLength, maxLength, properties, required, additionalProperties, and items"
 
-// schemaTypes lists the JSON types a schema may name.
 var schemaTypes = []string{"object", "array", "string", "number", "integer", "boolean", "null"}
 
 // typeKeywords maps each JSON type to the keywords about values of that type
@@ -213,7 +212,6 @@ func parseSchema(b []byte, at, implied string) (*Schema, error) {
 			}
 		}
 	}
-	// every value of the enum must be one the rest of the schema allows
 	if s.Enum != nil {
 		rest := *s
 		rest.Enum = nil
@@ -227,7 +225,6 @@ func parseSchema(b []byte, at, implied string) (*Schema, error) {
 	return s, nil
 }
 
-// schemaNumber decodes a keyword's number.
 func schemaNumber(v json.RawMessage) (*float64, error) {
 	var n float64
 	if json.Unmarshal(v, &n) != nil || isNull(v) {
@@ -245,7 +242,6 @@ func schemaLength(v json.RawMessage) (*int, error) {
 	return &i, nil
 }
 
-// isNull reports whether the JSON value v is null.
 func isNull(v json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(v), []byte("null"))
 }
@@ -421,7 +417,6 @@ func isIdentifier(name string) bool {
 	return true
 }
 
-// quoteAll quotes each of names.
 func quoteAll(names []string) []string {
 	quoted := make([]string, len(names))
 	for i, n := range names {

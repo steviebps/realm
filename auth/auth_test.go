@@ -572,6 +572,13 @@ func TestSealer(t *testing.T) {
 	if err := other.open("a", sealed, &got); err == nil {
 		t.Error("a value opened with a different secret")
 	}
+	again, err := s.seal("a", session{Email: "x@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again == sealed {
+		t.Error("sealing a value twice reused the nonce")
+	}
 }
 
 // keysOn returns the key store of a server over strg.

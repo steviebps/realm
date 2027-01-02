@@ -434,7 +434,8 @@ Subtree reads and watches are gzipped when the request's `Accept-Encoding`
 allows gzip (q-values are honoured, so `gzip;q=0` turns it off):
 
 - Compressed responses carry `Content-Encoding: gzip`. Every subtree
-  response carries `Vary: Accept-Encoding`.
+  response carries `Vary: Accept-Encoding`, except one that refuses the
+  request before looking at the subtree (`400`, `401`, `403`).
 - Errors sent before the body (`400`, `403`, `413`, `503`) are never
   compressed.
 - Each flush is a deflate sync flush: a read's batch of entries, a stream's

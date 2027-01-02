@@ -73,7 +73,9 @@ func init() {
 	StorageOptions["cacheable"] = NewCacheableStorageWithConf
 }
 
-// SourcableStorageOptions is a map of available storage options specified at the server.options.cache config path
+// SourcableStorageOptions maps the storage types that cacheable takes as its
+// source or its cache (server.options.source and server.options.cache) to
+// their creators.
 var SourcableStorageOptions = map[string]StorageCreator{
 	"file":     NewFileStorage,
 	"bigcache": NewBigCacheStorage,

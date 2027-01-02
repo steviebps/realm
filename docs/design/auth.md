@@ -1,19 +1,20 @@
 # Authentication and access
 
-realm has two kinds of callers, and each authenticates differently:
+realm has three kinds of callers, and each authenticates differently:
 
 | Caller | Credential | Can do |
 |---|---|---|
 | Applications (SDKs, browsers), automation, the CLI | **API key**, sent as `Authorization: Bearer realm_…` | `evaluate`, `read`, or `write` chambers at or beneath the key's **path**; with the **catalog** capability, also label catalog values |
-| Headless installs and provisioning | an **admin key** whose hash the config lists, sent the same way | everything an admin may do, including managing API keys |
+| Headless installs and provisioning | an **admin key** whose hash the config lists, sent the same way | everything an admin may do |
 | People using the UI | **Sign-in** with an OIDC provider or GitHub, kept in a session cookie | depends on their **role**: viewer, editor, or admin, on every chamber or on the chambers beneath some **paths** |
 
 Authentication is **off unless the server config has an `auth` block**. Without
 it the server is open to anyone who can reach it (it logs a warning at
 startup), which keeps `realm server --dev` and existing installs working.
 
-The code lives in `auth/` (keys, sessions, providers, roles) and
-`http/auth.go` (middleware, `/v1/auth/me`, `/v1/keys`).
+The code lives in `auth/` (keys, stored grants, the access log, sessions,
+providers, roles) and `http/auth.go` (middleware, `/v1/auth/me`, `/v1/keys`,
+`/v1/grants`, `/v1/access`).
 
 ## Configuration
 
@@ -131,7 +132,7 @@ short-lived encrypted cookie, and (for OIDC) a nonce.
 |---|---|
 | `viewer` | read chambers and their history, and (as a viewer of every chamber) the catalog |
 | `editor` | also create, change, delete, and restore chambers |
-| `admin` | also manage API keys and the attribute catalog (only on every chamber) |
+| `admin` | also manage API keys, stored grants, and the attribute catalog, and read and repair the access log (only on every chamber) |
 
 A grant matches a user by verified **email**, email **domain**, **GitHub
 organization** (GitHub sign-ins only), or **group** (see [Groups](#groups)).
@@ -164,9 +165,9 @@ beneath `/prod/tenants/`. The engineers in `example-org` change every
 chamber, and the compliance owner also changes the chambers beneath
 `/prod/regions/`.
 
-- **Admin grants cannot have `paths`.** Administrators manage API keys and
-  the attribute catalog, which belong to the whole realm. The server refuses
-  to start with such a grant; give the editor role on the paths instead.
+- **Admin grants cannot have `paths`.** What administrators manage belongs to
+  the whole realm. The server refuses to start with such a grant; give the
+  editor role on the paths instead.
 - **Paths are checked when the server starts,** as a key's path is checked
   when the key is created: realm adds missing slashes and drops empty and `.`
   segments (`prod//tenants` is `/prod/tenants/`), and refuses a path [no
@@ -371,10 +372,9 @@ the storage see new keys within 5 seconds and revocations within 30.
 `adminKeyHashes` lists the hashes of keys with the administrator role, so a
 server without sign-in still has a first credential, and automation can
 manage keys without a person. An admin key is presented as a bearer token
-like any API key and may do anything an admin user may: read and change
-every chamber, edit the catalog, and create and revoke API keys. Keys it
-creates are ordinary stored keys (`evaluate`, `read`, or `write`); there is
-no way to store another admin key.
+like any API key and may do anything an admin user may (see
+[Roles](#roles)). Keys it creates are ordinary stored keys (`evaluate`,
+`read`, or `write`); there is no way to store another admin key.
 
 The config holds each key's hash, never the key ([Admin keys](#admin-keys)),
 and realm never writes either to storage. `realm generate admin-key` makes a
@@ -521,20 +521,22 @@ release notes must say:
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /v1/auth/me` | none | `{authEnabled, user, canEdit, isAdmin, providers}`; the UI starts here. `canEdit` says whether the caller may change every chamber; a signed-in user's `user.role` is their role on every chamber, and `user.paths` (`[{path, role}]`, sorted by path) their higher roles beneath paths |
+| `GET /v1/auth/me` | none | `{authEnabled, user, canEdit, isAdmin, providers}`; the UI starts here. `canEdit` says whether the caller may change every chamber; a signed-in user's `user.role` is their role on every chamber, and `user.paths` (`[{path, role}]`, sorted by path) their higher roles beneath paths. `accessLogProblem`, for admins only, says why [the access log](#the-access-log) failed its checks |
 | `GET /v1/auth/login/<provider>?returnTo=/ui/…` | none | starts sign-in (`returnTo` must be a path under `/ui/`) |
 | `GET /v1/auth/callback/<provider>` | none | finishes sign-in, sets the session cookie |
 | `POST /v1/auth/logout` | none | clears the session cookie |
 | `/v1/chambers/…`, `/v1/history/…` | key or session | read: `CanRead(path)` (`?inherit=layers` too: the lineage of a chamber is the reader's), write: `CanWrite(path)`; for users, by their role on the path (`RoleAt`). A write may send `X-Realm-On-Behalf-Of` only from a delegate key (`CanNameUser`; the name is checked by `ParseNamedUser`) |
 | `POST /v1/evaluate/…` | key or session | `CanEvaluate(path)`: any key covering the path, any signed-in user who may read it; only evaluate keys when the request has an `Origin` header; CORS-enabled for bearer tokens |
 | `/v1/catalog…` | key or session | read: `CanReadCatalog()`, so a signed-in user who may read every chamber, or a `read`/`write` key scoped to `/`; `PATCH`: `CanLabelCatalog()`, an admin or a key with the catalog capability; replace and delete: admin |
-| `/v1/keys…` | admin session or the admin key | key management |
-| `GET /v1/access?before=&limit=`, `POST /v1/access/repair` | admin session or the admin key | the [access log](#the-access-log), and its repair |
+| `/v1/keys…` | admin session or an admin key | key management |
+| `/v1/grants…` | admin session or an admin key | [stored grants](#stored-grants) |
+| `GET /v1/access?before=&limit=`, `POST /v1/access/repair`, `POST /v1/access/checkpoint` | admin session or an admin key | the [access log](#the-access-log), its repair, and confirming what a fallback key signed |
 | `/ui/` | none | static assets; the app shows the sign-in screen |
 
-Routes are private by default: only `/healthz`, `/ui/`, and `/v1/auth/` are
-reachable without credentials (`publicPaths` in `http/auth.go`), so a new
-route needs no opt-in to be protected. Requests with no credentials get `401`. Requests with credentials that lack
+Routes are private by default: only the probes, the UI's static files,
+`/v1/auth/`, and the API's contract are reachable without credentials
+(`publicPaths` in `http/auth.go` lists them), so a new route needs no opt-in
+to be protected. Requests with no credentials get `401`. Requests with credentials that lack
 permission get `403`. When auth is on, history records the authenticated
 identity (an email, `key:<name> (<key id>)`, or `key:admin (<fingerprint>)`) and ignores the self-reported
 `X-Realm-Actor` header. A delegate key may also name the user it acts for,
@@ -567,11 +569,11 @@ which history records beside it as the key's claim: see
 
 ### Hardening storage
 
-realm trusts its storage. Whoever can write to it can do what an
-administrator can, without signing in: change chambers directly, and
-rewrite their history. The [access log](#the-access-log) under
-`/_realm/access/` is signed, so they cannot add an API key or a grant to it,
-but they can delete its entries, which realm notices. Treat write access to
+realm trusts its storage. Whoever can write to it can, without signing in,
+change chambers directly, rewrite their history, and make a revoked API key
+or a removed stored grant [work again](#what-it-defends-against). The
+[access log](#the-access-log) under `/_realm/access/` is signed, so they
+cannot add a key or a grant of their own to it. Treat write access to
 the storage as admin access to realm, and limit and watch it:
 
 - **Only realm writes.** Give write access to realm's own identity alone:
@@ -616,9 +618,9 @@ Two problems with grants in the config:
 - **Size.** A large organization outgrows a config that lists people one by
   one.
 - **Trust.** The config and the storage are each a way to take realm over.
-  Whoever changes the config chooses the administrators. Whoever writes the
-  storage can add an API key, since realm accepts any key whose hash it
-  finds there ([Hardening storage](#hardening-storage) limits who can).
+  Whoever changes the config chooses the administrators. Before the
+  access log, whoever wrote the storage could also add an API key, since realm
+  accepted any key whose hash it found there.
 
 This design keeps grants out of a large config in two ways, and makes every
 access change traceable:
@@ -638,14 +640,20 @@ grants. Signing with a KMS comes later, in [phase 2](#phase-2).
 
 | Who | What realm does |
 |---|---|
-| Someone who can write realm's storage, but doesn't hold realm's secrets | **Stops them.** Nothing they write grants access or adds a key, including an older copy of the log restored to bring back a revoked key. Running replicas catch such a rollback; after every replica has restarted, only phase 2 catches it. They can still delete records: realm notices, but can't prevent it. |
+| Someone who can write realm's storage, but doesn't hold realm's secrets | **Stops them from adding access.** They can't add an API key or a stored grant. **Doesn't stop them from undoing a removal.** By damaging the log, or putting back an older copy of it, they can make a revoked key or a removed grant work again: on a server that starts afterwards, or that had not yet read the removal, and, once an admin repairs a damaged log, on every server. They can also change what old entries say. realm [does not always notice](#the-access-log). |
 | Someone who can change the config or the deployment | **Makes it visible.** The access log records the access settings of each config realm starts with. They choose the code and secrets realm runs with, so realm can't stop them. |
 | An administrator, or an attacker inside a running server | **Makes it visible.** Every access change is a signed entry naming who made it. In phase 2, each signature also leaves a record in the KMS's audit log, outside realm. |
 | Someone who writes chambers or their history in storage directly | **Not covered yet.** Chamber history may join the signed log later. |
 
+realm accepts that whoever can write its storage can undo a removal, so
+[only realm should](#hardening-storage). realm signed the older copy too, so
+only a record kept outside the storage can show its age
+([phase 2](#phase-2)). Refusing every key when the log is damaged would turn
+one damaged entry into an outage of every application.
+
 The signing key is derived from `secret`, so whoever holds `secret` can
-forge entries. Until phase 2 moves it into a KMS, the log protects against
-people who can write the storage, not against people who hold realm's
+forge entries. Until phase 2 moves it into a KMS, the log keeps people who can
+write the storage from adding access, but not people who hold realm's
 secrets.
 
 ### The access log
@@ -686,38 +694,69 @@ number and hash, and the newest checkpoint's number. An entry and that head
 are written in one `storage.Update`, version-checked on Postgres and etcd.
 
 **Rollbacks.** Changing or deleting an entry breaks the chain. Restoring an
-older copy of the log (to bring back a revoked key, say) is caught by every
-running replica, which remembers the newest entry it has seen. Such a
-replica keeps that newer state, refuses access changes, and raises the alarm
-described below. After restoring a backup on purpose, restart every replica.
+older copy of the log, or only of its head (to bring back a revoked key, say),
+is caught by a running replica that had read past that copy, since it remembers
+the newest entry it has seen. It keeps that newer state, refuses access
+changes, and raises the alarm described below. It misses the rollback if,
+before it reads the log again, another replica writes past that entry from the
+older copy, a checkpoint included. A replica that starts has nothing to compare
+the log with: until phase 2, it takes the older copy as it is, and raises no
+alarm. After [restoring a backup](../guide/production.md#restore-a-backup) on
+purpose, restart every replica.
 
 realm logs the newest entry's number and hash at startup and on each change,
-and returns them with the log (`newest`), so monitoring can compare. A rollback while
-every replica is down goes unnoticed until phase 2.
+and returns them with the log (`newest`), so monitoring can compare.
 
-**When an entry fails its signature or breaks the chain,** realm:
+**What is checked.** A server checks the entries it applies, and no others. One
+that starts applies the log from its newest checkpoint on, and one that runs
+applies only what is new. `GET /v1/access` and the Access page show older
+entries without checking them, so whoever can write the storage can change what
+those say, and realm does not report it.
+
+**When an entry fails its signature or breaks the chain,** a server that applies
+it:
 
 - uses keys and grants as of the last good entry, and ignores the rest
-  (marked `ignored` in `GET /v1/access`)
+  (marked `ignored` in `GET /v1/access`), so a key that one of them revoked,
+  or a grant that one removed, works again
 - logs an error, counts the failure in the OpenTelemetry counter
   `realm.access.log.failures`, by `reason` (`signature`, `chain`, or
   `rollback`), returns it as `problem` with the log, and shows admins a
   banner
 - refuses access changes, with `409`, until an admin repairs the log
 
+A replica that applied the entry before it was damaged notices nothing, and
+still accepts access changes. They don't hold: the replicas that noticed ignore
+them, and a repair made on one of those discards them.
+
 A repair (`POST /v1/access/repair`) writes a signed checkpoint of the good
 state and records what it discarded (`discarded`). Every replica moves past
-the failure once it reads that checkpoint. A log that passes its checks has
-nothing to repair, and neither does a rollback: both answer `409`.
+the failure once it reads that checkpoint, and takes its state. So the keys and
+grants that came back work on every replica, even one that had read their
+removal, until an admin revokes and removes them again. Those that the
+discarded entries added are gone. A log that passes its checks has nothing to
+repair, and neither does a rollback: both answer `409`. Restarting clears a
+rollback, and the newer state with it, so
+[save that first](../guide/authentication.md#when-an-older-log-was-put-back).
 
-**When only the head is damaged,** so that it can't be read, or its hash is
-not that of the entry it numbers, a server that starts reports a `chain` failure at the entry after
-the newest. The head is not signed, and the entries are, so every entry that
-passes its checks still counts, those after the head's number included: the
-damage brings back no revoked key. A repair discards nothing, and writes a
-new head. A running server can't tell a changed head from a rollback: restart
-it, then repair. (A head that names an older entry by its own hash is a
-rollback, which a server that starts can't notice.)
+**When only the head is damaged,** so that it is gone or can't be read, or its
+hash is not that of the entry it numbers, a server that starts reports a
+`chain` failure at the entry after the newest. The head is not signed, and the
+entries are, so every entry that passes its checks still counts, those after
+the head's number included: the damage brings back no revoked key. A repair
+discards nothing, and writes a new head. A running server can't tell a changed
+head from a rollback: restart it, then repair. (A head that names an older
+entry by its own hash is a rollback, which a server that starts can't notice.)
+
+The same holds when entries fail their checks too, as in a log that was once
+repaired, or whose first `secret` is gone. When the head names the wrong
+checkpoint, a server looks for one among the newest 1,000 entries stored. It
+passes over any that is older than the last good entry before it, because a
+backup restored over a newer log leaves signed entries behind. So it can miss
+the checkpoint when 1,000 entries or more are stored after it, or when the clock
+of the server that wrote it was behind; it then uses the state as of the last
+good entry. A repair writes after the newest entry stored, so it overwrites none
+that the head leaves out.
 
 realm does not refuse to start; otherwise anyone who can write the storage
 could stop realm by changing one byte. Administrators in the config and
@@ -985,9 +1024,15 @@ startup:
   as files: Kubernetes secret volumes, Docker and Compose secrets, systemd
   credentials, and Vault Agent.
 
-References work in `secret`, `fallbackSecrets`, `adminKeyHashes`,
-`clientSecret`, Postgres's `url`, etcd's `password`, and the CLI's
-`client.token`. The server refuses to start if a reference names an unset
+References work in:
+
+- `auth`: `secret`, `fallbackSecrets`, `adminKeyHashes`, and a provider's
+  `clientSecret`
+- storage: Postgres's `url`, and etcd's `password`
+- a webhook: `url`, `secret`, and `fallbackSecrets`
+- the CLI: `client.token`
+
+The server refuses to start if a reference names an unset
 or empty variable, or a file it cannot read. The error names the
 reference, never the value. The CLI is lenient: an unset variable in
 `client.token` means no token, so `realm client` still works

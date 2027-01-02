@@ -22,8 +22,8 @@ import (
 
 // chamberWriter is the one place chambers are added, changed, and deleted.
 // It enforces everything a write must respect beyond its own body: the
-// seals and constraints of the chambers above (refusing a write below a
-// chamber that cannot be parsed, as reads fail below one), the constraints
+// seals and constraints of the chambers above (refusing a PUT or PATCH below
+// a chamber that cannot be parsed, as reads fail below one), the constraints
 // it adds or changes, and those of the flags it stops sealing, against the
 // chambers below, and the caller's preconditions; it records each change in
 // the chamber's history, and leaves the webhooks' notes of it, in the same
@@ -106,8 +106,8 @@ type writeResult struct {
 }
 
 // Write applies req. It refuses a write before anything is written with an
-// error errorStatus maps to a 4xx status (409 when a chamber it inherits from
-// cannot be parsed); any other error may come after part of the write
+// error errorStatus maps to a 4xx status (409 for a PUT or PATCH when a chamber
+// it inherits from cannot be parsed); any other error may come after part of the write
 // landed. Every change that may have landed is announced.
 func (cw *chamberWriter) Write(ctx context.Context, req writeRequest) (writeResult, error) {
 	recursive := req.Operation == DeleteOperation && req.Recursive
@@ -167,15 +167,6 @@ func (e *busyError) Unwrap() error { return storage.ErrConflict }
 // The write is checked against the chambers above and below it first (see
 // prepare), and again within the Update (see writeGuard.check).
 func (cw *chamberWriter) write(ctx context.Context, req writeRequest, notes webhooks.Notes) (writeResult, error) {
-	switch req.Operation {
-	case PutOperation, PatchOperation:
-		if req.Body == nil {
-			return writeResult{}, errors.New("a PUT or PATCH needs a chamber")
-		}
-	case DeleteOperation:
-	default:
-		return writeResult{}, fmt.Errorf("cannot write a chamber with %s", req.Operation)
-	}
 	guard, err := cw.prepare(ctx, req)
 	if err != nil {
 		return writeResult{}, err

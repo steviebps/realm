@@ -134,7 +134,7 @@ export type Me = {
    * with an editor role: use canEditAt (utils/access) for a chamber.
    */
   canEdit: boolean;
-  /** Whether the caller may manage API keys and the catalog. */
+  /** Whether the caller may manage API keys, stored grants, and the catalog, and read and repair the access log. */
   isAdmin: boolean;
   providers: Provider[];
   /** Why the access log failed its checks: for administrators only, and absent when it passes them. */

@@ -55,7 +55,7 @@ serves it at `/v1/openapi.json`. Every API response links to it with a
 | `POST /v1/evaluate/<path>?watch=true` | Streams the evaluated values as server-sent events. |
 | `GET /healthz` | Returns the health of the server. |
 | `GET /readyz` | Returns whether the server should receive traffic. |
-| `GET /v1/openapi.json` | Returns the OpenAPI document of the API, which describes every route above and the rest (the catalog, keys, and sign-in). |
+| `GET /v1/openapi.json` | Returns the OpenAPI document of the API, which describes every route above and the rest (the catalog, keys, grants, the access log, and sign-in). |
 | `GET /v1/docs` | Shows the OpenAPI document and the wire schema as a reference page: every operation, with an example `curl` command, and every type. |
 
 To watch a chamber from a shell, use

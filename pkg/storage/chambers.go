@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"iter"
 
 	"github.com/steviebps/realm/helper/logging"
@@ -51,9 +52,24 @@ func (c *Chambers) Inheritable() bool { return c.inheritable }
 // Close closes the storage.
 func (c *Chambers) Close(ctx context.Context) error { return c.store.Close(ctx) }
 
+// Stored returns the chamber at logicalPath exactly as stored, whether or not
+// it is a valid chamber. It returns a ChamberError when what is stored is not
+// JSON, and a NotFoundError when no chamber is stored at logicalPath.
+func (c *Chambers) Stored(ctx context.Context, logicalPath string) (*StorageEntry, error) {
+	entry, err := c.store.Get(ctx, logicalPath)
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(entry.Value) {
+		// no response could hold it
+		return nil, ParseLayer(canonicalChamberPath(logicalPath), entry).Err
+	}
+	return entry, nil
+}
+
 // View returns the inherited view of the chamber at logicalPath, encoded:
 // its flags merged with those it inherits (see Lineage.Merge), or the
-// chamber exactly as stored when chambers do not inherit. The entry's
+// chamber as Stored returns it when chambers do not inherit. The entry's
 // Version is the view's revision (see Lineage.Revision). It returns a
 // NotFoundError when no chamber is stored at logicalPath, and why the view
 // cannot be built (wrapping a ChamberError) when it cannot.
@@ -63,7 +79,7 @@ func (c *Chambers) View(ctx context.Context, logicalPath string) (*StorageEntry,
 	logging.Ctx(ctx).DebugCtx(ctx).Str("logicalPath", logicalPath).Msg("view operation")
 
 	if !c.inheritable {
-		entry, err := c.store.Get(ctx, logicalPath)
+		entry, err := c.Stored(ctx, logicalPath)
 		if err != nil {
 			recordError(span, err)
 		}
@@ -112,9 +128,25 @@ func (c *Chambers) Lineage(ctx context.Context, logicalPath string) (*Lineage, e
 	return lin, nil
 }
 
-// lineage is Lineage, untraced.
+// lineage is Lineage, untraced. It reads the chamber itself at logicalPath as
+// given, as a plain Get would.
 func (c *Chambers) lineage(ctx context.Context, logicalPath string) (*Lineage, error) {
-	return storedLineage(ctx, logicalPath, c.store.Get, c.cache.parseLayer, c.Layer, c.inheritable)
+	p, err := cleanChamberPath(logicalPath)
+	if err != nil {
+		return nil, err
+	}
+	return c.LineageFrom(ctx, func(ctx context.Context, q string) (Layer, error) {
+		if q != p {
+			return c.Layer(ctx, q)
+		}
+		entry, err := c.store.Get(ctx, logicalPath)
+		if err != nil {
+			return Layer{}, err
+		}
+		layer := c.cache.parseLayer(p, entry)
+		layer.Raw = entry.Value
+		return layer, nil
+	}, p)
 }
 
 // Layer returns the chamber stored at the canonical path p, as ReadLayer

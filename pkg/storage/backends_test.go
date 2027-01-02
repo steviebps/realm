@@ -9,6 +9,10 @@ import (
 
 	"github.com/steviebps/realm/pkg/storage/etcdtest"
 	"github.com/steviebps/realm/pkg/storage/pgtest"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // backends returns a fresh instance of every locally testable backend.
@@ -57,14 +61,60 @@ func testBigCache(t testing.TB) Storage {
 	return s
 }
 
-func TestDeleteMissingIsNotFound(t *testing.T) {
-	ctx := context.Background()
+// TestCancelledCallsFail checks that the local backends, which no client
+// library cancels for them, fail a call whose context is done and change
+// nothing.
+func TestCancelledCallsFail(t *testing.T) {
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	all := backends(t)
+	for _, name := range []string{"file", "boltdb", "bigcache"} {
+		s := all[name]
+		t.Run(name, func(t *testing.T) {
+			mustPut(t, s, "/kept/", `1`)
+			for call, do := range map[string]func() error{
+				"Get":    func() error { _, err := s.Get(done, "/kept/"); return err },
+				"List":   func() error { _, err := s.List(done, "/"); return err },
+				"Put":    func() error { return s.Put(done, StorageEntry{Key: "/kept/", Value: []byte(`2`)}) },
+				"Delete": func() error { return s.Delete(done, "/kept/") },
+			} {
+				if err := do(); !errors.Is(err, context.Canceled) {
+					t.Errorf("%s = %v, want context.Canceled", call, err)
+				}
+			}
+			if got := valueOf(t, s, "/kept/"); got != `1` {
+				t.Errorf("the entry is now %s, want it unchanged", got)
+			}
+		})
+	}
+}
+
+// TestMissingEntryIsNotFound checks that every backend answers a read or a
+// delete of an entry that does not exist with a NotFoundError, and does not
+// mark its span failed.
+func TestMissingEntryIsNotFound(t *testing.T) {
+	spans := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) }) // or it would record later tests' spans too
 	for name, s := range backends(t) {
 		t.Run(name, func(t *testing.T) {
-			err := s.Delete(ctx, "/missing/")
-			var nf *NotFoundError
-			if !errors.As(err, &nf) {
-				t.Fatalf("expected NotFoundError deleting a missing entry, got %v", err)
+			spans.Reset()
+			if _, err := s.Get(t.Context(), "/missing/"); !isNotFoundErr(err) {
+				t.Errorf("Get = %v, want a NotFoundError", err)
+			}
+			if err := s.Delete(t.Context(), "/missing/"); !isNotFoundErr(err) {
+				t.Errorf("Delete = %v, want a NotFoundError", err)
+			}
+			var got []codes.Code
+			for _, span := range spans.Ended() {
+				// a client library's own do not count: Google's marks them failed
+				if span.InstrumentationScope().Name == "github.com/steviebps/realm" {
+					got = append(got, span.Status().Code)
+				}
+			}
+			if want := []codes.Code{codes.Unset, codes.Unset}; !slices.Equal(got, want) {
+				t.Errorf("the spans of Get and Delete are %v, want %v", got, want)
 			}
 		})
 	}

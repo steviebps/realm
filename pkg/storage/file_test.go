@@ -367,8 +367,8 @@ func TestCacheableRejectsBoltOverBolt(t *testing.T) {
 // directories it leaves empty, so the path stops listing as a folder, while
 // directories that still hold chambers are kept.
 func TestFileDeletePrunesEmptyDirs(t *testing.T) {
-	ctx := context.Background()
-	s, err := NewFileStorage(map[string]string{"path": t.TempDir()})
+	ctx, dir := context.Background(), t.TempDir()
+	s, err := NewFileStorage(map[string]string{"path": dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,5 +398,8 @@ func TestFileDeletePrunesEmptyDirs(t *testing.T) {
 		if !slices.Equal(got, st.want) {
 			t.Errorf("after deleting %s, List(%s) = %v, want %v", st.del, st.listPath, got, st.want)
 		}
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("deleting the last chamber removed the storage's own directory: %v", err)
 	}
 }

@@ -108,7 +108,7 @@ POST /api/realm HTTP/1.1
 Content-Type: application/json
 User-Agent: realm-webhooks
 webhook-id: msg_Zk3vQ0p8…
-webhook-timestamp: 1794150002
+webhook-timestamp: 1794147602
 webhook-signature: v1,K5oZfzN95Z9UVu1EsfQmfVNQhnkZ2pj9o9NDN/H/pI4=
 
 {"type":"chambers.changed","timestamp":"2026-11-08T14:20:00Z","data":{"paths":["/prod/tenants/a/loc-7/"]}}
@@ -228,9 +228,11 @@ the sender deletes them in batches.
 
 **Waking up.** On `Watchable` storage the change feed reports each note,
 whichever replica wrote it; on other storage the write wakes the sender
-itself. The feed only ever wakes the sender. After a change to `/`, which
-means the feed may have missed some, whenever a replica becomes the sender,
-and every 5 minutes, it lists the notes afresh. The last finds what nothing
+itself. The feed only ever wakes the sender. It lists the notes afresh
+whenever it may not know every path that changed (after a change to `/`, which
+means the feed may have missed some, after many changes at once, or after a
+read that failed), whenever a replica becomes the sender, and every 5 minutes.
+The last finds what nothing
 reported: a change saved by a server that was stopping while the next one ran
 already, on storage that only one should use, or during a fault of the change
 feed.

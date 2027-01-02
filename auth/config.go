@@ -22,11 +22,6 @@ const DefaultSessionTTL = 12 * time.Hour
 // organizations read at sign-in are trusted.
 const DefaultGroupsTTL = time.Hour
 
-// DefaultGitHubOrgsTTL is the old name of DefaultGroupsTTL.
-//
-// Deprecated: use DefaultGroupsTTL.
-const DefaultGitHubOrgsTTL = DefaultGroupsTTL
-
 // Config enables authentication on the server. Without it every request is
 // allowed. Secrets are references (utils.ResolveRef), never written into
 // the config: ${NAME} or $NAME names an environment variable, and
@@ -74,8 +69,7 @@ type Config struct {
 	// digits of the key's SHA-256 (`realm generate admin-key` prints both),
 	// written into the config or references. An admin key is presented as
 	// a bearer token like an API key: declared here rather than stored, so
-	// headless installs have a first credential, it may read and change
-	// every chamber, edit the catalog, and manage keys and stored grants.
+	// headless installs have a first credential, it has [RoleAdmin].
 	AdminKeyHashes []string `json:"adminKeyHashes,omitempty"`
 	// ExternalURL is the address users reach the server at; sign-in
 	// callbacks are registered with providers under it. Required with
@@ -148,8 +142,8 @@ type Grant struct {
 	// Paths limits the grant to the chambers at and beneath these paths, as
 	// it limits an API key: "/prod/" covers "/prod/" and "/prod/checkout/",
 	// but not "/production/". Without Paths the grant covers every chamber.
-	// Admin grants cannot have paths: administrators manage API keys and
-	// the attribute catalog, which belong to the whole realm.
+	// Admin grants cannot have paths: what administrators manage (see
+	// [Principal.IsAdmin]) belongs to the whole realm.
 	Paths []string `json:"paths,omitempty"`
 }
 
@@ -228,8 +222,8 @@ const (
 	ProviderGitHub = "github"
 )
 
-// validate checks the configuration, expands environment references in
-// secrets, and fills defaults.
+// validate checks the configuration, resolves the references in it, and
+// fills defaults.
 func (c *Config) validate() error {
 	if err := c.parseSecrets(); err != nil {
 		return err
@@ -335,7 +329,6 @@ func (c *Config) validate() error {
 // grant with its role, and its paths and groups in canonical form, for
 // RolesFor, highest role first. It needs the providers validated.
 func (c *Config) validateAccess() error {
-	c.grants = nil
 	for _, role := range []struct {
 		name   string
 		role   Role

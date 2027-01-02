@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 )
 
 // Flag is a single feature flag: a typed default value plus an ordered list of
@@ -243,13 +242,6 @@ func checkValue(s *Schema, v any) error {
 	return s.Validate(v)
 }
 
-// TargetingPaused reports whether the flag's targeting is turned off: it has
-// rules in PausedTargeting and none in Targeting, so every context gets its
-// default value.
-func (f *Flag) TargetingPaused() bool {
-	return len(f.Targeting) == 0 && len(f.PausedTargeting) > 0
-}
-
 // MarshalJSON writes the flag. A flag of an unknown type is written exactly as
 // it was read.
 func (f Flag) MarshalJSON() ([]byte, error) {
@@ -272,62 +264,12 @@ func (f *Flag) ValueFor(flagKey string, ec EvaluationContext) interface{} {
 // schedule of the flag is judged at one instant, as in the TypeScript SDK.
 func (f *Flag) resolve(flagKey string, ec EvaluationContext) (interface{}, int) {
 	for i, tr := range f.Targeting {
-		if tr.Schedule != nil && ec.at.IsZero() {
-			ec.at = time.Now()
+		if tr.Schedule != nil {
+			ec.at = ec.now()
 		}
 		if tr.Applies(flagKey, ec) {
 			return tr.Value, i
 		}
 	}
 	return f.Value, -1
-}
-
-// valueAs resolves the flag for ec and asserts the result to T, returning
-// defaultValue and false when it is not a T.
-func valueAs[T any](f *Flag, flagKey string, ec EvaluationContext, defaultValue T) (T, bool) {
-	v, ok := f.ValueFor(flagKey, ec).(T)
-	if !ok {
-		return defaultValue, false
-	}
-	return v, true
-}
-
-// StringValueFor retrieves a string value of the flag for the given evaluation
-// context and returns the default value if it could not be converted, along
-// with whether the conversion succeeded.
-func (f *Flag) StringValueFor(flagKey string, ec EvaluationContext, defaultValue string) (string, bool) {
-	return valueAs(f, flagKey, ec, defaultValue)
-}
-
-// BoolValueFor retrieves a bool value of the flag for the given evaluation
-// context and returns the default value if it could not be converted, along
-// with whether the conversion succeeded.
-func (f *Flag) BoolValueFor(flagKey string, ec EvaluationContext, defaultValue bool) (bool, bool) {
-	return valueAs(f, flagKey, ec, defaultValue)
-}
-
-// Float64ValueFor retrieves a float64 value of the flag for the given
-// evaluation context and returns the default value if it could not be
-// converted, along with whether the conversion succeeded.
-func (f *Flag) Float64ValueFor(flagKey string, ec EvaluationContext, defaultValue float64) (float64, bool) {
-	return valueAs(f, flagKey, ec, defaultValue)
-}
-
-// CustomValueFor unmarshals the flag value for the given evaluation context
-// into v. Only a flag of type "custom" has one.
-func (f *Flag) CustomValueFor(flagKey string, ec EvaluationContext, v any) error {
-	_, err := f.customValue(flagKey, ec, v)
-	return err
-}
-
-func (f *Flag) customValue(flagKey string, ec EvaluationContext, v any) (int, error) {
-	if f.Type != "custom" {
-		return -1, fmt.Errorf("flag with type %q could not be converted for unmarshalling", f.Type)
-	}
-	value, rule := f.resolve(flagKey, ec)
-	raw, ok := value.(*json.RawMessage)
-	if !ok || raw == nil {
-		return rule, fmt.Errorf("flag with type %q could not be converted for unmarshalling", f.Type)
-	}
-	return rule, json.Unmarshal(*raw, v)
 }

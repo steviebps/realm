@@ -51,7 +51,6 @@ export interface BrowserClientOptions extends ClientOptions {
 export type FlagSource = 'render' | 'bootstrap' | 'cache' | 'network';
 
 const defaultPollingInterval = 5 * 60_000;
-const noFlags: EvaluatedFlags = Object.freeze({});
 
 interface Evaluation {
   flags: EvaluatedFlags;
@@ -210,7 +209,6 @@ export class BrowserClient {
    * evaluated again.
    */
   async identify(context: EvaluationContext): Promise<void> {
-    if (context === undefined) context = {};
     const match = contextKeyOf(context);
     this.#context = context;
     if (match === this.#match) return;
@@ -254,8 +252,8 @@ export class BrowserClient {
    * evaluated from, for example to record which configuration a page ran
    * under. It is the highest revision among the chamber and the parents it
    * inherits from. It is undefined while the values are not the server's or
-   * a server render's (see source), and when the server does not report revisions (only
-   * servers on transactional storage, such as postgres, etcd, or boltdb, do).
+   * a server render's (see source), and when the server's storage does not
+   * track revisions.
    * A write that leaves this context's values unchanged is not sent, so the
    * revision can be older than the chamber's while describing the same
    * values.
@@ -347,8 +345,7 @@ export class BrowserClient {
    * only; json returns a copy of one value.
    */
   allFlags(): EvaluatedFlags {
-    const flags = this.#evaluation.value.flags;
-    return isRecord(flags) ? flags : noFlags;
+    return this.#evaluation.value.flags;
   }
 
   // keyFor returns the storage key of context's values, or '' without

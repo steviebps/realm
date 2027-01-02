@@ -22,19 +22,6 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
-func newHttpTraceExporter(ctx context.Context) (trace.SpanExporter, error) {
-	return otlptracehttp.New(ctx)
-}
-
-func newHttpMetricExporter(ctx context.Context) (metric.Exporter, error) {
-	return otlpmetrichttp.New(ctx)
-}
-
-func newStdOutExporter() (trace.SpanExporter, error) {
-	return stdouttrace.New(
-		stdouttrace.WithPrettyPrint())
-}
-
 // SetupOtelInstrumentation installs global trace and metric providers that
 // export over OTLP/HTTP, configured by the standard OTEL_* environment
 // variables (OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SERVICE_NAME,
@@ -66,9 +53,9 @@ func SetupOtelInstrumentation(ctx context.Context, withStdOut bool, version stri
 	var exp trace.SpanExporter
 
 	if withStdOut {
-		exp, err = newStdOutExporter()
+		exp, err = stdouttrace.New(stdouttrace.WithPrettyPrint())
 	} else {
-		exp, err = newHttpTraceExporter(ctx)
+		exp, err = otlptracehttp.New(ctx)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("creating exporter: %w", err)
@@ -87,59 +74,40 @@ func SetupOtelInstrumentation(ctx context.Context, withStdOut bool, version stri
 		return nil, fmt.Errorf("creating telemetry resource: %w", err)
 	}
 
-	prop := newPropagator()
-	otel.SetTextMapPropagator(prop)
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{},
+		propagation.Baggage{},
+	))
 
-	tp, err := newTraceProvider(exp, res)
-	if err != nil {
-		return shutdown, fmt.Errorf("creating trace provider: %w", err)
-	}
-
+	tp := trace.NewTracerProvider(
+		trace.WithBatcher(exp, func(o *trace.BatchSpanProcessorOptions) {
+			if o.BatchTimeout <= 0 {
+				// without a delay the SDK's exporter never rests:
+				// https://github.com/open-telemetry/opentelemetry-go/pull/9875
+				logger.WarnCtx(ctx).Msg("OTEL_BSP_SCHEDULE_DELAY is ignored: it must be a positive number of milliseconds")
+				o.BatchTimeout = trace.DefaultScheduleDelay * time.Millisecond
+			}
+		}),
+		trace.WithResource(res),
+	)
 	shutdownFuncs = append(shutdownFuncs, tp.Shutdown)
 	otel.SetTracerProvider(tp)
 
 	if withStdOut {
 		// Only traces are printed: metrics have no OTLP collector to go to,
-		// and exporting them would fail (and warn) every minute.
+		// and each export of them would fail (and warn).
 		return shutdown, nil
 	}
-	meterProvider, err := newMeterProvider(ctx, res)
+	metricExp, err := otlpmetrichttp.New(ctx)
 	if err != nil {
 		return shutdown, fmt.Errorf("creating meter provider: %w", err)
 	}
-
-	shutdownFuncs = append(shutdownFuncs, meterProvider.Shutdown)
-	otel.SetMeterProvider(meterProvider)
+	mp := metric.NewMeterProvider(
+		metric.WithReader(metric.NewPeriodicReader(metricExp)),
+		metric.WithResource(res),
+	)
+	shutdownFuncs = append(shutdownFuncs, mp.Shutdown)
+	otel.SetMeterProvider(mp)
 
 	return shutdown, nil
-}
-
-func newPropagator() propagation.TextMapPropagator {
-	return propagation.NewCompositeTextMapPropagator(
-		propagation.TraceContext{},
-		propagation.Baggage{},
-	)
-}
-
-func newTraceProvider(traceExporter trace.SpanExporter, res *resource.Resource) (*trace.TracerProvider, error) {
-	traceProvider := trace.NewTracerProvider(
-		trace.WithBatcher(traceExporter,
-			trace.WithBatchTimeout(5*time.Second)),
-		trace.WithResource(res),
-	)
-	return traceProvider, nil
-}
-
-func newMeterProvider(ctx context.Context, res *resource.Resource) (*metric.MeterProvider, error) {
-	metricExporter, err := newHttpMetricExporter(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	meterProvider := metric.NewMeterProvider(
-		metric.WithResource(res),
-		metric.WithReader(metric.NewPeriodicReader(metricExporter,
-			metric.WithInterval(1*time.Minute))),
-	)
-	return meterProvider, nil
 }

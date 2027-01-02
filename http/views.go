@@ -73,7 +73,7 @@ type sharedViews struct {
 	// cur holds what was read since the latest change; nil when nothing
 	// was read since, or it expired.
 	cur *viewGeneration
-	// expiry forgets cur sharedViewsTTL after the latest change.
+	// expiry forgets cur sharedViewsTTL after its first read.
 	expiry *time.Timer
 }
 
@@ -184,7 +184,7 @@ func (s *sharedViews) layer(ctx context.Context, p string) (storage.Layer, error
 // same root share the scan, once per change; chambers already read since the
 // change are kept.
 func (s *sharedViews) prefill(ctx context.Context, paths []string) error {
-	if !storage.CanScan(s.chambers.Store()) || len(paths) == 0 {
+	if !storage.CanScan(s.chambers.Store()) {
 		return nil
 	}
 	_, err := shared(ctx, s, func(g *viewGeneration) map[string]*sharedCall[struct{}] { return g.scans }, paths[0], func(ctx context.Context, g *viewGeneration) (struct{}, error) {

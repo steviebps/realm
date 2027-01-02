@@ -175,18 +175,16 @@ func (f *FileStorage) Get(ctx context.Context, logicalPath string) (*StorageEntr
 	path, key := f.expandPath(logicalPath + fileEntryKey)
 	value, err := os.ReadFile(filepath.Join(path, key))
 	if err != nil {
-		recordError(span, err)
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, &NotFoundError{logicalPath}
+			err = &NotFoundError{logicalPath}
 		}
+		recordError(span, err)
 		return nil, err
 	}
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return nil, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return nil, err
 	}
 
 	return &StorageEntry{Key: logicalPath, Value: value}, nil
@@ -209,14 +207,11 @@ func (f *FileStorage) Put(ctx context.Context, e StorageEntry) error {
 	}
 	path, key := f.expandPath(e.Key + fileEntryKey)
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return err
 	}
 
-	// Make the parent tree
 	if err := mkdirAllSync(path); err != nil {
 		recordError(span, err)
 		return err
@@ -310,18 +305,16 @@ func (f *FileStorage) Delete(ctx context.Context, logicalPath string) error {
 	}
 	path, key := f.expandPath(logicalPath + fileEntryKey)
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return err
 	}
 
 	if err := os.Remove(filepath.Join(path, key)); err != nil {
-		recordError(span, err)
 		if errors.Is(err, os.ErrNotExist) {
-			return &NotFoundError{logicalPath}
+			err = &NotFoundError{logicalPath}
 		}
+		recordError(span, err)
 		return err
 	}
 	// sync the directory whose entries changed last, so the removal survives
@@ -342,7 +335,7 @@ func (f *FileStorage) Delete(ctx context.Context, logicalPath string) error {
 // directory left behind is harmless.
 func (f *FileStorage) pruneEmptyDirs(dir string) string {
 	root := filepath.Clean(f.path)
-	for dir = filepath.Clean(dir); dir != root && strings.HasPrefix(dir, root+string(filepath.Separator)); dir = filepath.Dir(dir) {
+	for dir = filepath.Clean(dir); strings.HasPrefix(dir, root+string(filepath.Separator)); dir = filepath.Dir(dir) {
 		if err := os.Remove(dir); err != nil {
 			return dir
 		}
@@ -368,10 +361,7 @@ func (f *FileStorage) List(ctx context.Context, prefix string) ([]string, error)
 		return nil, err
 	}
 
-	path := f.path
-	if prefix != "" {
-		path = filepath.Join(path, prefix)
-	}
+	path := filepath.Join(f.path, prefix)
 
 	// Another process may delete entries (and prune their directories) while
 	// this one lists: ReadDir skips entries that vanish before it reads their
@@ -411,11 +401,9 @@ func (f *FileStorage) List(ctx context.Context, prefix string) ([]string, error)
 		}
 	}
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return nil, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return nil, err
 	}
 
 	slices.Sort(names)

@@ -220,4 +220,7 @@ func TestParseChamberRejectsNullFlags(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"rules":{"a":null}}`), &c); err != nil {
 		t.Errorf("a read of a null flag = %v, want it decoded", err)
 	}
+	if got := c.unsupportedFlags(); got != nil {
+		t.Errorf("unsupportedFlags = %v, want none for a null flag", got)
+	}
 }

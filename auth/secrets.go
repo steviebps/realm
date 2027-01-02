@@ -77,21 +77,13 @@ func isLowerHex(c byte) bool {
 
 // NewSecret returns a new server secret, for auth.secret.
 func NewSecret() (string, error) {
-	s, err := randomHex(32)
-	if err != nil {
-		return "", err
-	}
-	return SecretPrefix + s, nil
+	return SecretPrefix + randomHex(32), nil
 }
 
 // NewAdminKey returns a new admin key, and its hash, for
 // auth.adminKeyHashes.
 func NewAdminKey() (key, hash string, err error) {
-	s, err := randomHex(32)
-	if err != nil {
-		return "", "", err
-	}
-	key = AdminKeyPrefix + s
+	key = AdminKeyPrefix + randomHex(32)
 	return key, adminKeyHashPrefix + hashSecret(key), nil
 }
 

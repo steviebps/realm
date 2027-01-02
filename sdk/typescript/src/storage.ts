@@ -1,5 +1,6 @@
 import { isFlagType } from './validate.js';
 import { sha1 } from './sha1.js';
+import { isRecord } from './snapshot.js';
 import type { EvaluatedFlags, EvaluationContext } from './types.js';
 
 const encoder = new TextEncoder();
@@ -263,11 +264,10 @@ export function decodeFlags(raw: string | null | undefined): EvaluatedFlags | un
   } catch {
     return undefined;
   }
-  const flags = (parsed as { flags?: unknown } | null)?.flags;
-  if (typeof flags !== 'object' || flags === null || Array.isArray(flags)) return undefined;
-  for (const flag of Object.values(flags as Record<string, unknown>)) {
-    const type = (flag as { type?: unknown } | null)?.type;
-    if (!isFlagType(type) || !('value' in (flag as object))) return undefined;
+  const flags = isRecord(parsed) ? parsed.flags : undefined;
+  if (!isRecord(flags)) return undefined;
+  for (const flag of Object.values(flags)) {
+    if (!isRecord(flag) || !isFlagType(flag.type) || !('value' in flag)) return undefined;
   }
   return flags as EvaluatedFlags;
 }

@@ -15,7 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Chamber is a namespace of flags: Rules holds each [Flag] by its key.
+// Chamber is a group of flags: Rules holds each [Flag] by its key.
 type Chamber struct {
 	Rules map[string]*Flag `json:"rules"`
 }
@@ -41,9 +41,7 @@ func (c *Chamber) UnmarshalJSON(b []byte) error {
 
 // OverwriteFrom overwrites rules from the provided chamber
 func (c *Chamber) OverwriteFrom(overwrittenFrom *Chamber) {
-	for key := range overwrittenFrom.Rules {
-		c.Rules[key] = overwrittenFrom.Rules[key]
-	}
+	maps.Copy(c.Rules, overwrittenFrom.Rules)
 }
 
 // EvaluatedFlag is the result of evaluating one flag for a context: its type
@@ -59,8 +57,8 @@ type EvaluatedFlag struct {
 
 // Rule names the targeting rule that served the flag's value, as
 // realm.flag.evaluations reports it: its id, its position ("#2") when it has
-// none, or DefaultRuleName. It is "" for an EvaluatedFlag that
-// Chamber.Evaluate did not make.
+// none, or DefaultRuleName. It is "" for an EvaluatedFlag that neither
+// [Chamber.Evaluate] nor an [Evaluator] made.
 func (e EvaluatedFlag) Rule() string {
 	return e.rule
 }
@@ -71,9 +69,7 @@ func (e EvaluatedFlag) Rule() string {
 // those values, or the zero time when none can, so a caller holding the values
 // need only re-evaluate then.
 func (c *Chamber) Evaluate(ec EvaluationContext) (map[string]EvaluatedFlag, time.Time) {
-	if ec.at.IsZero() {
-		ec.at = time.Now()
-	}
+	ec.at = ec.now()
 	flags := make(map[string]EvaluatedFlag, len(c.Rules))
 	for key, f := range c.Rules {
 		if !f.evaluates() {
@@ -175,12 +171,7 @@ func (c *ChamberEntry) context(ec EvaluationContext) EvaluationContext {
 // Get returns the flag with the specified ruleKey.
 // Will return nil if the flag does not exist
 func (c *ChamberEntry) Get(ruleKey string) *Flag {
-	t, ok := c.rules[ruleKey]
-	if !ok {
-		return nil
-	}
-
-	return t
+	return c.rules[ruleKey]
 }
 
 // entryValue resolves ruleKey for ec (merged over the entry's process-wide
@@ -255,8 +246,9 @@ func (c *ChamberEntry) customValueFor(span trace.Span, ruleKey string, ec Evalua
 	if t == nil {
 		return &ErrRuleNotFound{Key: ruleKey}
 	}
-	rule, err := t.customValue(ruleKey, c.context(ec), v)
-	if err != nil {
+	value, rule := t.resolve(ruleKey, c.context(ec))
+	raw, ok := value.(*json.RawMessage)
+	if t.Type != "custom" || !ok || raw == nil || json.Unmarshal(*raw, v) != nil {
 		return &ErrCouldNotConvertRule{Key: ruleKey, Type: t.Type}
 	}
 	c.evaluations.record(span, ruleKey, t, rule)
@@ -293,6 +285,7 @@ func ParseChamber(b []byte) (*Chamber, error) {
 	if err := checkFields(b, chamberShape); err != nil {
 		return nil, err
 	}
+	// first: the checks after it read every flag
 	if err := c.checkDefined(); err != nil {
 		return nil, err
 	}
@@ -326,9 +319,6 @@ func (c *Chamber) checkDefined() error {
 func (c *Chamber) checkConstraints() error {
 	for _, key := range slices.Sorted(maps.Keys(c.Rules)) {
 		f := c.Rules[key]
-		if f == nil || f.Rule == nil {
-			continue
-		}
 		if !f.Lifecycle.known() {
 			return fmt.Errorf("flag %q: lifecycle must be %q or %q, not %q", key, LifecycleTemporary, LifecyclePermanent, f.Lifecycle)
 		}
@@ -351,9 +341,6 @@ func (c *Chamber) checkConstraints() error {
 func (c *Chamber) checkSupported() error {
 	for _, key := range slices.Sorted(maps.Keys(c.Rules)) {
 		f := c.Rules[key]
-		if f == nil || f.Rule == nil {
-			continue
-		}
 		if !knownType(f.Type) {
 			return fmt.Errorf("flag %q: %w", key, &UnsupportedTypeError{RuleType: f.Type})
 		}
@@ -384,7 +371,7 @@ func (c *Chamber) checkSupported() error {
 func (c *Chamber) checkPaused() error {
 	for _, key := range slices.Sorted(maps.Keys(c.Rules)) {
 		f := c.Rules[key]
-		if f != nil && len(f.Targeting) > 0 && len(f.PausedTargeting) > 0 {
+		if len(f.Targeting) > 0 && len(f.PausedTargeting) > 0 {
 			return fmt.Errorf("flag %q has rules in both targeting and pausedTargeting: its targeting is either on (rules in targeting) or off (rules in pausedTargeting)", key)
 		}
 	}
@@ -397,7 +384,7 @@ func (c *Chamber) checkPaused() error {
 func (c *Chamber) unsupportedFlags() []string {
 	var keys []string
 	for key, f := range c.Rules {
-		if f == nil || f.Rule == nil {
+		if f == nil {
 			continue
 		}
 		if !knownType(f.Type) || slices.ContainsFunc(f.Targeting, (*TargetingRule).hasUnknownOperator) {
@@ -438,7 +425,7 @@ var (
 // case-insensitively, as encoding/json matches them, so "type" and "Type"
 // in a flag repeat a name; other names (flag keys, and those in custom
 // values and constraints, which s does not describe) repeat only when equal.
-// It reads b once, as a stream of tokens, copying no part of it.
+// It reads b once, as a stream of tokens.
 func checkFields(b []byte, s *shape) error {
 	// read as json.Unmarshal reads, with duplicate names (which checkValueFields
 	// reports itself, with their path) and invalid UTF-8 allowed

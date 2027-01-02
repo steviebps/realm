@@ -61,7 +61,7 @@ func ReadRequiredInterfaceWith(r io.Reader, v any) error {
 // OpenFile opens the file for reading. Its error names the file, says when
 // it does not exist, and wraps the cause. The caller closes the file.
 func OpenFile(fileName string) (io.ReadCloser, error) {
-	file, err := os.OpenFile(fileName, os.O_RDONLY, 0755)
+	file, err := os.Open(fileName)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return file, fmt.Errorf("could not open file %q because it does not exist: %w", fileName, err)
@@ -86,8 +86,7 @@ const filePrefix = "file:"
 // false.
 //
 // Its errors name the reference, never a value. A reference to an unset or
-// empty variable, or to an empty file, returns an error wrapping
-// ErrEmptyRef.
+// empty variable returns an error wrapping ErrEmptyRef.
 func ResolveRef(s string) (value string, isRef bool, err error) {
 	name, ok := strings.CutPrefix(s, "$")
 	if !ok {
@@ -186,15 +185,4 @@ func CanonicalPath(p string) string {
 		b.WriteByte('/')
 	}
 	return b.String()
-}
-
-func pathSplit(p string) []string {
-	dir, last := path.Split(p)
-	if dir == "/" {
-		return []string{last}
-	}
-	if dir == "" {
-		return []string{}
-	}
-	return append(pathSplit(path.Clean(dir)), last)
 }

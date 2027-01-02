@@ -15,14 +15,14 @@ The name a flag is known by within a chamber.
 _Avoid_: Flag name, flag ID
 
 **Flag type**:
-The kind of value a flag holds: string, number, boolean, or custom (structured JSON).
+The kind of value a flag holds: string, number, boolean, or custom (any JSON).
 
 **Default value**:
 The value a flag serves when no targeting rule applies.
 _Avoid_: Fallback, base value
 
 **Caller's default**:
-The value an application passes when reading a flag, returned instead when the flag is missing or cannot be served.
+The value an application passes when reading a flag, returned instead when the flag is missing or cannot be served. The guides and the SDKs call it the fallback.
 _Avoid_: Default value (that is the flag's)
 
 **Definition**:
@@ -115,7 +115,7 @@ _Avoid_: Lock, freeze, pin
 A definition in a chamber below a seal, written before the seal; never served.
 
 **Broken chamber**:
-A stored chamber that cannot be parsed. Every read at or below it fails, and nothing below it can be written, until it is fixed.
+A stored chamber that cannot be parsed. Until it is fixed, every read at or below it fails, and chambers below it can only be deleted.
 _Avoid_: Corrupt chamber, invalid chamber
 
 **Lineage**:
@@ -170,7 +170,7 @@ _Avoid_: Replay
 ### Access
 
 **Principal**:
-Whoever is making a request: an API key, the admin key, a signed-in user, or anyone when access control is off.
+Whoever is making a request: an API key, an admin key, a signed-in user, or anyone when access control is off.
 _Avoid_: Caller, actor, identity
 
 **API key**:
@@ -182,7 +182,7 @@ An API key that can only request server-side evaluation, safe to ship to browser
 _Avoid_: Public key, client-side key
 
 **Admin key**:
-The one key declared in the server's configuration, with full access, for installs without sign-in.
+A key with full access whose hash the server's configuration lists, for installs without sign-in.
 _Avoid_: Root key, master key
 
 **Delegate key**:

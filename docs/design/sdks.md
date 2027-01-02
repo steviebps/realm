@@ -110,8 +110,10 @@ An application can ask to be told when what it reads changes. It is told:
 - not when the server sends again what the client holds, as it can at a
   reconnect, and not when only the revision changed
 
-A slow listener never delays a refresh. One that throws (or panics) ends only
-that call, and the SDK logs it.
+In Go, a slow listener never delays a refresh: each subscription has a goroutine
+of its own. In TypeScript, one that awaits doesn't either, but one that computes
+for long does, as it holds up the whole thread. A listener that throws (or
+panics) ends only that call, and the SDK logs it.
 
 ### Pins
 
@@ -410,6 +412,8 @@ const { value, fallback } = realm.read('boolean', 'new-checkout', context, false
   as options in TypeScript, which depends on no OpenTelemetry package.
 - **A subtree's size.** Go stops at 1 GiB. TypeScript stops at 512 MiB, about
   the longest string its commonest engine can hold.
+- **A path in the server's address.** TypeScript keeps it, for a server behind
+  a gateway. Go uses only the scheme and host.
 - **Field names in another case.** Go reads `Type` as `type`. The server never
   writes one.
 - **Revisions above 2^53.** TypeScript reports none, since it cannot hold them

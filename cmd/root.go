@@ -17,14 +17,13 @@ import (
 	realmtrace "github.com/steviebps/realm/trace"
 )
 
-// Version the version of realm
+// Version is realm's version, which release builds set when they link (-ldflags -X).
 var Version = "development"
 
-// rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
 	Use:               "realm",
-	Short:             "Local and remote configuration management",
-	Long:              `CLI for managing application configuration of local and remote JSON files`,
+	Short:             "Feature flags and configuration, served over HTTP",
+	Long:              `Runs a realm server, and reads and changes the flags of one.`,
 	PersistentPreRunE: persistentPreRunE,
 	DisableAutoGenTag: true,
 	Version:           Version,

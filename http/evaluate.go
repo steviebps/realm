@@ -49,7 +49,6 @@ type evaluateResponse struct {
 // a flag again only when an event serves it by another rule.
 func handleEvaluate(reader *chamberReader, brk *broker) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
 		ctx := r.Context()
 		fail := func(err error) { respondErr(ctx, w, err) }
 		path, err := chamberPath(r, strings.TrimSuffix(evaluatePrefix, "/"))

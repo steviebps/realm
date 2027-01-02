@@ -17,7 +17,7 @@ type Props = {
 
 /** Shows exactly what a save will change and asks for confirmation. */
 export const ConfirmChange = ({ title, changes, saving, error, rebased, overwrites, onCancel, onConfirm }: Props) => (
-  <Modal show size="3xl" onClose={saving ? () => undefined : onCancel}>
+  <Modal show size="3xl">
     <ModalHeader>{title}</ModalHeader>
     <ModalBody>
       <div className="flex flex-col gap-4">

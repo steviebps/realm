@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -105,14 +104,7 @@ func (s *KeyStore) Create(ctx context.Context, req NewKeyRequest, createdBy stri
 	if err := req.validate(); err != nil {
 		return Key{}, "", fmt.Errorf("%w: %w", ErrInvalidKeyRequest, err)
 	}
-	id, err := randomHex(8)
-	if err != nil {
-		return Key{}, "", err
-	}
-	secret, err := randomHex(32)
-	if err != nil {
-		return Key{}, "", err
-	}
+	id, secret := randomHex(8), randomHex(32)
 	key := Key{
 		ID:        id,
 		Name:      req.Name,
@@ -124,8 +116,8 @@ func (s *KeyStore) Create(ctx context.Context, req NewKeyRequest, createdBy stri
 		Delegate:  req.Delegate,
 		Hash:      hashSecret(secret),
 	}
-	_, err = s.log.change(ctx, createdBy, func(*AccessState) ([]*Entry, error) {
-		return []*Entry{{Kind: EntryKeyCreated, Key: &key}}, nil
+	err := s.log.change(ctx, createdBy, func(*AccessState) (*Entry, error) {
+		return &Entry{Kind: EntryKeyCreated, Key: &key}, nil
 	})
 	if err != nil {
 		return Key{}, "", err
@@ -156,15 +148,14 @@ func (s *KeyStore) List(ctx context.Context) ([]Key, error) {
 
 // Revoke revokes the key with the given ID, as revokedBy.
 func (s *KeyStore) Revoke(ctx context.Context, id, revokedBy string) error {
-	_, err := s.log.change(ctx, revokedBy, func(st *AccessState) ([]*Entry, error) {
+	return s.log.change(ctx, revokedBy, func(st *AccessState) (*Entry, error) {
 		key, ok := st.Keys[id]
 		if !ok {
 			return nil, &storage.NotFoundError{Key: "key " + id}
 		}
 		key.Hash = ""
-		return []*Entry{{Kind: EntryKeyRevoked, Key: &key}}, nil
+		return &Entry{Kind: EntryKeyRevoked, Key: &key}, nil
 	})
-	return err
 }
 
 // Verify returns the key a token belongs to, or ErrInvalidKey.
@@ -189,7 +180,7 @@ func (s *KeyStore) Verify(ctx context.Context, token string) (*Key, error) {
 		}
 		key, found = fresh.state.Keys[id]
 	}
-	if !found || subtle.ConstantTimeCompare([]byte(key.Hash), []byte(hashSecret(secret))) != 1 {
+	if !found || !sameSecret(key.Hash, hashSecret(secret)) {
 		return nil, ErrInvalidKey
 	}
 	return &key, nil
@@ -200,10 +191,8 @@ func hashSecret(secret string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func randomHex(n int) (string, error) {
+func randomHex(n int) string {
 	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
+	_, _ = rand.Read(b) // never fails
+	return hex.EncodeToString(b)
 }
