@@ -99,12 +99,6 @@ func (l *TracedLogger) addTraceContext(ctx context.Context, event *zerolog.Event
 	return event
 }
 
-// With starts a child logger: add its fields to the returned context, and
-// make the logger with its Logger method.
-func (l *TracedLogger) With() zerolog.Context {
-	return l.Logger.With()
-}
-
 // WithContext returns a copy of ctx that carries l, for [Ctx] to return.
 func (l TracedLogger) WithContext(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, loggerContextKey, &l)

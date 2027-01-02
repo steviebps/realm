@@ -4,6 +4,7 @@
 
 import { canonical, compareParsed, parse, type Parsed } from './semver.js';
 import { sha1Words } from './sha1.js';
+import { isRecord } from './snapshot.js';
 import { RealmError } from './transport.js';
 import type {
   Chamber,
@@ -98,7 +99,7 @@ export function attributeValue(value: unknown): string | undefined {
  * object. It returns attributes itself when every value is a string already.
  */
 export function stringAttributes(attributes: unknown): Record<string, string> | undefined {
-  if (typeof attributes !== 'object' || attributes === null || Array.isArray(attributes)) return undefined;
+  if (!isRecord(attributes)) return undefined;
   const entries = Object.entries(attributes);
   if (entries.every(([, value]) => typeof value === 'string')) return attributes as Record<string, string>;
   const strings: Record<string, string> = {};

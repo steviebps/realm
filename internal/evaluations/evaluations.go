@@ -26,7 +26,6 @@ func (s *Series) Add() {
 	s.n.Add(1)
 }
 
-// key names a Series.
 type key struct{ flag, rule string }
 
 // series maps the key of every series this process has counted to it (a

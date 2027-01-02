@@ -130,11 +130,12 @@ export const ChamberView = ({ path }: { path: string }) => {
   const allNames = Object.keys(own.rules).sort();
   const here = lineage?.layers[0].path ?? path;
   const hasParents = ancestorsOf(here).length > 0;
+  const inherited = Object.values(prov?.inherited ?? {});
   // a flag without a lifecycle of its own has that of the definition it overrides, as its row shows
   const lifecycleOf = (flag: Flag, served?: Served) => aboutOf(flag, served, 'lifecycle')?.value;
   const hasLifecycles =
     allNames.some((name) => lifecycleOf(own.rules[name], get(prov?.own, name)) !== undefined) ||
-    Object.values(prov?.inherited ?? {}).some((served) => lifecycleOf(served.flag, served) !== undefined);
+    inherited.some((served) => lifecycleOf(served.flag, served) !== undefined);
   const query = sought.trim().toLowerCase();
   const filtering = query !== '' || (hasLifecycles && lifecycleFilter !== '');
   const matches = (name: string, flag: Flag, served?: Served) => {
@@ -144,19 +145,12 @@ export const ChamberView = ({ path }: { path: string }) => {
     return (lifecycleOf(flag, served) ?? 'unset') === lifecycleFilter;
   };
   const ownNames = allNames.filter((name) => matches(name, own.rules[name], get(prov?.own, name)));
-  const noMatch =
-    ownNames.length === 0 && !Object.values(prov?.inherited ?? {}).some((s) => matches(s.name, s.flag, s));
-  const inheritedFlags = Object.values(prov?.inherited ?? {}).map((s) => s.flag);
+  const noMatch = ownNames.length === 0 && !inherited.some((s) => matches(s.name, s.flag, s));
+  const flags = [...Object.values(own.rules), ...inherited.map((s) => s.flag)];
   const attributes = Array.from(
-    new Set(
-      [
-        ...CONVENTIONAL_ATTRIBUTES,
-        ...Object.keys(catalog),
-        ...attributesIn([...Object.values(own.rules), ...inheritedFlags]),
-      ].filter(Boolean)
-    )
+    new Set([...CONVENTIONAL_ATTRIBUTES, ...Object.keys(catalog), ...attributesIn(flags)].filter(Boolean))
   ).sort();
-  const seeds = Array.from(new Set(seedsIn([...Object.values(own.rules), ...inheritedFlags]).filter(Boolean))).sort();
+  const seeds = Array.from(new Set(seedsIn(flags).filter(Boolean))).sort();
   const propose = (title: string, apply: Proposal['apply']) => setProposal(proposeChange(data, title, apply));
 
   const confirm = async () => {
@@ -166,7 +160,6 @@ export const ChamberView = ({ path }: { path: string }) => {
       save: (chamber, etag) => saveChamber(path, chamber, etag),
       load: () => getChamber(path),
       isConflict: (err) => err instanceof ConflictError,
-      messageOf,
     });
     if (!result.saved) {
       if (result.reloaded) queryClient.setQueryData(['chamber', path], result.reloaded);

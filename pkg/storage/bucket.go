@@ -35,7 +35,8 @@ func newBucketLayout(prefix string) bucketLayout {
 
 // objectKey returns the object key for a logical path under the prefix.
 func (l bucketLayout) objectKey(logicalPath string) string {
-	return l.prefix + objectKeyFor(logicalPath)
+	k := logicalPath + objectEntryKey
+	return l.prefix + path.Join(strings.TrimPrefix(path.Dir(k), "/"), "_"+path.Base(k))
 }
 
 // listing starts the listing of the children of the logical path prefix.
@@ -188,10 +189,4 @@ func (l bucketLayout) entryPath(key string) (string, bool) {
 		return "", false
 	}
 	return p, true
-}
-
-// objectKeyFor maps a logical path such as "/a/b/" to its object key "a/b/_entry".
-func objectKeyFor(logicalPath string) string {
-	k := logicalPath + objectEntryKey
-	return path.Join(strings.TrimPrefix(path.Dir(k), "/"), "_"+path.Base(k))
 }

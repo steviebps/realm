@@ -34,14 +34,11 @@ func parsePathTemplate(s string) (*pathTemplate, error) {
 	if !strings.HasPrefix(s, "/") {
 		return nil, fmt.Errorf("invalid path template %q: it must start with /", s)
 	}
-	t := &pathTemplate{}
+	t := &pathTemplate{root: "/"}
 	if s == "/" {
-		t.root = "/"
 		return t, nil
 	}
 	inner := strings.TrimSuffix(s[1:], "/")
-	root := "/"
-	inLiteralPrefix := true
 	for seg := range strings.SplitSeq(inner, "/") {
 		if seg == "" {
 			return nil, fmt.Errorf("invalid path template %q: empty segment", s)
@@ -50,14 +47,12 @@ func parsePathTemplate(s string) (*pathTemplate, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid path template %q: %w", s, err)
 		}
-		if inLiteralPrefix && !ts.placeholder {
-			root += seg + "/"
+		if len(t.segments) == 0 && !ts.placeholder {
+			t.root += seg + "/"
 			continue
 		}
-		inLiteralPrefix = false
 		t.segments = append(t.segments, ts)
 	}
-	t.root = root
 	return t, nil
 }
 

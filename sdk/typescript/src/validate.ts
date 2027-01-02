@@ -289,7 +289,7 @@ const zeroTime = daysFromCivil(1, 1, 1) * 86_400_000;
  * truncated to 9 digits first), and its time zone offset in minutes, or
  * undefined when Go refuses it.
  */
-export function parseTime(s: string): { ms: number; millisecond: boolean; offsetMinutes: number } | undefined {
+function parseTime(s: string): { ms: number; millisecond: boolean; offsetMinutes: number } | undefined {
   const m = rfc3339.exec(s);
   if (!m) return undefined;
   const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number) as [

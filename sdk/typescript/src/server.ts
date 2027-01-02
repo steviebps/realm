@@ -397,7 +397,7 @@ export class ServerClient {
   ): Reading<T> {
     if (!target) return { value: fallback, fallback: 'notLoaded' };
     const { rules } = target.chamber;
-    const flag = rules && Object.hasOwn(rules, key) ? rules[key] : undefined;
+    const flag = Object.hasOwn(rules, key) ? rules[key] : undefined;
     if (!flag) return { value: fallback, fallback: 'notFound' };
     if (flag.type !== want) return { value: fallback, fallback: 'wrongType' };
     const rule = servingRule(key, flag, context ?? {}, this.#defaults);

@@ -55,9 +55,9 @@ export class ChamberSource implements Source {
    * path is the chamber's, as given to the client; it is made canonical.
    * onChamber is called with each chamber received.
    */
-  constructor(path: string, onChamber?: OnChamber) {
+  constructor(path: string, onChamber: OnChamber) {
     this.readPath = canonicalPath(path);
-    if (onChamber) this.#chamber.subscribe(() => onChamber(this.readPath, this.#chamber.value));
+    this.#chamber.subscribe(() => onChamber(this.readPath, this.#chamber.value));
   }
 
   loaded(): boolean {
@@ -89,14 +89,10 @@ export class SubtreeSource implements Source {
    * onUnbuilt after each read with the views it could not build (see
    * Subtree).
    */
-  constructor(template: PathTemplate, onChamber?: OnChamber, onUnbuilt?: (unbuilt: Unbuilt[]) => void) {
+  constructor(template: PathTemplate, onChamber: OnChamber, onUnbuilt: (unbuilt: Unbuilt[]) => void) {
     this.#template = template;
     this.readPath = template.root;
-    this.feed = this.#subtree = new Subtree(
-      template.root,
-      onChamber && ((v) => onChamber(v.path, v.chamber)),
-      onUnbuilt,
-    );
+    this.feed = this.#subtree = new Subtree(template.root, (v) => onChamber(v.path, v.chamber), onUnbuilt);
   }
 
   loaded(): boolean {
@@ -108,9 +104,8 @@ export class SubtreeSource implements Source {
   }
 
   pick(context: EvaluationContext, defaults: Record<string, string>): Target | undefined {
-    const subtree = this.#subtree;
     // a View is a Target
-    return resolve(this.#template, (p) => subtree.get(p), context, defaults)?.view;
+    return resolve(this.#template, (p) => this.#subtree.get(p), context, defaults);
   }
 }
 

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { HelperText, Select, Textarea, TextInput, ToggleSwitch } from 'flowbite-react';
 import { FlagValue, FlagType } from '../../models/response';
 import { allowedValues, Bound, numberRange, refusal } from '../../utils/constraints';
+import { messageOf } from '../../utils/strings';
 
 type Props = {
   id: string;
@@ -9,27 +10,17 @@ type Props = {
   value: FlagValue;
   onChange: (value: FlagValue) => void;
   /** Reports whether the current input is valid (custom JSON may not parse). */
-  onValidityChange?: (valid: boolean) => void;
+  onValidityChange: (valid: boolean) => void;
   /** The constraints the value must satisfy: they bound the input, and a value one refuses is explained. */
-  bounds?: Bound[];
+  bounds: Bound[];
 };
 
-export const ValueInput = ({ id, type, value, onChange, onValidityChange, bounds = [] }: Props) => {
+export const ValueInput = ({ id, type, value, onChange, onValidityChange, bounds }: Props) => {
   const [json, setJSON] = useState(() => JSON.stringify(value, null, 2));
   const [jsonError, setJSONError] = useState('');
   // A number field as typed while it holds no number: empty, or only "-" (which a browser reads as ''). It is shown
   // as typed, not as 0, so that a number can be typed afresh, sign first, and it blocks review until it holds one.
   const [numberText, setNumberText] = useState<string | null>(null);
-
-  // Only resync when switching to a different flag/rule, not on every keystroke.
-  const [synced, setSynced] = useState({ id, type });
-  if (synced.id !== id || synced.type !== type) {
-    setSynced({ id, type });
-    setNumberText(null);
-    if (type === 'custom') {
-      setJSON(JSON.stringify(value, null, 2));
-    }
-  }
 
   const schemas = bounds.map((b) => b.schema);
   // a custom value that doesn't parse is explained by its JSON error instead
@@ -70,11 +61,11 @@ export const ValueInput = ({ id, type, value, onChange, onValidityChange, bounds
             onChange={(e) => {
               if (e.target.value === '') {
                 setNumberText('');
-                onValidityChange?.(false);
+                onValidityChange(false);
                 return;
               }
               setNumberText(null);
-              onValidityChange?.(true);
+              onValidityChange(true);
               onChange(Number(e.target.value));
             }}
           />
@@ -119,11 +110,11 @@ export const ValueInput = ({ id, type, value, onChange, onValidityChange, bounds
                 try {
                   const parsed = JSON.parse(e.target.value) as FlagValue;
                   setJSONError('');
-                  onValidityChange?.(true);
+                  onValidityChange(true);
                   onChange(parsed);
                 } catch (err) {
-                  setJSONError((err as Error).message);
-                  onValidityChange?.(false);
+                  setJSONError(messageOf(err));
+                  onValidityChange(false);
                 }
               }}
             />

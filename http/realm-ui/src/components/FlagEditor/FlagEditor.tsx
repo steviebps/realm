@@ -58,7 +58,7 @@ const orUndefined = (s: string) => (s.trim() === '' ? undefined : s);
  * one open at a time, its default, and the rest of what a flag has. It saves nothing: it hands on the flag to review.
  */
 export const FlagEditor = ({ name, flag, catalog, attributes, seeds, parentBounds, onCancel, onReview }: Props) => {
-  const [draft, setDraft] = useState<Flag>(() => structuredClone(flag));
+  const [draft, setDraft] = useState(flag);
   // Kept apart from the draft, which can't be paused without rules, so that rules added while targeting is off stay
   // paused.
   const [paused, setPaused] = useState(() => targetingPaused(flag));
@@ -91,7 +91,7 @@ export const FlagEditor = ({ name, flag, catalog, attributes, seeds, parentBound
     });
 
   return (
-    <Modal show size="panel" position="center-right" theme={sidePanelTheme} onClose={onCancel}>
+    <Modal show size="panel" position="center-right" theme={sidePanelTheme}>
       <ModalHeader className="border-b-0 pb-2">
         <span className="[overflow-wrap:anywhere]">{name}</span>{' '}
         <span className="ml-1 text-base font-normal text-slate">{draft.type}</span>

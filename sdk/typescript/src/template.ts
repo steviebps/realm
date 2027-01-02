@@ -56,10 +56,9 @@ export function parseTemplate(template: string): PathTemplate {
 }
 
 /**
- * Returns the view of the chamber template picks for context, and its path:
- * the deepest candidate that get returns a view for, or undefined when it
- * returns none. Like the Go SDK's pathTemplate.resolve, it looks each
- * candidate up once.
+ * Returns the view of the chamber template picks for context: that of the
+ * deepest candidate get returns one for, or undefined when it returns none.
+ * Like the Go SDK's pathTemplate.resolve, it looks each candidate up once.
  * The candidates are the root and, segment by segment, the path built so
  * far; a placeholder is filled with the attribute of its name, looked up as
  * targeting clauses look it up (context over defaults; `key` is the
@@ -70,11 +69,10 @@ export function resolve<V>(
   template: PathTemplate,
   get: (path: string) => V | undefined,
   context: EvaluationContext,
-  defaults?: Record<string, string>,
-): { path: string; view: V } | undefined {
+  defaults: Record<string, string>,
+): V | undefined {
   let path = template.root;
-  let view = get(path);
-  let found = view === undefined ? undefined : { path, view };
+  let found = get(path);
   for (const segment of template.segments) {
     let part: string;
     if ('literal' in segment) {
@@ -85,8 +83,7 @@ export function resolve<V>(
       part = value;
     }
     path += `${part}/`;
-    view = get(path);
-    if (view !== undefined) found = { path, view };
+    found = get(path) ?? found;
   }
   return found;
 }

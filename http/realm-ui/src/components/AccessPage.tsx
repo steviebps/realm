@@ -9,7 +9,6 @@ import { describeEntry, describeGrant, describeProvider } from '../utils/accessL
 import { GrantsSection } from './GrantsSection';
 import { GroupHeading } from './GroupHeading';
 import { KeyBadges } from './KeyBadges';
-import { Notice } from './Notice';
 
 /** The Access page: the grants and the access log, for administrators of a server with sign-in. */
 export const AccessPage = () => {
@@ -62,11 +61,11 @@ const AccessLog = () => {
       </p>
       {first.problem && <ProblemAlert problem={first.problem} />}
       {first.awaitingConfirmation && !first.problem && (
-        <Notice>
+        <p className="max-w-3xl rounded border border-yellow p-3 text-sm">
           Entries since the newest checkpoint were signed with a fallback key (<code>auth.fallbackSecrets</code>), so
           the server secret was rotated, or leaked. Review them, and the API keys and grants as they stand, then confirm
           them, which signs a checkpoint with this server&apos;s key; then remove the fallback secret. <ConfirmButton />
-        </Notice>
+        </p>
       )}
       <p className="text-sm text-slate">
         {first.newest.seq > 0 && (
@@ -175,7 +174,7 @@ const CheckpointButton = ({
       <Button size="xs" color={color} className={className} onClick={() => setOpen(true)}>
         {action}…
       </Button>
-      <Modal show={open} size="lg" onClose={checkpoint.isPending ? () => undefined : cancel}>
+      <Modal show={open} size="lg">
         <ModalHeader>{title}</ModalHeader>
         <ModalBody>
           <div className="flex flex-col gap-3 text-sm">

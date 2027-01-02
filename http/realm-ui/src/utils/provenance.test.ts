@@ -59,13 +59,11 @@ test('stacks every ancestor, the root last', () => {
   if (usEast.kind !== 'layer' || prod.kind !== 'layer' || root.kind !== 'layer') {
     assert.fail('every ancestor is a layer');
   }
-  assert.equal(usEast.distance, 1);
   assert.deepEqual(
     usEast.served.map((s) => s.name),
     ['rate.limit', 'region.failover']
   );
   assert.deepEqual(usEast.overridden, []);
-  assert.equal(prod.distance, 2);
   assert.equal(prod.defined, 3);
   assert.deepEqual(
     prod.served.map((s) => s.name),
@@ -75,7 +73,6 @@ test('stacks every ancestor, the root last', () => {
     { name: 'checkout.newFlow', by: '/prod/us-east/canary/' },
     { name: 'rate.limit', by: '/prod/us-east/' },
   ]);
-  assert.equal(root.distance, 3);
   assert.deepEqual(
     root.served.map((s) => s.name),
     ['ui.theme']

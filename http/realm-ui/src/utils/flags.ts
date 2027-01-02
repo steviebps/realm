@@ -1,6 +1,6 @@
 import type { Chamber, Flag, FlagType, FlagValue, TargetingRule, WireChamber } from '../models/response';
 
-/** The initial value for a new flag or rule of the given type. */
+/** The initial value for a new flag of the given type. */
 export const defaultValueFor = (type: FlagType): FlagValue => {
   switch (type) {
     case 'boolean':

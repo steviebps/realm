@@ -15,8 +15,6 @@ type snapshot interface {
 	// readPath returns the path realm reads: the chamber's, or the
 	// template's root.
 	readPath() string
-	// loaded reports whether a load or a stream has delivered it.
-	loaded() bool
 	// pick returns the view flag reads with ec use, or nil when there is
 	// none yet. ec is as the caller gave it, before WithAttributes.
 	pick(ec EvaluationContext) *ChamberEntry
@@ -88,7 +86,6 @@ func (st *viewState) apply(c viewChange) bool {
 	return true
 }
 
-// replace replaces every view.
 func (st *viewState) replace(views map[string]*ChamberEntry) {
 	st.flagsChanged = st.flagsChanged || !sameViews(st.views, views)
 	st.views = views
@@ -218,7 +215,6 @@ type chamberSnapshot struct {
 }
 
 func (s *chamberSnapshot) readPath() string                     { return s.path }
-func (s *chamberSnapshot) loaded() bool                         { return s.views.loaded() }
 func (s *chamberSnapshot) pick(EvaluationContext) *ChamberEntry { return s.views.view(s.path) }
 func (s *chamberSnapshot) pinned() *ChamberEntry                { return s.views.view(s.path) }
 func (s *chamberSnapshot) stream() streamHandler                { return chamberStream{s} }
@@ -260,7 +256,6 @@ type subtreeSnapshot struct {
 }
 
 func (s *subtreeSnapshot) readPath() string      { return s.template.root }
-func (s *subtreeSnapshot) loaded() bool          { return s.views.loaded() }
 func (s *subtreeSnapshot) pinned() *ChamberEntry { return s.views.view(s.template.root) }
 func (s *subtreeSnapshot) stream() streamHandler { return newSubtreeStream(s) }
 

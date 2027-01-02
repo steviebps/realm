@@ -35,8 +35,6 @@ import (
 // sets none (see [HandlerConfig.RequestTimeout]).
 const DefaultHandlerTimeout = 10 * time.Second
 
-var uiExists = true
-
 var meter = otel.Meter("github.com/steviebps/realm")
 
 var errorCounter, _ = meter.Int64Counter(
@@ -188,8 +186,8 @@ func newRouter(ctx context.Context, hc HandlerConfig, authn *auth.Authenticator)
 	brk := newBroker(hc.MaxStreams)
 	brk.drain = hc.StreamDrain
 
-	if uiExists {
-		mux.Handle("/ui/", gziphandler.GzipHandler(http.StripPrefix("/ui/", uiHandler(uiFiles()))))
+	if ui := uiFiles(); ui != nil {
+		mux.Handle("/ui/", gziphandler.GzipHandler(http.StripPrefix("/ui/", uiHandler(ui))))
 	} else {
 		mux.Handle("/ui/", handleUIEmpty())
 	}
@@ -313,12 +311,9 @@ func wrapWithTimeout(h http.Handler, t time.Duration) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
-		ctx := r.Context()
-		var cancelFunc context.CancelFunc
-		ctx, cancelFunc = context.WithTimeout(ctx, t)
-		r = r.WithContext(ctx)
-		h.ServeHTTP(w, r)
-		cancelFunc()
+		ctx, cancel := context.WithTimeout(r.Context(), t)
+		defer cancel()
+		h.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -345,7 +340,6 @@ func isWatchRequest(r *http.Request) bool {
 }
 
 func wrapCommonHandler(next http.Handler, hostnameHeader bool) http.Handler {
-	meter := otel.Meter("github.com/steviebps/realm")
 	apiCounter, _ := meter.Int64Counter(
 		"handler.counter",
 		metric.WithDescription("Number of API calls."),
@@ -392,7 +386,6 @@ func wrapCommonHandler(next http.Handler, hostnameHeader bool) http.Handler {
 
 func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, trees *subtrees) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
 		ctx := r.Context()
 		req := buildAgentRequest(r)
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("realm.server.operation", string(req.Operation)))
@@ -431,7 +424,7 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 		}
 
 		// Writes decode and validate their body before touching storage.
-		var body realm.Chamber
+		var body *realm.Chamber
 		if req.Operation == PutOperation || req.Operation == PatchOperation {
 			raw, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -442,30 +435,26 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 				fail(withStatus(http.StatusBadRequest, errors.New("request body must not be empty")))
 				return
 			}
-			parsed, err := realm.ParseChamber(raw)
-			if err != nil {
-				// surface validation errors (bad types, clauses, unknown or removed fields)
+			if body, err = realm.ParseChamber(raw); err != nil {
 				fail(withStatus(http.StatusBadRequest, fmt.Errorf("invalid chamber: %w", err)))
 				return
 			}
-			body = *parsed
 		}
 
-		// write applies the write and responds with status on success.
-		write := func(status int, recursive bool) {
+		write := func(recursive bool) {
 			res, err := writer.Write(ctx, writeRequest{
 				Path:          req.Path,
 				Operation:     req.Operation,
-				Body:          &body,
+				Body:          body,
 				Recursive:     recursive,
 				Preconditions: preconditions{IfMatch: r.Header.Get("If-Match"), IfNoneMatch: r.Header.Get("If-None-Match")},
 				Actor:         p.Actor(),
 				OnBehalfOf:    user,
 			})
-			var pf *preconditionError
 			switch {
 			case err != nil:
 				// the chamber's current ETag, so a client can reload it
+				var pf *preconditionError
 				if errors.As(err, &pf) && pf.current != "" {
 					w.Header().Set("ETag", pf.current)
 				}
@@ -476,7 +465,7 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 				if res.ETag != "" {
 					w.Header().Set("ETag", res.ETag)
 				}
-				if status == http.StatusCreated {
+				if req.Operation == PutOperation {
 					handleCreated(w)
 				} else {
 					handleNoContent(w)
@@ -507,15 +496,9 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 				setRevision(w, res.Revision)
 				handleOkRaw(w, res.Data)
 			}
-			return
 
-		case PutOperation:
-			write(http.StatusCreated, false)
-			return
-
-		case PatchOperation:
-			write(http.StatusOK, false)
-			return
+		case PutOperation, PatchOperation:
+			write(false)
 
 		case DeleteOperation:
 			recursive, err := queryBool(r, "recursive")
@@ -523,8 +506,7 @@ func handleChambers(reader *chamberReader, writer *chamberWriter, brk *broker, t
 				fail(err)
 				return
 			}
-			write(http.StatusOK, recursive)
-			return
+			write(recursive)
 
 		default:
 			fail(errMethodNotAllowed)
@@ -616,11 +598,8 @@ func handleReady(strg storage.Storage, draining <-chan struct{}) http.HandlerFun
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readyTimeout)
 		defer cancel()
 		lastErr = nil
-		if _, err := strg.Get(ctx, "/"); err != nil {
-			var nf *storage.NotFoundError
-			if !errors.As(err, &nf) {
-				lastErr = fmt.Errorf("storage unavailable: %w", err)
-			}
+		if _, err := storage.GetOptional(ctx, strg, "/"); err != nil {
+			lastErr = fmt.Errorf("storage unavailable: %w", err)
 		}
 		if lastErr == nil {
 			if err := storage.Health(strg); err != nil {

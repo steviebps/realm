@@ -99,7 +99,8 @@ func newSender(w *Webhooks, h *hook) *sender {
 
 func (s *sender) run(ctx context.Context) {
 	defer s.report(false, time.Time{})
-	// what changed while another server was the sender was not remembered
+	// the changes remembered leave out the notes saved before this server
+	// started, and those its last run as the sender had read
 	s.wakeAll()
 	relist := time.NewTicker(s.timing.relist)
 	defer relist.Stop()

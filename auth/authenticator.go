@@ -51,9 +51,8 @@ type Authenticator struct {
 }
 
 // New returns an Authenticator for cfg whose access log, which keeps its
-// API keys, lives in strg, which must be the raw storage beneath any
-// inheritance wrapper. It opens the log as a server starting does (see
-// openAccessLog).
+// API keys and stored grants, lives in strg. It opens the log as a server
+// starting does (see openAccessLog).
 func New(ctx context.Context, cfg Config, strg storage.Storage) (*Authenticator, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -64,7 +63,6 @@ func New(ctx context.Context, cfg Config, strg storage.Storage) (*Authenticator,
 	}
 	a := &Authenticator{cfg: &cfg, keys: &KeyStore{log: log}, grants: &GrantStore{log: log, cfg: &cfg}, log: log, providers: map[string]provider{}}
 	if len(cfg.Providers) > 0 {
-		var err error
 		if a.sealer, err = newSealer(cfg.keys.cookie); err != nil {
 			return nil, err
 		}
@@ -299,17 +297,11 @@ func (a *Authenticator) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state, err1 := randomHex(16)
-	nonce, err2 := randomHex(16)
-	if err := errors.Join(err1, err2); err != nil {
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
 	login := loginState{
 		Provider: name,
-		State:    state,
+		State:    randomHex(16),
 		Verifier: oauth2.GenerateVerifier(),
-		Nonce:    nonce,
+		Nonce:    randomHex(16),
 		ReturnTo: safeReturnTo(r.URL.Query().Get("returnTo")),
 		Expires:  time.Now().Add(loginTTL).Unix(),
 	}

@@ -143,9 +143,6 @@ func checkBelow(ctx context.Context, chambers *storage.Chambers, lin *storage.Li
 	keys := slices.Concat(changed, lifted)
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
-	if len(keys) == 0 {
-		return nil
-	}
 	ctx, span := otel.Tracer("github.com/steviebps/realm").Start(ctx, "checkBelow", trace.WithAttributes(attribute.String("realm.server.path", root), attribute.StringSlice("realm.server.flags", keys)))
 	defer span.End()
 

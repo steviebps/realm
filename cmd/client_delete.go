@@ -10,7 +10,6 @@ import (
 	"github.com/steviebps/realm/helper/logging"
 )
 
-// clientDelete represents the client delete command
 var clientDelete = &cobra.Command{
 	Use:   "delete [path]",
 	Short: "delete a chamber",

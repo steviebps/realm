@@ -4,7 +4,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// clientGet represents the client get command
 var clientGet = &cobra.Command{
 	Use:          "get [path]",
 	Short:        "get a chamber",

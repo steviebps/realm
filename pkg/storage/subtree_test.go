@@ -590,5 +590,8 @@ func TestScanLayers(t *testing.T) {
 		if _, _, err := ScanLayers(ctx, src, []string{"/"}); err == nil {
 			t.Error("a failed scan returned no error")
 		}
+		if _, err := ReadLayers(ctx, src, []string{"/"}); err == nil {
+			t.Error("ReadLayers returned no error for a failed scan")
+		}
 	})
 }

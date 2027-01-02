@@ -59,7 +59,6 @@ const boltLockTimeout = time.Second
 // creating the directory, with any missing parents, and the database if they
 // do not exist.
 func NewBoltStorage(conf map[string]string) (Storage, error) {
-	var err error
 	path := conf["path"]
 	if path == "" {
 		return nil, fmt.Errorf("'path' must be set")
@@ -67,7 +66,7 @@ func NewBoltStorage(conf map[string]string) (Storage, error) {
 
 	// bbolt creates the database file, not its directory: create it private
 	// to its owner, as the file backend does
-	if err = os.MkdirAll(path, 0o700); err != nil {
+	if err := os.MkdirAll(path, 0o700); err != nil {
 		return nil, err
 	}
 	file := filepath.Join(path, "realm.db")
@@ -135,11 +134,9 @@ func (b *BoltStorage) Get(ctx context.Context, logicalPath string) (*StorageEntr
 		return nil, err
 	}
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return nil, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return nil, err
 	}
 
 	return &StorageEntry{Key: logicalPath, Value: file, Version: version}, nil
@@ -160,11 +157,9 @@ func (b *BoltStorage) Put(ctx context.Context, e StorageEntry) error {
 
 	path := path.Clean(e.Key)
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return err
 	}
 
 	value := e.Value
@@ -198,11 +193,9 @@ func (b *BoltStorage) Delete(ctx context.Context, logicalPath string) error {
 
 	path := path.Clean(logicalPath)
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return err
 	}
 
 	err := b.db.Update(func(tx *bolt.Tx) error {
@@ -237,11 +230,7 @@ func (b *BoltStorage) List(ctx context.Context, prefix string) ([]string, error)
 	// Keys are stored cleaned ("/a/b" for "/a/b/", "/" for the root). Like
 	// the other backends, report the entry at the prefix itself as "." and
 	// each immediate child as "name/", once.
-	own := path.Clean(prefix)
-	dir := own
-	if !strings.HasSuffix(dir, "/") {
-		dir += "/"
-	}
+	own, dir := path.Clean(prefix), canonicalChamberPath(prefix)
 
 	names := make([]string, 0)
 	if err := b.db.View(func(tx *bolt.Tx) error {
@@ -265,17 +254,12 @@ func (b *BoltStorage) List(ctx context.Context, prefix string) ([]string, error)
 		return nil, err
 	}
 
-	select {
-	case <-ctx.Done():
-		recordError(span, ctx.Err())
-		return nil, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		recordError(span, err)
+		return nil, err
 	}
 
-	if len(names) > 0 {
-		slices.Sort(names)
-	}
-
+	slices.Sort(names)
 	return names, nil
 }
 
@@ -299,13 +283,6 @@ func (b *BoltStorage) Scan(ctx context.Context, prefix string) iter.Seq2[*Storag
 func (b *BoltStorage) ScanKeys(ctx context.Context, prefix string) iter.Seq2[string, error] {
 	return scanKeysOf(b.scan(ctx, "ScanKeys", prefix, false))
 }
-
-// boltReserved and boltReservedEnd bound the cleaned keys beneath
-// ReservedPrefix, which a scan of "/" skips.
-var (
-	boltReserved    = []byte(ReservedPrefix)
-	boltReservedEnd = []byte(strings.TrimSuffix(ReservedPrefix, "/") + "0")
-)
 
 // scan runs Scan (with values) or ScanKeys (without), in a span named name.
 func (b *BoltStorage) scan(ctx context.Context, name, prefix string, values bool) iter.Seq2[*StorageEntry, error] {
@@ -348,16 +325,11 @@ func (b *BoltStorage) scan(ctx context.Context, name, prefix string, values bool
 					add(self, v)
 				}
 			}
-			lo := []byte(prefix)
 			c := bk.chambers.Cursor()
-			k, v := c.Seek(lo)
-			for k != nil && bytes.HasPrefix(k, lo) {
-				if prefix == "/" && bytes.HasPrefix(k, boltReserved) {
-					k, v = c.Seek(boltReservedEnd)
-					continue
+			for _, r := range scanRanges(prefix) {
+				for k, v := c.Seek([]byte(r[0])); k != nil && string(k) < r[1]; k, v = c.Next() {
+					add(k, v)
 				}
-				add(k, v)
-				k, v = c.Next()
 			}
 			return nil
 		})

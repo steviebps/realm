@@ -333,11 +333,11 @@ test('a path link opens the chamber, its path encoded', () => {
   renderWithApp(
     <>
       <PathLink path="/" />
-      <PathLink path="/prod/a b?/">Open </PathLink>
+      <PathLink path="/prod/a b?/" />
     </>
   );
   assert.equal(screen.getByRole('link', { name: '/' }).getAttribute('href'), '/');
-  assert.equal(screen.getByRole('link', { name: 'Open /prod/a b?/' }).getAttribute('href'), '/prod/a%20b%3F');
+  assert.equal(screen.getByRole('link', { name: '/prod/a b?/' }).getAttribute('href'), '/prod/a%20b%3F');
 });
 
 test('a chamber named in a sentence is “this chamber” when it is the one shown', () => {

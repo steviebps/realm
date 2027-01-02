@@ -34,7 +34,6 @@ const AddressEnv = "REALM_ADDRESS"
 // storage did not finish, which says that the change may have been made.
 const clientTimeout = realmhttp.DefaultHandlerTimeout + storage.UpdateGrace + 5*time.Second
 
-// clientCmd represents the client command
 var clientCmd = &cobra.Command{
 	Use:   "client",
 	Short: "Realm server client",
@@ -79,7 +78,6 @@ func newClient(cmd *cobra.Command) (*client.HttpClient, error) {
 	if token == "" {
 		// Unlike the server, the CLI takes a reference to an unset variable
 		// for no token, so that it works against a server without auth.
-		var err error
 		token, _, err = utils.ResolveRef(realmConfig.Client.Token)
 		if err != nil && !errors.Is(err, utils.ErrEmptyRef) {
 			return nil, fmt.Errorf("client.token: %w", err)

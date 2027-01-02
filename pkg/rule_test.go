@@ -22,8 +22,8 @@ func TestAssertType(t *testing.T) {
 	for _, test := range tests {
 		rule := &Rule{Type: test.assertedType}
 		err := rule.assertType(test.input)
-		if err != nil && !test.errorExpected {
-			t.Errorf("input: %v with asserted type: %v\nreturned %v", string(test.input), test.assertedType, err)
+		if (err != nil) != test.errorExpected {
+			t.Errorf("input: %v with asserted type: %v\nreturned %v, want an error: %v", string(test.input), test.assertedType, err, test.errorExpected)
 		}
 	}
 }

@@ -32,16 +32,15 @@ var ErrTooLarge = errors.New("the change is larger than the storage accepts")
 
 // isNotFoundErr reports whether err reports a missing entry.
 func isNotFoundErr(err error) bool {
-	var nf *NotFoundError
-	return errors.As(err, &nf)
+	_, ok := errors.AsType[*NotFoundError](err)
+	return ok
 }
 
 // recordError records err on span and marks the span failed, unless err only
 // reports a missing entry, which is an ordinary outcome.
 func recordError(span trace.Span, err error) {
 	span.RecordError(err)
-	var nf *NotFoundError
-	if !errors.As(err, &nf) {
+	if !isNotFoundErr(err) {
 		span.SetStatus(codes.Error, err.Error())
 	}
 }

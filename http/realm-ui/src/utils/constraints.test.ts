@@ -44,6 +44,12 @@ const lineage = (rules: Record<string, Record<string, Flag>>): Lineage => ({
   sources: {},
 });
 
+test("a required property named like one of Object.prototype's must still be there", () => {
+  assert.ok(validate({ type: 'object', required: ['toString'] }, {}));
+  const schema = { type: 'object', properties: {}, required: ['toString'], additionalProperties: false };
+  assert.ok(parseConstraints(schema, 'custom').error);
+});
+
 test('parentBounds lists the parents that constrain a flag, farthest first', () => {
   const lin = lineage({
     '/t/a/': { hold: { type: 'number', value: 1, constraints: { maximum: 2 } } },
