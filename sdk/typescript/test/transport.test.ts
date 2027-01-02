@@ -164,4 +164,78 @@ describe('Transport.request', () => {
     const res = new Response(JSON.stringify({ errors: ['x'.repeat(65 * 1024)] }), { status: 503, statusText: 'Unavailable' });
     await expect(request(res, 1024)).rejects.toMatchObject({ status: 503, message: '503 Unavailable' });
   });
+
+  it('sets the configured User-Agent unless the request sets its own', async () => {
+    const seen: (string | null)[] = [];
+    const fetch = fetchFrom((_url, init) => {
+      seen.push(new Headers(init?.headers).get('User-Agent'));
+      return new Response('{"data":{}}');
+    });
+    const named = new Transport({ address: 'https://realm.example.com', fetch }, { userAgent: 'realm-ts/1.2.3' });
+    await named.request('chambers', { method: 'GET' });
+    await named.request('chambers', { method: 'GET', headers: { 'User-Agent': 'custom/1' } });
+    const unnamed = new Transport({ address: 'https://realm.example.com', fetch });
+    await unnamed.request('chambers', { method: 'GET' });
+    expect(seen).toEqual(['realm-ts/1.2.3', 'custom/1', null]);
+  });
+
+  it.each([
+    ['http://realm.example.com', 'key', true],
+    ['http://10.0.0.5:8080', 'key', true],
+    ['http://[::ffff:128.0.0.1]:8080', 'key', true],
+    ['https://realm.example.com', 'key', false],
+    ['http://localhost:8080', 'key', false],
+    ['http://realm.localhost', 'key', false],
+    ['http://127.0.0.1:8080', 'key', false],
+    ['http://127.0.0.2:8080', 'key', false],
+    ['http://[::1]:8080', 'key', false],
+    ['http://[::ffff:127.0.0.1]:8080', 'key', false],
+    ['http://realm.example.com', undefined, false],
+  ])('warns once for plain HTTP API keys (%s, token=%s)', async (address, token, warn) => {
+    const errors: Error[] = [];
+    const auths: (string | null)[] = [];
+    const transport = new Transport({
+      address,
+      token,
+      onError: (e) => errors.push(e),
+      fetch: fetchFrom((_url, init) => {
+        auths.push(new Headers(init?.headers).get('Authorization'));
+        return new Response('{"data":{}}');
+      }),
+    });
+    await transport.request('chambers', { method: 'GET' });
+    await transport.request('chambers', { method: 'GET' });
+    expect(auths).toEqual(token ? [`Bearer ${token}`, `Bearer ${token}`] : [null, null]);
+    expect(errors.filter((e) => e.message.includes('plain http'))).toHaveLength(warn ? 1 : 0);
+  });
+
+  it('does not warn when the request provides its own Authorization header', async () => {
+    const errors: Error[] = [];
+    const auths: (string | null)[] = [];
+    const transport = new Transport({
+      address: 'http://realm.example.com',
+      token: 'key',
+      onError: (e) => errors.push(e),
+      fetch: fetchFrom((_url, init) => {
+        auths.push(new Headers(init?.headers).get('Authorization'));
+        return new Response('{"data":{}}');
+      }),
+    });
+    await transport.request('chambers', { method: 'GET', headers: { Authorization: 'Bearer other' } });
+    expect(auths).toEqual(['Bearer other']);
+    expect(errors).toEqual([]);
+  });
+
+  it('logs the plain HTTP API key warning via console.warn by default', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    cleanup.push(() => warn.mockRestore());
+    const transport = new Transport({
+      address: 'http://realm.example.com',
+      token: 'key',
+      fetch: fetchFrom(() => new Response('{"data":{}}')),
+    });
+    await transport.request('chambers', { method: 'GET' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[1]).toContain('plain http');
+  });
 });

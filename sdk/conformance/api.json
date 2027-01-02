@@ -203,7 +203,7 @@
       "does": "Names the SDK and its version to the server.",
       "without": {
         "go": {"always": "Its HTTP client sends a User-Agent."},
-        "typescript": {"open": "https://github.com/steviebps/realm/issues/369"}
+        "typescript": {"always": "Its ServerClient sends a User-Agent."}
       }
     },
     {
@@ -211,7 +211,7 @@
       "does": "Warns when an API key is sent over plain HTTP.",
       "without": {
         "go": {"always": "Its HTTP client warns in the log."},
-        "typescript": {"open": "https://github.com/steviebps/realm/issues/369"}
+        "typescript": {"always": "Its Transport reports a warning via onError."}
       }
     }
   ]

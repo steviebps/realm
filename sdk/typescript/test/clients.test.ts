@@ -1,6 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserClient, contextKeyOf, RealmError, ServerClient, type EvaluationContext } from '../src/index.js';
+import { sdkVersion } from '../src/version.js';
 import { defined } from './defined.js';
 import { errorSpy, fakeRealm, fetchFrom } from './fake-realm.js';
 
@@ -357,9 +358,45 @@ describe('ServerClient', () => {
     await vi.waitFor(() => expect(client.bool('beta', {}, false)).toBe(true));
     expect(realm.streams.size).toBe(0);
   });
+
+  it('sends User-Agent realm-ts/<version> on requests and streams', async () => {
+    const agents: (string | null)[] = [];
+    const client = new ServerClient({
+      address: 'http://127.0.0.1:8080',
+      path: '/prod/web',
+      fetch: fetchFrom((_url, init) => {
+        agents.push(new Headers(init?.headers).get('User-Agent'));
+        const accept = new Headers(init?.headers).get('Accept');
+        if (accept === 'text/event-stream') {
+          return new Response('', { headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        return new Response(JSON.stringify({ data: betaOff }));
+      }),
+    });
+    cleanup.push(() => client.stop());
+    await client.start();
+    await vi.waitFor(() => expect(agents.length).toBeGreaterThanOrEqual(2));
+    expect(agents).toEqual(agents.map(() => `realm-ts/${sdkVersion}`));
+  });
 });
 
 describe('BrowserClient', () => {
+  it('does not set User-Agent', async () => {
+    const agents: (string | null)[] = [];
+    const client = new BrowserClient({
+      address: 'http://127.0.0.1:8080',
+      path: '/prod/web',
+      streaming: false,
+      fetch: fetchFrom((_url, init) => {
+        agents.push(new Headers(init?.headers).get('User-Agent'));
+        return new Response(JSON.stringify({ data: { flags: {} } }));
+      }),
+    });
+    cleanup.push(() => client.stop());
+    await client.start();
+    expect(agents).toEqual([null]);
+  });
+
   it('evaluates on the server, streams changes, and re-evaluates on identify', async () => {
     const realm = await setup();
     const client = new BrowserClient({ address: realm.address, token: 'realm_c_d', path: 'prod/web/', context: { key: 'u1' } });

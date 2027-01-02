@@ -806,7 +806,7 @@ Both clients take these options:
 | `streaming` | `true` | Receive changes over a server-sent event stream; `false` polls instead. |
 | `pollingInterval` | 15 min (server), 5 min (browser) | Milliseconds between polls when not streaming, or while the stream keeps failing. Each wait varies by up to a tenth either way. A value that isn't positive means the default; one under a second is raised to a second, as in the Go SDK. |
 | `requestTimeout` | 15 s | Milliseconds to wait for a response (or a stream's headers) before retrying; zero or less means the default. |
-| `onError` | `console.warn` | Called when a refresh fails, the first load included (`start` rejects with it too). A failure that repeats the latest one of the stream or of the polling is reported again every five minutes while it lasts, whichever hit it; each is forgotten once that refresh works again, and both once the stream delivers. The default notes with `console.info` when neither is failing any more. An `onError` that throws is logged with `console.error`. |
+| `onError` | `console.warn` | Called when a refresh fails, the first load included (`start` rejects with it too). A failure that repeats the latest one of the stream or of the polling is reported again every five minutes while it lasts, whichever hit it; each is forgotten once that refresh works again, and both once the stream delivers. The default notes with `console.info` when neither is failing any more. An `onError` that throws is logged with `console.error`. It is also called once, before the first request, when an API key is sent over plain HTTP to a host that is not this machine. |
 | `fetch` | global `fetch` | A custom `fetch` implementation. |
 
 `ServerClient` only:
